@@ -304,6 +304,7 @@ export class AelionRig {
 
   private readonly ownedTextures: THREE.Texture[] = [];
   private readonly invRootMatrix = new THREE.Matrix4();
+  private bodySkeleton: THREE.Skeleton | null = null;
   private swordDrawn = true;
 
   constructor() {
@@ -314,14 +315,13 @@ export class AelionRig {
     bodyScale.name = 'BodyScale';
     this.root.add(bodyScale);
 
-    // Painterly procedural textures
+    // Painterly procedural textures (reuse leatherTex with color tint on cuffs to stay lean on texture slots)
     const tunicTex = createTunicTexture();
-    const leatherTex = createLeatherTexture('#6B4229', '#8B5939');
-    const cuffLeatherTex = createLeatherTexture('#9C6942', '#B78156');
+    const leatherTex = createLeatherTexture('#7D5033', '#A26D47');
     const scarfTex = createScarfTexture();
     const bladeTex = createBladeTexture();
     this.faceCanvas = new DynamicFaceCanvas();
-    this.ownedTextures.push(tunicTex, leatherTex, cuffLeatherTex, scarfTex, bladeTex);
+    this.ownedTextures.push(tunicTex, leatherTex, scarfTex, bladeTex);
 
     // Cohesive BotW cel-shaded materials
     const skinMat = createBotwToonMaterial({ color: '#F7CEA6', rimColor: '#FFF4D4', rimStrength: 0.25, soft: true });
@@ -352,14 +352,14 @@ export class AelionRig {
     });
     const trousersMat = createBotwToonMaterial({ color: '#396F79', rimColor: '#B8E8EE', rimStrength: 0.25 });
     const leatherMat = createBotwToonMaterial({
-      color: '#FFFFFF',
+      color: '#D8C2B0',
       map: leatherTex,
       rimColor: '#F6D3A8',
       rimStrength: 0.26,
     });
     const cuffMat = createBotwToonMaterial({
-      color: '#FFFFFF',
-      map: cuffLeatherTex,
+      color: '#FFDCBA',
+      map: leatherTex,
       rimColor: '#FFE2BA',
       rimStrength: 0.28,
     });
@@ -994,6 +994,84 @@ export class AelionRig {
       mergeBoneStaticMeshes(bone);
     }
 
+    // Batch all articulated body meshes across bones into rigid-weighted SkinnedMeshes
+    // (grouped by material & shadow flags). Keeps the exact bone hierarchy for AelionAnimator
+    // while slashing hero draw calls from ~140 down to ~22 (main + shadow passes combined)!
+    // SwordGroup stays un-skinned so setSwordDrawn() can reparent between hand and back sockets,
+    // and scarfRibbonA/B stay live Catmull-Rom meshes on root.
+    this.root.updateMatrixWorld(true);
+    const bodyMeshes: THREE.Mesh[] = [];
+    const isUnderSword = (obj: THREE.Object3D): boolean => {
+      for (let cur: THREE.Object3D | null = obj; cur; cur = cur.parent) {
+        if (cur === swordGroup) return true;
+      }
+      return false;
+    };
+    bodyScale.traverse((node) => {
+      if (node instanceof THREE.Mesh && !Array.isArray(node.material) && !isUnderSword(node)) {
+        bodyMeshes.push(node);
+      }
+    });
+
+    const skinBones: THREE.Bone[] = [];
+    const parentBoneIndex = new Map<THREE.Object3D, number>();
+    const skinBuckets = new Map<
+      string,
+      { source: THREE.Mesh; parts: THREE.BufferGeometry[]; includeUv: boolean }
+    >();
+
+    for (const mesh of bodyMeshes) {
+      const parentObj = mesh.parent!;
+      let boneIdx = parentBoneIndex.get(parentObj);
+      if (boneIdx === undefined) {
+        const bone = new THREE.Bone();
+        parentObj.add(bone);
+        bone.updateWorldMatrix(true, false);
+        boneIdx = skinBones.push(bone) - 1;
+        parentBoneIndex.set(parentObj, boneIdx);
+      }
+      const mat = mesh.material as THREE.Material;
+      const key = `${mat.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
+      let bucket = skinBuckets.get(key);
+      if (!bucket) {
+        const hasMap = 'map' in mat && Boolean((mat as THREE.MeshToonMaterial).map);
+        bucket = { source: mesh, parts: [], includeUv: hasMap };
+        skinBuckets.set(key, bucket);
+      }
+      const geo = normalizeForMerge(mesh.geometry, bucket.includeUv);
+      geo.applyMatrix4(mesh.matrixWorld);
+      const vCount = geo.attributes.position.count;
+      const skinIndices = new Uint16Array(vCount * 4);
+      const skinWeights = new Float32Array(vCount * 4);
+      for (let i = 0; i < vCount; i++) {
+        skinIndices[i * 4] = boneIdx;
+        skinWeights[i * 4] = 1;
+      }
+      geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+      geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+      bucket.parts.push(geo);
+
+      parentObj.remove(mesh);
+      mesh.geometry.dispose();
+    }
+
+    if (skinBones.length > 0) {
+      const skeleton = new THREE.Skeleton(skinBones);
+      this.bodySkeleton = skeleton;
+      for (const bucket of skinBuckets.values()) {
+        const merged = mergeGeometries(bucket.parts, false);
+        for (const p of bucket.parts) p.dispose();
+        if (!merged) continue;
+        const skinned = new THREE.SkinnedMesh(merged, bucket.source.material);
+        skinned.castShadow = bucket.source.castShadow;
+        skinned.receiveShadow = bucket.source.receiveShadow;
+        skinned.renderOrder = bucket.source.renderOrder;
+        skinned.frustumCulled = false;
+        this.root.add(skinned);
+        skinned.bind(skeleton, new THREE.Matrix4());
+      }
+    }
+
     this.bones = {
       root: this.root,
       bodyScale,
@@ -1068,6 +1146,8 @@ export class AelionRig {
     this.faceCanvas.dispose();
     this.scarfRibbonA.dispose();
     this.scarfRibbonB.dispose();
+    this.bodySkeleton?.dispose();
+    this.bodySkeleton = null;
     for (const t of this.ownedTextures) t.dispose();
     const mats = new Set<THREE.Material>();
     this.root.traverse((obj) => {

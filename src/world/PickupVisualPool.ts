@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getTerrainHeight, type PickupKind, type PickupSnapshot } from '../types/contracts';
 import { createBotwToonMaterial } from '../utils/toonMaterial';
 
@@ -129,7 +130,7 @@ export class PickupVisualPool {
       createBotwToonMaterial({
         color: '#00a4c6',
         emissive: '#29c8ff',
-        emissiveIntensity: 2.0,
+        emissiveIntensity: 0.30,
         rimColor: '#d3fcff',
         rimStrength: 0.62,
         rimPower: 2.0,
@@ -139,7 +140,7 @@ export class PickupVisualPool {
       createBotwToonMaterial({
         color: '#39c9f0',
         emissive: '#40daff',
-        emissiveIntensity: 2.2,
+        emissiveIntensity: 0.40,
         rimColor: '#d3fcff',
         rimStrength: 0.65,
         rimPower: 2.0,
@@ -149,13 +150,14 @@ export class PickupVisualPool {
       createBotwToonMaterial({
         color: '#7ae8ff',
         emissive: '#93eeff',
-        emissiveIntensity: 2.4,
+        emissiveIntensity: 0.53,
         rimColor: '#d3fcff',
         rimStrength: 0.72,
         rimPower: 1.9,
       }),
     );
 
+    for (const mat of [xpSmallMat, xpMediumMat, xpLargeMat]) mat.vertexColors = true;
     this.xpSmallMesh = new THREE.InstancedMesh(rupeeGeo, xpSmallMat, MAX_XP_SMALL);
     this.xpMediumMesh = new THREE.InstancedMesh(rupeeGeo, xpMediumMat, MAX_XP_MEDIUM);
     this.xpLargeMesh = new THREE.InstancedMesh(rupeeGeo, xpLargeMat, MAX_XP_LARGE);
@@ -171,9 +173,7 @@ export class PickupVisualPool {
 
     // 2. Faceted Crimson Heart Crystal + Golden Hylian Crown Collar
     const heartGeo = this.trackGeo(this.createFacetedHeartGeometry());
-    const heartCollarGeo = this.trackGeo(new THREE.TorusGeometry(0.18, 0.042, 6, 16));
-    heartCollarGeo.rotateX(Math.PI * 0.5);
-    heartCollarGeo.translate(0, -0.22, 0);
+    const heartCollarGeo = this.trackGeo(this.createHeartCrown());
 
     const heartMat = this.trackMat(
       createBotwToonMaterial({
@@ -247,12 +247,27 @@ export class PickupVisualPool {
         rimStrength: 0.35,
       }),
     );
-    this.chestBoxGeo = this.trackGeo(new THREE.BoxGeometry(1.12, 0.58, 0.78));
-    this.chestLidGeo = this.trackGeo(
-      new THREE.CylinderGeometry(0.39, 0.39, 1.12, 12, 1, false, 0, Math.PI),
-    );
-    this.chestLidGeo.rotateZ(Math.PI * 0.5);
-    this.chestBandGeo = this.trackGeo(new THREE.BoxGeometry(0.14, 0.62, 0.82));
+    this.chestBoxGeo = this.trackGeo(this.chestSection([[-0.32,0],[0.32,0],[0.39,0.12],[0.39,0.47],
+      [0.33,0.54],[-0.33,0.54],[-0.39,0.47],[-0.39,0.12]], 1.05, 0.035));
+    const vault = [[-0.395,0],[0.395,0],[0.37,0.13],[0.23,0.28],[0.09,0.32],[-0.09,0.32],[-0.23,0.28],[-0.37,0.13]];
+    this.chestLidGeo = this.trackGeo(this.chestSection(vault, 1.10, 0.033));
+    const fittings: THREE.BufferGeometry[] = [];
+    for (const x of [-0.39, 0.39]) {
+      // Raised saddle follows the vault and descends into a diamond-tipped latch.
+      const saddle = this.chestSection(vault, 0.095, 0.032).scale(1,1.08,1.07).translate(x,0.55,0);
+      fittings.push(saddle);
+      for (const side of [-1, 1]) {
+        fittings.push(this.chestSection([[-0.035,0],[0.035,0.06],[0.035,0.30],[-0.035,0.32]],0.10,0.014)
+          .translate(x,0.25,side * 0.40));
+        fittings.push(this.chestSection([[-0.07,0],[0.07,0],[0.07,0.14],[0,0.21],[-0.07,0.14]],0.17,0.018)
+          .translate(Math.sign(x)*0.46,0.03,side*0.32));
+      }
+    }
+    const escutcheon = this.chestSection([[-0.03,0],[0.03,0],[0.03,0.23],[-0.03,0.23]],0.25,0.035)
+      .translate(0,0.37,0.407);
+    fittings.push(escutcheon);
+    this.chestBandGeo = this.trackGeo(mergeGeometries(fittings)!);
+    for (const geo of fittings) geo.dispose();
     this.chestGemGeo = this.trackGeo(new THREE.OctahedronGeometry(0.14, 0));
     this.chestRaysGeo = this.trackGeo(new THREE.CylinderGeometry(1.18, 0.42, 4.2, 20, 1, true));
     this.chestRaysGeo.translate(0, 2.1, 0);
@@ -426,26 +441,53 @@ export class PickupVisualPool {
   }
 
   private createFacetedRupeeGeometry(): THREE.BufferGeometry {
-    // Classic elongated Hylian hexagonal Rupee crystal with crisp jewel bevels
-    const shape = new THREE.Shape();
-    shape.moveTo(0, 0.30);
-    shape.lineTo(0.17, 0.15);
-    shape.lineTo(0.17, -0.15);
-    shape.lineTo(0, -0.30);
-    shape.lineTo(-0.17, -0.15);
-    shape.lineTo(-0.17, 0.15);
-    shape.closePath();
+    // Opposed hexagonal tables, stepped girdle and a narrow polished inner facet on each face.
+    const corners = [[0,0.33],[-0.17,0.17],[-0.17,-0.17],[0,-0.33],[0.17,-0.17],[0.17,0.17]];
+    const profiles = [[0.59,-0.114],[0.68,-0.107],[1,-0.030],[1,0.030],[0.68,0.107],[0.59,0.114]];
+    const positions: number[] = [], colors: number[] = [];
+    const vertex = (ring: number, corner: number, tint: number) => {
+      const [x,y] = corners[corner % 6], [size, z] = profiles[ring];
+      positions.push(x*size, y*size, z);
+      colors.push(tint, tint, tint);
+    };
+    for (let ring = 0; ring < profiles.length-1; ring++) {
+      for (let j = 0; j < 6; j++) {
+        const tint = ring === 0 || ring === 4 ? 1.7 : ring === 2 ? 0.32 : 0.53 + 0.1 * (j % 4);
+        for (const [layer, corner] of [[ring,j],[ring,j+1],[ring+1,j+1],[ring,j],[ring+1,j+1],[ring+1,j]]) {
+          vertex(layer, corner, tint);
+        }
+      }
+    }
+    for (let i=1; i<5; i++) {
+      for (const j of [0,i,i+1]) vertex(5,j,0.87);
+      for (const j of [0,i+1,i]) vertex(0,j,0.87);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions,3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors,3));
+    geo.computeVertexNormals();
+    return geo;
+  }
 
-    const extruded = new THREE.ExtrudeGeometry(shape, {
-      depth: 0.055,
-      bevelEnabled: true,
-      bevelThickness: 0.065,
-      bevelSize: 0.055,
-      bevelSegments: 1,
-    });
-    extruded.center();
-    extruded.computeVertexNormals();
-    return extruded;
+  private chestSection(points: number[][], width: number, bevel: number) {
+    const shape = new THREE.Shape(points.map(([x,y]) => new THREE.Vector2(x,y)));
+    const geo = new THREE.ExtrudeGeometry(shape, {depth:width, bevelThickness:bevel, bevelSize:bevel, bevelSegments:1});
+    return geo.translate(0,0,-width/2).rotateY(Math.PI/2);
+  }
+
+  private createHeartCrown() {
+    const outline = new THREE.Shape();
+    outline.moveTo(-0.26,0.02);
+    outline.quadraticCurveTo(-0.24,-0.16,0,-0.32);
+    outline.quadraticCurveTo(0.24,-0.16,0.26,0.02);
+    outline.lineTo(0.14,-0.09);
+    outline.lineTo(0.13,-0.02);
+    outline.lineTo(0,-0.18);
+    outline.lineTo(-0.13,-0.02);
+    outline.lineTo(-0.14,-0.09);
+    outline.closePath();
+    const crown = new THREE.ExtrudeGeometry(outline,{depth:0.19, bevelSize:0.012, bevelThickness:0.012, bevelSegments:1, curveSegments:5});
+    return crown.translate(0,0,-0.095);
   }
 
   private createFacetedHeartGeometry(): THREE.BufferGeometry {
@@ -513,7 +555,7 @@ export class PickupVisualPool {
 
     // Stone base chest box
     const baseBox = new THREE.Mesh(this.chestBoxGeo, this.stoneChestMat);
-    baseBox.position.y = 0.29;
+    baseBox.position.y = 0.035;
     baseBox.castShadow = true;
     baseBox.receiveShadow = true;
     group.add(baseBox);
@@ -527,15 +569,12 @@ export class PickupVisualPool {
     group.add(lidGroup);
 
     // Burnished gold strapping bands
-    for (const xOff of [-0.36, 0.36]) {
-      const band = new THREE.Mesh(this.chestBandGeo, this.goldMat);
-      band.position.set(xOff, 0.31, 0);
-      group.add(band);
-    }
+    const fittings = new THREE.Mesh(this.chestBandGeo, this.goldMat);
+    group.add(fittings);
 
     // Glowing Sheikah turquoise lock gem on front & back
     const lockGem = new THREE.Mesh(this.chestGemGeo, this.magnetCoreMat);
-    lockGem.position.set(0, 0.52, 0.42);
+    lockGem.position.set(0, 0.52, 0.49);
     group.add(lockGem);
 
     // Gentle ascending golden-turquoise light rays
@@ -568,7 +607,10 @@ export class PickupVisualPool {
           void main() {
             float softSide = pow(max(0.0001, abs(dot(normalize(vNormalV + vec3(1e-5)), normalize(vViewDir + vec3(1e-5))))), 1.35);
             float vFade = smoothstep(0.0, 0.18, vUv.y) * pow(max(0.0001, 1.0 - vUv.y), 1.6);
-            float rays = 0.55 + 0.45 * sin(vUv.x * 50.265 + uTime * 2.2);
+            float stripe = 0.5 + 0.5 * cos(vUv.x * 50.26548 - uTime * 0.65);
+            float filaments = smoothstep(0.75, 0.98, 0.5 + 0.5 * sin(vUv.x * 81.6814 + uTime * 0.32));
+            float rays = 0.08 + 0.70 * smoothstep(0.46, 0.98, stripe) + 0.22 * filaments;
+            vFade *= 1.0 - smoothstep(0.60, 1.0, vUv.y);
             vec3 gold = vec3(1.0, 0.86, 0.38);
             vec3 cyan = vec3(0.32, 0.96, 0.88);
             vec3 col = mix(gold, cyan, vUv.y * 0.65);

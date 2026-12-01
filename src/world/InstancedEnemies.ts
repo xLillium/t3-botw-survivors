@@ -244,7 +244,7 @@ export class InstancedEnemies {
         color: 0xffffff,
         soft: surface === dome,
         transparent: surface === dome || surface === highlight,
-        opacity: surface === dome ? 0.9 : surface === highlight ? 0.72 : 1,
+        opacity: surface === dome ? rig.primaryMat.opacity : surface === highlight ? 0.86 : 1,
       });
       material.vertexColors = true;
       const toon = material.onBeforeCompile.bind(material);

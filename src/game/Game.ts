@@ -65,6 +65,7 @@ export class Game {
   private lastPerfTime = 0;
   private readonly tmpHeroFeet = new THREE.Vector3();
   private readonly tmpHeroHead = new THREE.Vector3();
+  private readonly tmpOpticalPos = new THREE.Vector3();
 
   private readonly engine = new GameplayEngine(0x57494c44);
   private readonly meta = new MetaStore();
@@ -111,7 +112,7 @@ export class Game {
     try {
       if (localStorage.getItem('wildsong:quality') === 'low') this.qualityLevel = 'low';
     } catch { /* Storage can be unavailable in private browsing. */ }
-    this.maxDpr = this.qualityLevel === 'low' ? 1.25 : 2;
+    this.maxDpr = this.computeMaxDpr();
     resizeRenderer(this.renderer, this.camera, this.maxDpr);
     this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, this.qualityLevel);
 
@@ -122,9 +123,26 @@ export class Game {
 
     // Build sunlit BotW plateau world, pooled enemies, pickups, VFX, and Hero Aelion
     this.world = new BotwWorld(this.scene);
+    this.world.setQuality(this.effectiveWorldQuality());
     this.enemyPool = new EnemyVisualPool(this.scene);
     this.pickupPool = new PickupVisualPool(this.scene);
     this.vfx = new VfxSystem(this.scene);
+    this.vfx.setOpticalCallback((kind, worldX, worldZ, strength) => {
+      if (this.reducedMotion) return;
+      if (kind === 'crit') {
+        this.postPipeline.triggerImpactFlash(strength * 0.55);
+        return;
+      }
+      this.camera.updateMatrixWorld();
+      const y = getTerrainHeight(worldX, worldZ) + 0.85;
+      this.tmpOpticalPos.set(worldX, y, worldZ).project(this.camera);
+      if (this.tmpOpticalPos.z >= -1 && this.tmpOpticalPos.z <= 1) {
+        const sx = this.tmpOpticalPos.x * 0.5 + 0.5;
+        const sy = this.tmpOpticalPos.y * 0.5 + 0.5;
+        this.postPipeline.triggerShockwave(sx, sy, strength);
+      }
+      this.postPipeline.triggerImpactFlash(strength * 0.65);
+    });
 
     this.heroAnimator = new AelionAnimator(this.heroRig);
     this.scene.add(this.heroRig.root);
@@ -200,7 +218,7 @@ export class Game {
     this.snapshot = this.engine.getSnapshot();
     this.world.syncObstacles(this.snapshot.obstacles);
     this.syncVisuals(1 / 60, this.snapshot);
-    this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z);
+    this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z, this.snapshot.phase === 'title');
 
     this.installTestHooks();
     this.publishDiagnostics();
@@ -227,6 +245,7 @@ export class Game {
     this.renderer.info.autoReset = this.previousAutoReset;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     setGlobalClimaxRim(0);
+    delete document.documentElement.dataset.wsReducedMotion;
     if (this.ownsRenderer) this.renderer.dispose();
     window.__THREE_GAME_DIAGNOSTICS__ = undefined;
     window.__THREE_GAME_TEST_HOOKS__ = undefined;
@@ -266,6 +285,7 @@ export class Game {
     this.sound.setSeed(this.activeSeed);
     this.engine.startRun();
     this.vfx.reset();
+    this.postPipeline.reset();
     this.heroAnimator.reset();
     this.snapshot = this.engine.getSnapshot();
     this.processMetaProgress(this.snapshot);
@@ -347,6 +367,7 @@ export class Game {
     this.climax = snap.activeBoss?.kind === 'warden' ? 1 : THREE.MathUtils.smoothstep(warmth, 0.6, 1);
     setGlobalClimaxRim(this.climax);
     this.postPipeline.setPhase(warmth, this.climax);
+    this.postPipeline.update(dt);
     this.world.update(animDt, animElapsed, snap, this.reducedMotion);
     this.enemyPool.update(animElapsed, snap.enemies, snap.events, this.climax);
     this.pickupPool.update(animDt, animElapsed, snap.pickups);
@@ -369,9 +390,23 @@ export class Game {
     );
   }
 
+  private effectiveWorldQuality(): GraphicsQuality {
+    if (this.qualityLevel === 'low') return 'low';
+    const width = this.canvas.clientWidth || window.innerWidth;
+    return width <= 540 ? 'low' : 'high';
+  }
+
+  private computeMaxDpr(): number {
+    if (this.qualityLevel === 'low') return 1.25;
+    const width = this.canvas.clientWidth || window.innerWidth;
+    return width <= 540 ? 1.5 : 2;
+  }
+
   private render(): void {
+    this.maxDpr = this.computeMaxDpr();
     if (resizeRenderer(this.renderer, this.camera, this.maxDpr)) {
       this.postPipeline.setSize(this.canvas.clientWidth, this.canvas.clientHeight);
+      this.world.setQuality(this.effectiveWorldQuality());
     }
     this.renderer.info.reset();
     this.postPipeline.render();
@@ -381,11 +416,13 @@ export class Game {
   private setQuality(quality: GraphicsQuality): void {
     if ((quality !== 'high' && quality !== 'low') || this.qualityLevel === quality) return;
     this.qualityLevel = quality;
-    this.maxDpr = quality === 'low' ? 1.25 : 2;
+    this.maxDpr = this.computeMaxDpr();
+    this.world.setQuality(this.effectiveWorldQuality());
     this.postPipeline.dispose();
     resizeRenderer(this.renderer, this.camera, this.maxDpr);
     this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, quality);
     this.postPipeline.setPhase(this.snapshot.sunWarmth, this.climax);
+    this.postPipeline.setReducedMotion(this.reducedMotion);
     this.ui.setQuality(quality);
     try {
       localStorage.setItem('wildsong:quality', quality);
@@ -405,7 +442,7 @@ export class Game {
       this.snapshot = this.engine.forceTestState(state);
       this.world.syncObstacles(this.snapshot.obstacles);
       this.smoothFacing = this.snapshot.player.facingAngle;
-      this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z);
+      this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z, state === 'title');
       // Warm visual sync so camera, hero rig, and world settle cleanly
       for (let i = 0; i < 4; i++) {
         this.wallElapsed += 1 / 60;
@@ -479,11 +516,17 @@ export class Game {
       },
       setReducedMotion: (enabled: boolean) => {
         this.reducedMotion = enabled;
+        document.documentElement.dataset.wsReducedMotion = enabled ? 'true' : 'false';
+        this.postPipeline.setReducedMotion(enabled);
         this.syncVisuals(1 / 60, this.snapshot);
         this.render();
       },
       hideDebugUi: (hidden: boolean) => {
-        this.ui.setHidden(hidden);
+        // Hide only debug overlays (e.g. lil-gui), never the game's player HUD (#ui-root),
+        // so visual-scorecard active-play captures evaluate real HUD + world together.
+        document.querySelectorAll<HTMLElement>('.lil-gui').forEach((el) => {
+          el.style.display = hidden ? 'none' : '';
+        });
       },
     };
   }

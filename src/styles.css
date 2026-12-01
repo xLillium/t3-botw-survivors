@@ -43,51 +43,10 @@ body {
   touch-action: none;
 }
 
-#hud {
-  position: absolute;
-  top: max(16px, env(safe-area-inset-top));
-  left: max(16px, env(safe-area-inset-left));
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  pointer-events: none;
-  color: #f6f1df;
-  text-transform: uppercase;
-  letter-spacing: 0;
-}
-
-.hud-metric {
-  min-width: 92px;
-  padding: 8px 10px;
-  border: 1px solid rgba(246, 241, 223, 0.24);
-  background: rgba(17, 19, 18, 0.72);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
-  backdrop-filter: blur(10px);
-}
-
-.hud-metric span {
-  display: block;
-  color: rgba(246, 241, 223, 0.68);
-  font-size: 0.68rem;
-}
-
-.hud-metric strong {
-  display: block;
-  margin-top: 2px;
-  font-size: 1.08rem;
-}
-
-#status-line {
-  min-width: 132px;
-  padding: 9px 11px;
-  border-left: 3px solid #f5ba49;
-  background: rgba(17, 19, 18, 0.6);
-  font-weight: 700;
-  font-size: 0.78rem;
-}
-
 /* ---------------------------------------------------------------------
    Touch controls: Sheikah compass stick + Wind-Dash emblem
+   Obsidian discs, antique-gold hairlines, Sheikah-cyan cores. No backdrop
+   blur (it re-rasterises over WebGL every frame on phones).
    Sizes live in custom properties so the HUD dock (botw-ui.css) can sit
    exactly above them at any phone width.
    --------------------------------------------------------------------- */
@@ -96,6 +55,10 @@ body {
   --touch-gap: max(18px, env(safe-area-inset-bottom));
   --touch-stick-size: clamp(100px, 26vw, 136px);
   --touch-dash-size: clamp(80px, 20vw, 100px);
+  --touch-gold: #e5bc5e;
+  --touch-gold-bright: #f6dc96;
+  --touch-cyan: #4ce8d6;
+  --touch-ivory: #f5eedb;
 }
 
 #touch-controls {
@@ -114,21 +77,21 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Compass stick: outer gold hairline, dark gap ring, cyan dashed rune ring. */
 #touch-stick {
   position: relative;
   width: var(--touch-stick-size);
   aspect-ratio: 1;
-  border: 1px solid rgba(229, 188, 94, 0.42);
+  border: 1px solid rgba(229, 188, 94, 0.55);
   border-radius: 50%;
   background:
-    radial-gradient(circle at 50% 50%, rgba(76, 232, 214, 0.08) 0 34%, transparent 35%),
-    radial-gradient(circle at 50% 50%, rgba(20, 27, 33, 0.38) 0%, rgba(12, 17, 21, 0.62) 70%);
+    radial-gradient(circle at 50% 50%, rgba(76, 232, 214, 0.1) 0 30%, transparent 31%),
+    radial-gradient(circle at 50% 42%, rgba(30, 40, 47, 0.62) 0%, rgba(10, 14, 18, 0.72) 72%);
   box-shadow:
-    0 6px 22px rgba(0, 0, 0, 0.32),
-    inset 0 0 0 1px rgba(245, 238, 219, 0.06),
+    0 6px 22px rgba(0, 0, 0, 0.34),
+    inset 0 0 0 5px rgba(8, 12, 15, 0.35),
+    inset 0 0 0 6px rgba(229, 188, 94, 0.16),
     inset 0 0 18px rgba(76, 232, 214, 0.08);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
   pointer-events: auto;
   touch-action: none;
   transition:
@@ -138,49 +101,47 @@ body {
 
 .touch-stick__ring {
   position: absolute;
-  inset: 9%;
-  border: 1px dashed rgba(76, 232, 214, 0.3);
+  inset: 13%;
+  border: 1px dashed rgba(76, 232, 214, 0.32);
   border-radius: 50%;
   pointer-events: none;
 }
 
+/* Cardinal ticks: small gold diamonds riding the outer hairline. */
 .touch-stick__tick {
   position: absolute;
-  background: #e5bc5e;
-  box-shadow: 0 0 6px rgba(229, 188, 94, 0.45);
-  opacity: 0.78;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--touch-gold-bright);
+  background: #141b20;
+  transform: rotate(45deg);
+  box-shadow: 0 0 6px rgba(229, 188, 94, 0.4);
 }
 
 .touch-stick__tick--n,
 .touch-stick__tick--s {
-  left: 50%;
-  width: 2px;
-  height: 10px;
-  margin-left: -1px;
+  left: calc(50% - 3.5px);
 }
 
 .touch-stick__tick--n {
-  top: -6px;
+  top: -4px;
 }
 
 .touch-stick__tick--s {
-  bottom: -6px;
+  bottom: -4px;
 }
 
 .touch-stick__tick--e,
 .touch-stick__tick--w {
-  top: 50%;
-  width: 10px;
-  height: 2px;
-  margin-top: -1px;
+  top: calc(50% - 3.5px);
 }
 
 .touch-stick__tick--e {
-  right: -6px;
+  right: -4px;
 }
 
 .touch-stick__tick--w {
-  left: -6px;
+  left: -4px;
 }
 
 #touch-knob {
@@ -191,54 +152,64 @@ body {
   place-items: center;
   width: 42%;
   aspect-ratio: 1;
-  border: 2px solid #e5bc5e;
+  border: 2px solid var(--touch-gold);
   border-radius: 50%;
   background: radial-gradient(circle at 38% 32%, #3a4a54 0%, #1c252c 58%, #10161b 100%);
   box-shadow:
     0 4px 14px rgba(0, 0, 0, 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 3px rgba(8, 12, 15, 0.5),
     0 0 0 3px rgba(229, 188, 94, 0.14);
   transform: translate(-50%, -50%);
   pointer-events: none;
-  transition: box-shadow 0.16s ease, border-color 0.16s ease;
+  transition:
+    box-shadow 0.16s ease,
+    border-color 0.16s ease;
 }
 
 .touch-knob__core {
-  width: 34%;
+  width: 30%;
   aspect-ratio: 1;
+  border: 1px solid rgba(245, 238, 219, 0.7);
   border-radius: 50%;
-  background: #4ce8d6;
+  background: var(--touch-cyan);
   box-shadow: 0 0 10px rgba(76, 232, 214, 0.75);
-  opacity: 0.7;
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  opacity: 0.75;
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
 }
 
 #touch-stick[data-active='true'] {
-  border-color: rgba(246, 220, 150, 0.85);
+  border-color: rgba(246, 220, 150, 0.9);
   box-shadow:
-    0 6px 22px rgba(0, 0, 0, 0.32),
+    0 6px 22px rgba(0, 0, 0, 0.34),
     0 0 22px rgba(229, 188, 94, 0.28),
+    inset 0 0 0 5px rgba(8, 12, 15, 0.35),
+    inset 0 0 0 6px rgba(76, 232, 214, 0.3),
     inset 0 0 22px rgba(76, 232, 214, 0.16);
 }
 
 #touch-stick[data-active='true'] .touch-stick__ring {
-  border-color: rgba(76, 232, 214, 0.55);
+  border-color: rgba(76, 232, 214, 0.6);
 }
 
 #touch-stick[data-active='true'] #touch-knob {
-  border-color: #f6dc96;
+  border-color: var(--touch-gold-bright);
   box-shadow:
     0 4px 14px rgba(0, 0, 0, 0.45),
     0 0 18px rgba(246, 220, 150, 0.6),
+    inset 0 0 0 3px rgba(8, 12, 15, 0.5),
     0 0 0 4px rgba(229, 188, 94, 0.24);
 }
 
 #touch-stick[data-active='true'] .touch-knob__core {
   opacity: 1;
-  transform: scale(1.12);
+  transform: scale(1.15);
 }
 
-/* Wind-Dash emblem: obsidian disc, cyan stamina ring, wind-gust glyph */
+/* Wind-Dash emblem: obsidian disc in a gold hairline, cyan stamina sweep,
+   wind-gust glyph. A soft cyan halo breathes while a dash is affordable. */
 #dash-button {
   --ws-stamina: 1;
   position: relative;
@@ -248,15 +219,15 @@ body {
   gap: 1px;
   width: var(--touch-dash-size);
   aspect-ratio: 1;
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   padding: 0;
-  border: 1px solid rgba(76, 232, 214, 0.55);
+  border: 1px solid rgba(229, 188, 94, 0.7);
   border-radius: 50%;
-  color: #f5eedb;
-  background: radial-gradient(circle at 40% 30%, rgba(44, 58, 66, 0.92) 0%, rgba(17, 23, 28, 0.9) 60%, rgba(10, 14, 18, 0.94) 100%);
+  color: var(--touch-ivory);
+  background: radial-gradient(circle at 40% 30%, rgba(44, 58, 66, 0.95) 0%, rgba(17, 23, 28, 0.94) 60%, rgba(10, 14, 18, 0.96) 100%);
   box-shadow:
-    0 6px 20px rgba(0, 0, 0, 0.4),
-    0 0 18px rgba(76, 232, 214, 0.3),
+    0 6px 20px rgba(0, 0, 0, 0.42),
+    inset 0 0 0 4px rgba(8, 12, 15, 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
   font-family: 'Cinzel', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif;
   cursor: pointer;
@@ -272,15 +243,29 @@ body {
     filter 0.2s ease;
 }
 
-/* Stamina sweep: conic ring masked to a thin band around the disc */
+/* Ready halo lives on its own layer and only animates opacity. */
+#dash-button::before {
+  content: '';
+  position: absolute;
+  inset: -9px;
+  border-radius: 50%;
+  box-shadow: 0 0 20px rgba(76, 232, 214, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+#dash-button[data-stamina-ready='true']::before {
+  opacity: 1;
+  animation: dash-ready 2.2s ease-in-out infinite;
+}
+
+/* Stamina sweep: conic ring masked to a thin band just outside the disc */
 .dash-button__ring {
   position: absolute;
-  inset: -5px;
+  inset: -6px;
   border-radius: 50%;
-  background: conic-gradient(
-    #4ce8d6 calc(var(--ws-stamina) * 360deg),
-    rgba(245, 238, 219, 0.14) 0
-  );
+  background: conic-gradient(var(--touch-cyan) calc(var(--ws-stamina) * 360deg), rgba(245, 238, 219, 0.14) 0);
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
   mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
   filter: drop-shadow(0 0 4px rgba(76, 232, 214, 0.65));
@@ -296,12 +281,12 @@ body {
 }
 
 .dash-button__label {
-  color: #f6dc96;
-  font-size: 0.66rem;
+  color: var(--touch-gold-bright);
+  font-size: 0.64rem;
   font-weight: 700;
-  letter-spacing: 0.22em;
+  letter-spacing: 0.24em;
   line-height: 1;
-  padding-left: 0.22em;
+  padding-left: 0.24em;
   text-transform: uppercase;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
   pointer-events: none;
@@ -318,17 +303,11 @@ body {
 
 #dash-button[data-stamina-ready='false'] {
   border-color: rgba(245, 238, 219, 0.22);
-  box-shadow:
-    0 6px 20px rgba(0, 0, 0, 0.4),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
   filter: saturate(0.25) brightness(0.8);
 }
 
 #dash-button[data-stamina-ready='false'] .dash-button__ring {
-  background: conic-gradient(
-    #f2b33d calc(var(--ws-stamina) * 360deg),
-    rgba(245, 238, 219, 0.1) 0
-  );
+  background: conic-gradient(#f2b33d calc(var(--ws-stamina) * 360deg), rgba(245, 238, 219, 0.1) 0);
   filter: none;
 }
 
@@ -337,28 +316,21 @@ body {
 }
 
 #dash-button:focus-visible {
-  outline: 2px solid #4ce8d6;
-  outline-offset: 4px;
+  outline: 2px solid var(--touch-cyan);
+  outline-offset: 8px;
+}
+
+@keyframes dash-ready {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 @media (pointer: coarse), (max-width: 760px) {
-  #hud {
-    right: max(12px, env(safe-area-inset-right));
-    left: max(12px, env(safe-area-inset-left));
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .hud-metric {
-    min-width: 78px;
-    padding: 7px 8px;
-  }
-
-  #status-line {
-    min-width: min(148px, 48vw);
-    font-size: 0.72rem;
-  }
-
   /* Touch controls exist only during live play: never over title, level-up,
      pause, Shrine/Codex modals or the run summary. */
   #touch-controls {
@@ -374,7 +346,9 @@ body {
   #touch-stick,
   #touch-knob,
   .touch-knob__core,
-  #dash-button {
+  #dash-button,
+  #dash-button::before {
     transition: none;
+    animation: none;
   }
 }

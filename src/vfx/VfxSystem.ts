@@ -11,6 +11,7 @@ import {
 } from '../types/contracts';
 import { createSeededRandom } from '../utils/random';
 import { createBotwToonMaterial } from '../utils/toonMaterial';
+import { acquireVfxTextures, releaseVfxTextures, type ProceduralVfxTextures } from './ProceduralVfxTextures';
 import { DamageNumbers } from './DamageNumbers';
 import {
   addInstanceAttributes,
@@ -39,6 +40,7 @@ import {
   createSlashBackingMaterial,
   createWindSlashMaterial,
   setHexColor,
+  ShapeBatch,
 } from './VfxGeometryAndShaders';
 
 /**
@@ -57,6 +59,9 @@ import {
 // ============================================================================
 // Constants
 // ============================================================================
+
+export type OpticalImpactKind = 'shockwave' | 'crit' | 'shrine' | 'evolution';
+type OpticalCallback = (kind: OpticalImpactKind, worldX: number, worldZ: number, strength: number) => void;
 
 const TAU = Math.PI * 2;
 
@@ -361,9 +366,9 @@ class GlintBatch {
   private readonly items: Glint[] = [];
   private cursor = 0;
 
-  constructor(parent: THREE.Object3D) {
+  constructor(parent: THREE.Object3D, textures: ProceduralVfxTextures) {
     this.geometry = createBillboardQuadGeometry(MAX_GLINTS, { iPos: 3, iGlint: 4, iColor: 3 });
-    this.material = createGlintBatchMaterial();
+    this.material = createGlintBatchMaterial(textures);
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.name = 'VfxGlints';
     this.mesh.frustumCulled = false;
@@ -518,10 +523,10 @@ class SmokeBatch {
   private readonly items: Puff[] = [];
   private cursor = 0;
 
-  constructor(parent: THREE.Object3D) {
+  constructor(parent: THREE.Object3D, textures: ProceduralVfxTextures) {
     this.geometry = new THREE.IcosahedronGeometry(0.52, 2);
     addInstanceAttributes(this.geometry, MAX_SMOKE_PUFFS, { iSmoke: 4, iCore: 3, iMid: 3, iDark: 3 });
-    this.material = createInstancedSmokeMaterial();
+    this.material = createInstancedSmokeMaterial(textures);
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, MAX_SMOKE_PUFFS);
     this.mesh.name = 'VfxSmoke';
     this.mesh.frustumCulled = false;
@@ -614,7 +619,7 @@ class SmokeBatch {
       sm[i4] = t;
       sm[i4 + 1] = p.seed;
       sm[i4 + 2] = p.style;
-      sm[i4 + 3] = 1;
+      sm[i4 + 3] = getTerrainHeight(p.x, p.z);
       co[i3] = p.core.r;
       co[i3 + 1] = p.core.g;
       co[i3 + 2] = p.core.b;
@@ -808,7 +813,7 @@ class JellyBatch {
   private cursor = 0;
 
   constructor(parent: THREE.Object3D) {
-    this.geometry = new THREE.IcosahedronGeometry(0.13, 1);
+    this.geometry = new THREE.IcosahedronGeometry(0.18, 2);
     this.material = createJellyDropletMaterial();
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, MAX_JELLY_DROPS);
     this.mesh.name = 'VfxJelly';
@@ -1006,7 +1011,13 @@ class ProjectileTrack {
 
 export class VfxSystem {
   public readonly root = new THREE.Group();
+  // Local-space animation controls. Only their instanced batches enter the scene.
+  private readonly shapes = new THREE.Group();
+  private readonly shapeBatches: ShapeBatch[] = [];
 
+  private readonly textures = acquireVfxTextures();
+  private opticalCallback: OpticalCallback | null = null;
+  private disposed = false;
   private rng = createSeededRandom(202604);
   private lastEventsRef: GameplayEvent[] | null = null;
   private dashTrailCooldown = 0;
@@ -1246,18 +1257,18 @@ export class VfxSystem {
     this.runeMesh.renderOrder = 8;
 
     // Cyclone shared materials + warm pools for slash & cyclone projectiles
-    this.cycloneOuterMat = this.trackMat(createWindSlashMaterial('#ffffff', '#3cf2c6', '#16877a'));
-    this.cycloneInnerMat = this.trackMat(createWindSlashMaterial('#fff9cc', '#ffd859', '#38e8c6'));
+    this.cycloneOuterMat = this.trackMat(createWindSlashMaterial(this.textures, '#ffffff', '#3cf2c6', '#16877a'));
+    this.cycloneInnerMat = this.trackMat(createWindSlashMaterial(this.textures, '#fff9cc', '#ffd859', '#38e8c6'));
     for (let i = 0; i < 6; i++) this.allocateSlashProjectileSlot();
     for (let i = 0; i < 4; i++) this.allocateCycloneProjectileSlot();
 
     // 3. Transient mesh pools (few, large shapes)
     for (let i = 0; i < MAX_DOMES; i++) {
-      const mat = this.trackMat(createExplosionDomeMaterial());
+      const mat = this.trackMat(createExplosionDomeMaterial(this.textures));
       const mesh = new THREE.Mesh(this.domeGeo, mat);
       mesh.visible = false;
       mesh.renderOrder = 8;
-      this.root.add(mesh);
+      this.shapes.add(mesh);
       this.domePool.push({ active: false, age: 0, duration: 0.5, maxRadius: 2, mesh, mat });
     }
 
@@ -1266,7 +1277,7 @@ export class VfxSystem {
       const mesh = new THREE.Mesh(this.decalDiscGeo, mat);
       mesh.visible = false;
       mesh.renderOrder = 2;
-      this.root.add(mesh);
+      this.shapes.add(mesh);
       this.decalPool.push({ active: false, age: 0, duration: 2.0, mesh, mat });
     }
 
@@ -1275,22 +1286,24 @@ export class VfxSystem {
       const mesh = new THREE.Mesh(this.pillarCylGeo, mat);
       mesh.visible = false;
       mesh.renderOrder = 9;
-      this.root.add(mesh);
+      this.shapes.add(mesh);
       this.pillarPool.push({
         active: false, age: 0, duration: 0.9, baseRadius: 1.2, height: 14, followPlayer: false, mesh, mat,
       });
     }
 
     for (let i = 0; i < MAX_TRANSIENT_RIBBONS; i++) {
-      const mat = this.trackMat(createWindSlashMaterial('#ffffff', '#4ef7d4', '#169688'));
+      const mat = this.trackMat(createWindSlashMaterial(this.textures, '#ffffff', '#4ef7d4', '#169688'));
       const mesh = new THREE.Mesh(this.slashGeo, mat);
       mesh.visible = false;
       mesh.renderOrder = 8;
-      this.root.add(mesh);
+      this.shapes.add(mesh);
       this.ribbonPool.push({
         active: false, age: 0, duration: 0.28, startScale: 0.9, endScale: 1.5, spin: 0, mesh, mat,
       });
     }
+
+    this.createShapeBatches();
 
     // 4. Instanced hit sparks (one draw call)
     const sparkGeo = this.trackGeo(new THREE.OctahedronGeometry(0.085, 0));
@@ -1327,8 +1340,8 @@ export class VfxSystem {
     }
 
     // 6. Single-draw-call batches
-    this.glints = new GlintBatch(this.root);
-    this.smoke = new SmokeBatch(this.root);
+    this.glints = new GlintBatch(this.root, this.textures);
+    this.smoke = new SmokeBatch(this.root, this.textures);
     this.rings = new RingBatch(this.root);
     this.jelly = new JellyBatch(this.root);
     this.splats = new SplatBatch(this.root);
@@ -1346,6 +1359,38 @@ export class VfxSystem {
       this.weaponLevel[i] = 1;
       this.weaponLv[i] = 0;
     }
+  }
+
+  private createShapeBatches(): void {
+    type Shape = THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+    const groups: Shape[][] = [];
+    this.shapes.traverse(node => {
+      if (!(node instanceof THREE.Mesh)) return;
+      const shape = node as Shape;
+      const group = groups.find(([first]) =>
+        first.geometry === shape.geometry && first.renderOrder === shape.renderOrder &&
+        first.material.fragmentShader === shape.material.fragmentShader &&
+        first.material.vertexShader === shape.material.vertexShader);
+      if (group) group.push(shape);
+      else groups.push([shape]);
+    });
+    for (const group of groups) {
+      const batch = new ShapeBatch(group);
+      this.shapeBatches.push(batch);
+      this.root.add(batch.mesh);
+    }
+  }
+
+  private updateShapeBatches(): void {
+    const controls = this.shapes.children;
+    for (let i = 0; i < controls.length; i++) {
+      if (controls[i].visible) controls[i].updateMatrixWorld(true);
+    }
+    for (let i = 0; i < this.shapeBatches.length; i++) this.shapeBatches[i].update();
+  }
+
+  public setOpticalCallback(cb: OpticalCallback | null): void {
+    this.opticalCallback = cb;
   }
 
   public update(dt: number, elapsed: number, snapshot: WorldSnapshot, reducedMotion = false): void {
@@ -1393,6 +1438,7 @@ export class VfxSystem {
 
     // 4. Transient pools + batches
     this.updateTransientPools(stepDt, animTime);
+    this.updateShapeBatches();
     this.glints.update(stepDt, this.px, this.py, this.pz);
     this.smoke.update(stepDt);
     this.rings.update(stepDt, this.px, this.py, this.pz);
@@ -1461,19 +1507,29 @@ export class VfxSystem {
     this.jelly.reset();
     this.splats.reset();
     this.damageNumbers.reset();
+    this.updateShapeBatches();
   }
 
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.reset();
+    this.opticalCallback = null;
+    releaseVfxTextures();
     this.glints.dispose();
     this.smoke.dispose();
     this.rings.dispose();
     this.jelly.dispose();
     this.splats.dispose();
     this.damageNumbers.dispose();
-    this.root.traverse((obj) => {
-      if (obj instanceof THREE.InstancedMesh) obj.dispose();
-    });
+    for (const batch of this.shapeBatches) {
+      this.root.remove(batch.mesh);
+      batch.dispose();
+    }
+    // The smoke, ring and jelly batches own their instance buffers.
+    for (const mesh of [this.boomerangMesh, this.chakramMesh, this.spiritOrbCoreMesh, this.bombShellMesh,
+      this.glowShellMesh, this.skyfallLanceMesh, this.skyfallStreakMesh, this.enemyOrbCoreMesh,
+      this.enemyOrbMaliceMesh, this.runeMesh, this.sparkMesh, this.potShardMesh]) mesh.dispose();
     this.scene.remove(this.root);
     for (const g of this.ownedGeometries) g.dispose();
     for (const m of this.ownedMaterials) m.dispose();
@@ -1998,8 +2054,8 @@ export class VfxSystem {
         this.spawnSparkBurst(pr.x - (hx - pr.x), y, pr.z - (hz - pr.z), 1, 2.4, 1.6, -2.0, 0.3, '#6ffff0', 1.6);
         const g = this.glints.spawn(G_STAR, hx, y + 0.1, hz, 0.7, 0.2, 0.12, C_TEMPEST_RIM, 2.2);
         g.rot = a;
-      } else if (lv >= 0.25) {
-        const g = this.glints.spawn(G_LEAF, hx, y, hz, 0.34 + 0.1 * lv, 0.2, 0.3, C_SLASH_BODY, 1.0 + 0.6 * lv);
+      } else {
+        const g = this.glints.spawn(G_STAR, hx, y, hz, 0.42 + 0.18 * lv, 0.08, 0.18, C_ORB_RUNE, 1.45 + 0.3 * lv);
         g.vx = Math.cos(a) * 2.2 * sign;
         g.vz = -Math.sin(a) * 2.2 * sign;
         g.vy = 0.6;
@@ -2182,6 +2238,7 @@ export class VfxSystem {
         const count = reducedMotion ? 3 : ev.crit ? 10 : 5;
         this.spawnSparkBurst(ev.x, y, ev.z, count, ev.crit ? 6.5 : 4.5, 3.2, -12.0, ev.crit ? 0.36 : 0.25, hitCol, ev.crit ? 2.4 : 1.7);
         if (ev.crit) {
+          if (ev.damage >= 20) this.opticalCallback?.('crit', ev.x, ev.z, Math.min(0.72, ev.damage / 90));
           setHexColor(this.tmpColor2, '#ffe985');
           const g = this.glints.spawn(G_STAR, ev.x, y + 0.1, ev.z, 1.5, 0.3, 0.16, this.tmpColor2, 2.6);
           g.rot = this.rng() * TAU;
@@ -2217,7 +2274,8 @@ export class VfxSystem {
           setHexColor(this.tmpColor2, '#8ffcff');
           this.glints.spawn(G_FLASH, ev.x, y + 1.2, ev.z, rad * 0.6, rad * 1.4, 0.2, this.tmpColor2, 2.6);
         } else if (ev.kind === 'boss_slam') {
-          this.spawnExplosionDome(ev.x, y, ev.z, rad * 0.92, 0.58, '#ffe8b3', '#ff2e4c', '#381024', 1.6);
+          this.opticalCallback?.('shockwave', ev.x, ev.z, 1);
+          this.spawnExplosionDome(ev.x, y, ev.z, rad * 0.92, 0.58, '#fff0bb', '#ff6431', '#423238', 1.6);
           this.spawnShockRing(ev.x, ev.z, 0.6, rad * 1.25, 0.52, '#ff4757', false, 0.04, 0, RS_SHOCK, 1.4);
           this.spawnGroundDecal(ev.x, ev.z, rad * 0.96, 2.4, false, '#26141a', '#ff3b56', 1.3);
           this.spawnFlashLight(ev.x, y + 1.8, ev.z, '#ff4757', 6.0, 0.45);
@@ -2267,20 +2325,20 @@ export class VfxSystem {
       case 'evolution_unlocked': {
         const isEvo = ev.type === 'evolution_unlocked';
         const y = getTerrainHeight(ev.x, ev.z);
-        this.spawnLightPillar(ev.x, y, ev.z, isEvo ? 1.65 : 1.25, 14.0, isEvo ? 1.35 : 0.95, isEvo ? '#58fff0' : '#ffe270', '#ffffff', true, isEvo ? 1.6 : 1.3);
-        this.spawnShockRing(ev.x, ev.z, 0.6, 2.8, 0.65, '#ffe47a', true, 0.1, 2.4, RS_CHIME, 1.4);
-        this.spawnShockRing(ev.x, ev.z, 0.5, 3.6, 0.85, '#54f7e4', true, 0.3, 1.6, RS_SHOCK, 1.2);
+        if (isEvo) this.opticalCallback?.('evolution', ev.x, ev.z, 0.82);
+        this.spawnLightPillar(ev.x, y, ev.z, isEvo ? 2.45 : 1.95, isEvo ? 6.2 : 4.8, isEvo ? 1.35 : 0.95, '#46eed4', '#ffdb69', true, 1.35);
+        this.spawnShockRing(ev.x, ev.z, 0.6, 2.8, 0.65, '#ffe47a', true, 0.06, 0.24, RS_CHIME, 0.8);
+        this.spawnShockRing(ev.x, ev.z, 0.5, 3.6, 0.85, '#54f7e4', true, 0.04, 0.16, RS_SHOCK, 0.68);
         this.spawnGroundDecal(ev.x, ev.z, 2.4, 1.4, true, '#242010', '#ffe47a', 1.4);
-        this.spawnFlashLight(ev.x, y + 2.0, ev.z, '#ffe680', 5.5, 0.65);
-        setHexColor(this.tmpColor2, isEvo ? '#8ffcff' : '#fff1a8');
-        this.glints.spawn(G_FLASH, ev.x, y + 1.1, ev.z, 1.0, 3.0, 0.22, this.tmpColor2, 2.4);
-        if (isEvo) {
-          for (let i = 0; i < 8; i++) {
-            const a = (i / 8) * TAU;
-            const g = this.glints.spawn(G_STAR, ev.x + Math.cos(a) * 1.2, y + 1.0, ev.z + Math.sin(a) * 1.2, 0.9, 0.2, 0.5, i % 2 ? C_ORB_GOLD : C_CHAKRAM_CYAN, 2.4);
-            g.follow = false;
-            if (!reducedMotion) g.vy = 2.6;
-          }
+        this.spawnFlashLight(ev.x, y + 2.0, ev.z, '#ffdc91', 1.8, 0.42);
+        const stars = reducedMotion ? 4 : isEvo ? 12 : 8;
+        for (let i = 0; i < stars; i++) {
+          const a = i * 2.39996;
+          const g = this.glints.spawn(G_STAR, Math.cos(a) * 1.55, 0.5 + (i % 3) * 0.38, Math.sin(a) * 1.55,
+            0.62, 0.15, 0.62, C_CHAKRAM_GOLD, 1.85);
+          g.follow = true;
+          g.age = -0.035 * i;
+          g.vy = reducedMotion ? 0.22 : 2.8;
         }
         if (!reducedMotion) {
           this.spawnSparkBurst(ev.x, y + 0.3, ev.z, isEvo ? 20 : 12, 2.8, 5.8, 2.2, 0.75, '#ffe885', 1.9);
@@ -2289,6 +2347,7 @@ export class VfxSystem {
       }
 
       case 'shrine_activated': {
+        this.opticalCallback?.('shrine', ev.x, ev.z, 0.78);
         const y = getTerrainHeight(ev.x, ev.z);
         this.spawnLightPillar(ev.x, y, ev.z, 2.1, 24.0, 1.45, '#48f5e2', '#fff6cc', false, 1.7);
         this.spawnShockRing(ev.x, ev.z, 1.2, 11.5, 0.85, '#52f7e4', false, 0.04, 0, RS_SHOCK, 1.5);
@@ -2321,10 +2380,10 @@ export class VfxSystem {
 
       case 'boss_spawned': {
         const y = getTerrainHeight(ev.x, ev.z);
-        this.spawnLightPillar(ev.x, y, ev.z, 2.4, 22.0, 1.25, '#ff4d6d', '#ffd166', false, 1.5);
-        this.spawnShockRing(ev.x, ev.z, 1.0, 9.5, 0.78, '#ff5e57', false, 0.04, 0, RS_SHOCK, 1.4);
-        this.spawnGroundDecal(ev.x, ev.z, 4.2, 2.4, true, '#2b101c', '#ff4d6d', 1.4);
-        this.spawnFlashLight(ev.x, y + 2.8, ev.z, '#ff5e57', 7.0, 0.85);
+        this.spawnLightPillar(ev.x, y, ev.z, 2.4, 22.0, 1.25, '#e83824', '#ffb648', false, 1.45);
+        this.spawnShockRing(ev.x, ev.z, 1.0, 9.5, 0.78, '#f04a26', false, 0.04, 0, RS_SHOCK, 1.35);
+        this.spawnGroundDecal(ev.x, ev.z, 4.2, 2.4, true, '#2b120e', '#f26528', 1.35);
+        this.spawnFlashLight(ev.x, y + 2.8, ev.z, '#ff6a2b', 7.0, 0.85);
         break;
       }
 
@@ -2455,7 +2514,7 @@ export class VfxSystem {
     }
 
     // Beat 3 (+0.06s): expanding cel puff ring + spirit halo
-    const puffs = isBoss ? 12 : isElite ? 8 : 6;
+    const puffs = isChuchu ? 0 : isBoss ? 12 : isElite ? 8 : 6;
     for (let p = 0; p < puffs; p++) {
       const ang = (p / puffs) * TAU + this.rng() * 0.5;
       const spd = (3.4 + this.rng() * 1.2) * (0.75 + 0.25 * k);
@@ -2463,9 +2522,7 @@ export class VfxSystem {
         x + Math.cos(ang) * 0.2 * k, gy + 0.35 * k + this.rng() * 0.25, z + Math.sin(ang) * 0.2 * k,
         reducedMotion ? 0 : Math.cos(ang) * spd, 0.35 + this.rng() * 0.5, reducedMotion ? 0 : Math.sin(ang) * spd,
         0.06 + p * 0.008, 0.48 + this.rng() * 0.14, 0.36 * k, 1.0 * k,
-        isChuchu ? '#d9fff6' : '#ffd466',
-        isChuchu ? '#2aa7a1' : '#7a2f86',
-        isChuchu ? '#10494c' : '#2e1238',
+        '#ffd466', '#7a2f86', '#2e1238',
         SS_SPIRIT, this.rng,
       );
     }
@@ -2492,6 +2549,7 @@ export class VfxSystem {
 
   private handleEmberExplosion(x: number, y: number, z: number, rad: number, evolved: boolean, reducedMotion: boolean): void {
     const lv = this.weaponLv[W_BOMBS];
+    this.opticalCallback?.('shockwave', x, z, evolved ? 0.86 : 0.54);
     // Impact climax: white-hot HDR core flash + fiery orange-crimson dome
     setHexColor(this.tmpColor2, '#fffffc');
     this.glints.spawn(G_FLASH, x, y + 0.7, z, rad * 0.3, rad * 0.95, 0.1, this.tmpColor2, 2.4 + 0.4 * lv);
@@ -2515,7 +2573,7 @@ export class VfxSystem {
         x + Math.cos(a) * d, y + 0.5 + this.rng() * 0.4, z + Math.sin(a) * d,
         Math.cos(a) * 1.7, reducedMotion ? 0.6 : 2.3 + this.rng() * 1.2, Math.sin(a) * 1.7,
         0.08 + this.rng() * 0.14, 0.85 + this.rng() * 0.3, 0.4 * (rad / 2.5), 1.15 * (rad / 2.5),
-        '#ff8a3a', '#8c7b6f', '#3b302b', SS_DARK, this.rng,
+        '#ffa246', '#645958', '#332f35', SS_DARK, this.rng,
       );
     }
     if (!reducedMotion) {
@@ -2679,7 +2737,7 @@ export class VfxSystem {
       const p = pil.age / pil.duration;
       if (pil.followPlayer) pil.mesh.position.set(this.px, this.py, this.pz);
       const widthEnv = Math.sin(Math.min(1, p * 1.15) * Math.PI * 0.85 + 0.15);
-      const r = Math.max(0.15, pil.baseRadius * widthEnv);
+      const r = pil.baseRadius * (0.82 + 0.18 * widthEnv);
       pil.mesh.scale.set(r, pil.height, r);
       pil.mat.uniforms.uProgress.value = p;
       pil.mat.uniforms.uTime.value = animTime;
@@ -2888,7 +2946,7 @@ export class VfxSystem {
     oppBackingMesh.rotation.y = Math.PI;
     oppBackingMesh.renderOrder = 7;
 
-    const primaryMat = this.trackMat(createWindSlashMaterial('#ffffff', '#35f0be', '#148772'));
+    const primaryMat = this.trackMat(createWindSlashMaterial(this.textures, '#ffffff', '#35f0be', '#148772'));
     const primaryMesh = new THREE.Mesh(this.slashGeo, primaryMat);
     primaryMesh.renderOrder = 8;
     const oppPrimaryMesh = new THREE.Mesh(this.slashGeo, primaryMat);
@@ -2896,7 +2954,7 @@ export class VfxSystem {
     oppPrimaryMesh.renderOrder = 8;
 
     // Level layering: trailing inner echo + outer whisper arcs
-    const echoMat = this.trackMat(createWindSlashMaterial('#e8fff8', '#2fd8b0', '#0f6e5e'));
+    const echoMat = this.trackMat(createWindSlashMaterial(this.textures, '#e8fff8', '#2fd8b0', '#0f6e5e'));
     const echoMesh = new THREE.Mesh(this.slashGeo, echoMat);
     echoMesh.scale.set(0.82, 1, 0.82);
     echoMesh.position.y = -0.05;
@@ -2907,7 +2965,7 @@ export class VfxSystem {
     whisperMesh.renderOrder = 8;
 
     // Evolved Tempest Sever counter-banked golden arcs (twin, 360 degrees)
-    const secondaryMat = this.trackMat(createWindSlashMaterial('#fff9cc', '#ffd859', '#38f5e0'));
+    const secondaryMat = this.trackMat(createWindSlashMaterial(this.textures, '#fff9cc', '#ffd859', '#38f5e0'));
     const secondaryMesh = new THREE.Mesh(this.slashGeo, secondaryMat);
     secondaryMesh.scale.set(1.18, 1.0, 1.12);
     secondaryMesh.rotation.set(0, 0, -0.32);
@@ -2920,7 +2978,7 @@ export class VfxSystem {
     oppSecondaryMesh.renderOrder = 8;
 
     group.add(backingMesh, oppBackingMesh, primaryMesh, oppPrimaryMesh, echoMesh, whisperMesh, secondaryMesh, oppSecondaryMesh);
-    this.root.add(group);
+    this.shapes.add(group);
     const slot: SlashProjectileSlot = {
       group, backingMesh, oppBackingMesh, backingMat, primaryMesh, oppPrimaryMesh, primaryMat,
       echoMesh, whisperMesh, echoMat, secondaryMesh, oppSecondaryMesh, secondaryMat,
@@ -2949,7 +3007,7 @@ export class VfxSystem {
     innerWallMesh.renderOrder = 8;
 
     group.add(outerRibbon, innerRibbon, groundRing, wallMesh, innerWallMesh);
-    this.root.add(group);
+    this.shapes.add(group);
 
     const slot: CycloneProjectileSlot = { group, outerRibbon, innerRibbon, groundRing, wallMesh, wallMat, innerWallMesh, innerWallMat };
     this.cycloneProjPool.push(slot);

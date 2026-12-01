@@ -30,9 +30,9 @@ const GLYPH_ADVANCE = 0.5; // in glyph-height units
 
 const MERGE_WINDOW = 0.18;
 const MERGE_RADIUS_SQ = 0.85 * 0.85;
-const POP_TIME = 0.17;
-const NORMAL_LIFE = 0.8;
-const CRIT_LIFE = 1.05;
+const POP_TIME = 0.13;
+const NORMAL_LIFE = 0.67;
+const CRIT_LIFE = 0.86;
 // Glyph cell height as a fraction of view depth (~37px cell / ~25px digit at 720p; crits ~45% larger).
 const NORMAL_SIZE = 0.04;
 const CRIT_SIZE = 0.058;
@@ -155,10 +155,10 @@ export class DamageNumbers {
       uniforms: {
         uAtlas: { value: this.atlas },
         uNormalFill: { value: new THREE.Color('#fff7e6') },
-        uCritFill: { value: new THREE.Color('#ffe156') },
+        uCritFill: { value: new THREE.Color('#ffd056') },
         uCritCore: { value: new THREE.Color('#fffbe0') },
         uNormalOutline: { value: new THREE.Color('#1d1510') },
-        uCritOutline: { value: new THREE.Color('#2b1200') },
+        uCritOutline: { value: new THREE.Color('#781b28') },
         uNormalIntensity: { value: 1.02 },
         uCritIntensity: { value: 1.55 },
       },
@@ -345,7 +345,7 @@ export class DamageNumbers {
       const fadeK = smooth01(p.life * 0.6, p.life, p.age);
       const fadeIn = smooth01(0, 0.035, p.age + (p.popFrom > 0.5 ? 0.035 : 0));
       const alpha = fadeIn * (1 - fadeK);
-      const magnitude = 1 + Math.min(0.22, (p.digitCount - 1) * 0.045);
+      const magnitude = 1 + Math.min(0.09, (p.digitCount - 1) * 0.025);
       const size = (p.crit ? CRIT_SIZE : NORMAL_SIZE) * pop * magnitude * (1 - 0.22 * fadeK);
       const heat = 1 - popK;
       const tilt = p.tilt * (0.35 + 0.65 * (1 - popK));

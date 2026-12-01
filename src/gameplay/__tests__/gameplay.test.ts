@@ -606,3 +606,90 @@ test('rune_boomerang levels unlock Ricochet, Twin Arc, Catch & Throw, Rune Trail
     );
   }
 });
+
+test('spirit_orbs levels unlock Breathing Orbit, Kindred Threads, Warding Lights, Seeker, and Sanctuary Ring', () => {
+  // Lv2 Breathing Orbit: 2 spirits whose orbit expands and contracts
+  {
+    const { engine, world } = fixture(41);
+    world.weapons = [weaponSlot('spirit_orbs', 2)];
+    let minR = Infinity,
+      maxR = 0;
+    for (let i = 0; i < 160; i++) {
+      const snap = engine.step(frame, idle);
+      const orbs = snap.projectiles.filter((p) => p.kind === 'spirit_orb');
+      assert.equal(orbs.length, 2);
+      const r = Math.hypot(orbs[0].x - snap.player.x, orbs[0].z - snap.player.z);
+      minR = Math.min(minR, r);
+      maxR = Math.max(maxR, r);
+    }
+    assert.ok(maxR - minR > 1.8, 'Lv2 Breathing Orbit should expand and contract significantly');
+  }
+
+  // Lv3 Kindred Threads: 3 spirits linked by light threads that damage enemies crossing them
+  {
+    const { engine, world } = fixture(42);
+    world.weapons = [weaponSlot('spirit_orbs', 3)];
+    const foe = spawn(engine, 'boko', 2.0);
+    foe.hp = foe.maxHp = 500;
+    const snap0 = engine.step(frame, idle);
+    assert.equal(snap0.projectiles.filter((p) => p.kind === 'spirit_orb').length, 3);
+    run(engine, 1.5);
+    assert.ok(foe.hp < 500, 'Lv3 Kindred Threads should damage enemy crossing the triangle');
+  }
+
+  // Lv4 Warding Lights: spirits block enemy projectiles
+  {
+    const { engine, world, sim } = fixture(43);
+    world.weapons = [weaponSlot('spirit_orbs', 4)];
+    const snap = engine.step(frame, idle);
+    const orb = snap.projectiles.find((p) => p.kind === 'spirit_orb')!;
+    world.projectiles.push({
+      id: sim.nextId++,
+      kind: 'enemy_orb',
+      x: orb.x,
+      y: 0.85,
+      z: orb.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      angle: 0,
+      radius: 0.38,
+      age: 0,
+      duration: 3,
+      evolved: false,
+      fromEnemy: true,
+    });
+    const events = run(engine, 0.1);
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'spirit_block'));
+    assert.ok(!world.projectiles.some((p) => p.fromEnemy));
+  }
+
+  // Lv5 Seeker: darts to nearest elite or boss, hits it, and returns
+  {
+    const { engine, world } = fixture(44);
+    world.weapons = [weaponSlot('spirit_orbs', 5)];
+    const elite = spawn(engine, 'lizal', 9.0);
+    elite.isElite = true;
+    elite.hp = elite.maxHp = 800;
+    const events = run(engine, 2.2);
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'spirit_seeker_launch'));
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'spirit_seeker_hit'));
+    assert.ok(elite.hp < 800, 'Lv5 Seeker should dart out and damage distant elite');
+  }
+
+  // Evolution Sanctuary Ring: 5 spirits closed light ring blocks every enemy projectile and shoots a beam at nearest enemy
+  {
+    const { engine, world } = fixture(45);
+    const slot = weaponSlot('spirit_orbs', 5);
+    slot.evolved = true;
+    world.weapons = [slot];
+    const target = spawn(engine, 'boko', 10.0);
+    target.hp = target.maxHp = 1000;
+    const snap = engine.step(frame, idle);
+    assert.equal(snap.projectiles.filter((p) => p.kind === 'spirit_orb').length, 5);
+    engine.spawnTestEnemyOrbs(6);
+    const events = run(engine, 1.0);
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'sanctuary_beam'));
+    assert.ok(target.hp < 1000, 'Sanctuary Ring should turn blocked projectiles into beams hitting nearest enemy');
+  }
+});

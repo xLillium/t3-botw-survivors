@@ -8,6 +8,17 @@ import type {
 import { bearing, clamp, distance, Simulation, TAU } from './simulation.js';
 import { rank } from './upgrades.js';
 
+function pointSegmentDistSq(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq < 1e-6) return (px - ax) * (px - ax) + (pz - az) * (pz - az);
+  const t = clamp(((px - ax) * vx + (pz - az) * vz) / lenSq, 0, 1);
+  const cx = ax + vx * t;
+  const cz = az + vz * t;
+  return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
+}
+
 const timings: Record<WeaponId, number> = {
   gale_blade: 0.92,
   rune_boomerang: 2.45,
@@ -37,6 +48,12 @@ interface Flight {
   isReThrow?: boolean;
   trailAccum?: number;
   chakramIdx?: number;
+  orbIndex?: number;
+  seekerPhase?: 'idle' | 'out' | 'back';
+  seekerTimer?: number;
+  seekerTargetId?: number;
+  seekerStart?: Vec2;
+  seekerEnd?: Vec2;
 }
 
 export class Arsenal {
@@ -54,6 +71,8 @@ export class Arsenal {
   private chakramPullStarts: Vec2[] = [];
   private chakramPullEnds: Vec2[] = [];
   private chakramPullHits = new Set<number>();
+  private spiritThreadContacts = new Map<number, number>();
+  private seekerCooldown = 1.4;
 
   private spawnCuttingGust(sim: Simulation, slot: WeaponSlotState, at: Vec2, baseDamage: number) {
     const w = sim.world;
@@ -651,11 +670,84 @@ export class Arsenal {
           break;
         }
         case 'spirit_orb': {
-          const a = w.elapsed * (shot.evolved ? 2.7 : 2.15) + f.phase;
-          shot.x = p.x + Math.sin(a) * f.reach;
-          shot.z = p.z + Math.cos(a) * f.reach;
-          shot.y = 1 + 0.22 * Math.sin(2 * a);
-          sim.area(shot, shot.radius, f.damage, f.slot, 3, oneHit);
+          const level = f.level ?? f.slot.level;
+          const evo = shot.evolved;
+          const a = w.elapsed * (evo ? 2.55 : 2.15) + f.phase;
+          // Lv2+ Breathing Orbit: expands and contracts between near and mid range
+          const orbitR = evo
+            ? f.reach * (0.94 + 0.14 * Math.sin(w.elapsed * 2.0))
+            : level >= 2
+              ? (1.95 + 2.45 * (0.5 + 0.5 * Math.sin(w.elapsed * 2.35))) * scale
+              : f.reach;
+          const homeX = p.x + Math.sin(a) * orbitR;
+          const homeZ = p.z + Math.cos(a) * orbitR;
+
+          if (f.seekerPhase === 'out' && f.seekerStart && f.seekerEnd) {
+            f.seekerTimer = (f.seekerTimer ?? 0) + dt;
+            const liveTarget = w.enemies.find((e) => e.id === f.seekerTargetId && e.hp > 0);
+            if (liveTarget) {
+              f.seekerEnd.x = liveTarget.x;
+              f.seekerEnd.z = liveTarget.z;
+            }
+            const st = clamp(f.seekerTimer / 0.26);
+            const ease = st * st * (3 - 2 * st);
+            shot.x = f.seekerStart.x + (f.seekerEnd.x - f.seekerStart.x) * ease;
+            shot.z = f.seekerStart.z + (f.seekerEnd.z - f.seekerStart.z) * ease;
+            shot.y = 1.15 + Math.sin(st * Math.PI) * 0.7;
+            if (st >= 1) {
+              if (liveTarget) {
+                sim.hit(liveTarget, f.damage * 2.6, f.slot, 11, p);
+              } else {
+                sim.area(shot, shot.radius * 1.4, f.damage * 2.2, f.slot, 9);
+              }
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'spirit_orbs',
+                ability: 'spirit_seeker_hit',
+                x: shot.x,
+                z: shot.z,
+                radius: shot.radius * 1.6,
+              });
+              f.seekerPhase = 'back';
+              f.seekerTimer = 0;
+              f.seekerStart = { x: shot.x, z: shot.z };
+            }
+          } else if (f.seekerPhase === 'back' && f.seekerStart) {
+            f.seekerTimer = (f.seekerTimer ?? 0) + dt;
+            const st = clamp(f.seekerTimer / 0.28);
+            const ease = 1 - Math.pow(1 - st, 2);
+            shot.x = f.seekerStart.x + (homeX - f.seekerStart.x) * ease;
+            shot.z = f.seekerStart.z + (homeZ - f.seekerStart.z) * ease;
+            shot.y = 1.0 + Math.sin(st * Math.PI) * 0.45;
+            sim.area(shot, shot.radius, f.damage, f.slot, 3, oneHit);
+            if (st >= 1) {
+              f.seekerPhase = 'idle';
+              f.seekerTimer = 0;
+            }
+          } else {
+            shot.x = homeX;
+            shot.z = homeZ;
+            shot.y = 1 + 0.22 * Math.sin(2 * a);
+            sim.area(shot, shot.radius, f.damage, f.slot, 3, oneHit);
+          }
+
+          // Lv4 Warding Lights: spirits block enemy projectiles
+          if (level >= 4 && !evo) {
+            for (const orb of w.projectiles) {
+              if (!orb.fromEnemy || orb.age >= orb.duration) continue;
+              if (distance(shot, orb) <= shot.radius + orb.radius + 0.65) {
+                orb.age = orb.duration;
+                w.events.push({
+                  type: 'weapon_ability',
+                  weaponId: 'spirit_orbs',
+                  ability: 'spirit_block',
+                  x: orb.x,
+                  z: orb.z,
+                  radius: 1.2,
+                });
+              }
+            }
+          }
           break;
         }
         case 'ember_bomb':
@@ -704,6 +796,122 @@ export class Arsenal {
       if (t >= 1) this.flights.delete(shot.id);
     }
     w.projectiles = w.projectiles.filter((s) => s.age < s.duration);
+
+    // Spirit Orbs collective behaviors: Lv3 Kindred Threads, Lv5 Seeker, and Evolution Sanctuary Ring
+    const orbSlot = w.weapons.find((s) => s.id === 'spirit_orbs');
+    if (orbSlot) {
+      const orbs = w.projectiles.filter((s) => s.kind === 'spirit_orb');
+      const level = orbSlot.level;
+      const evo = orbSlot.evolved;
+      const baseDmg = 12 * (1 + 0.16 * (level - 1)) * (evo ? 1.42 : 1);
+
+      // Lv3+ Kindred Threads & Evolution Closed Light Ring: light threads between spirits damage crossing enemies
+      if ((level >= 3 || evo) && orbs.length >= 2) {
+        const links = orbs.length === 2 ? 1 : orbs.length;
+        const threadDmg = baseDmg * (evo ? 0.92 : 0.62);
+        const searchR = 7.5 * scale;
+        const nearby = sim.grid.nearby(p.x, p.z, searchR);
+        for (const enemy of nearby) {
+          if (enemy.hp <= 0) continue;
+          const nextAllowed = this.spiritThreadContacts.get(enemy.id) ?? 0;
+          if (w.elapsed < nextAllowed) continue;
+          const hitDistSq = (enemy.radius + (evo ? 0.38 : 0.26)) ** 2;
+          let crossed = false;
+          for (let i = 0; i < links; i++) {
+            const a = orbs[i];
+            const b = orbs[(i + 1) % orbs.length];
+            if (pointSegmentDistSq(enemy.x, enemy.z, a.x, a.z, b.x, b.z) <= hitDistSq) {
+              crossed = true;
+              break;
+            }
+          }
+          if (crossed) {
+            this.spiritThreadContacts.set(enemy.id, w.elapsed + (evo ? 0.3 : 0.38));
+            sim.hit(enemy, threadDmg, orbSlot, evo ? 4.5 : 2.5, p);
+          }
+        }
+      }
+
+      // Lv5 Seeker: every 4s one spirit darts to the nearest elite or boss (or strongest foe), hits it, and returns
+      if (level >= 5 && !evo && orbs.length > 0) {
+        this.seekerCooldown -= dt;
+        if (this.seekerCooldown <= 0) {
+          const idleOrb = orbs.find((o) => {
+            const fl = this.flights.get(o.id);
+            return fl && (!fl.seekerPhase || fl.seekerPhase === 'idle');
+          });
+          if (idleOrb) {
+            const eliteOrBoss = w.enemies
+              .filter((e) => e.hp > 0 && (e.isBoss || e.isElite) && distance(p, e) < 18)
+              .sort((a, b) => distance(p, a) - distance(p, b))[0];
+            const fallback = w.enemies
+              .filter((e) => e.hp > 0 && distance(p, e) < 15)
+              .sort((a, b) => b.maxHp - a.maxHp || distance(p, a) - distance(p, b))[0];
+            const target = eliteOrBoss ?? fallback;
+            if (target) {
+              const fl = this.flights.get(idleOrb.id)!;
+              fl.seekerPhase = 'out';
+              fl.seekerTimer = 0;
+              fl.seekerTargetId = target.id;
+              fl.seekerStart = { x: idleOrb.x, z: idleOrb.z };
+              fl.seekerEnd = { x: target.x, z: target.z };
+              this.seekerCooldown = 4.0;
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'spirit_orbs',
+                ability: 'spirit_seeker_launch',
+                x: idleOrb.x,
+                z: idleOrb.z,
+                targetX: target.x,
+                targetZ: target.z,
+              });
+            }
+          }
+        }
+      }
+
+      // Evolution Sanctuary Ring: closed ring of light blocks EVERY enemy projectile and turns each into a beam at nearest enemy
+      if (evo && orbs.length >= 3) {
+        const ringR = distance(p, orbs[0]);
+        for (const proj of w.projectiles) {
+          if (!proj.fromEnemy || proj.age >= proj.duration) continue;
+          const distToPlayer = distance(p, proj);
+          if (distToPlayer <= ringR + proj.radius + 0.55) {
+            proj.age = proj.duration;
+            const target = w.enemies
+              .filter((e) => e.hp > 0 && distance(proj, e) < 24)
+              .sort((a, b) => distance(proj, a) - distance(proj, b))[0];
+            if (target) {
+              const beamDmg = baseDmg * 3.1;
+              sim.hit(target, beamDmg, orbSlot, 10, proj);
+              sim.area(target, 1.5 * scale, beamDmg * 0.45, orbSlot, 5, (_pt, id) => id !== target.id);
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'spirit_orbs',
+                ability: 'sanctuary_beam',
+                x: proj.x,
+                z: proj.z,
+                targetX: target.x,
+                targetZ: target.z,
+                radius: 1.5 * scale,
+                evolved: true,
+              });
+            } else {
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'spirit_orbs',
+                ability: 'spirit_block',
+                x: proj.x,
+                z: proj.z,
+                radius: 1.4,
+                evolved: true,
+              });
+            }
+          }
+        }
+        w.projectiles = w.projectiles.filter((s) => s.age < s.duration);
+      }
+    }
   }
 
   private cast(sim: Simulation, slot: WeaponSlotState, interval: number) {
@@ -897,16 +1105,35 @@ export class Arsenal {
           }
           break;
         case 'spirit_orbs': {
-          reach = (2.65 + 0.13 * level) * scale;
-          const count = 1 + Math.floor(level / 2) + (evo ? 2 : 0);
-          // Replace the previous formation atomically when its period changes on upgrade.
-          for (const s of w.projectiles)
-            if (s.kind === 'spirit_orb') {
+          reach = (evo ? 3.55 : 2.75 + 0.14 * level) * scale;
+          const count = evo ? 5 : level === 1 ? 1 : level === 2 ? 2 : 3;
+          // Preserve an actively darting Lv5 Seeker orb if count didn't change, otherwise refresh cleanly
+          const existing = w.projectiles.filter((s) => s.kind === 'spirit_orb');
+          if (existing.length === count && existing.every((s) => s.evolved === evo)) {
+            for (const s of existing) {
+              s.age = 0;
+              s.duration = interval + 0.2;
+              const fl = this.flights.get(s.id);
+              if (fl) {
+                fl.level = level;
+                fl.reach = reach;
+                fl.damage = damage(12);
+                fl.contacts.clear();
+              }
+            }
+          } else {
+            for (const s of existing) {
               s.age = s.duration;
               this.flights.delete(s.id);
             }
-          for (let i = 0; i < count; i++)
-            spawn('spirit_orb', p, target, interval, 0.72 * scale, 12, (i * TAU) / count);
+            for (let i = 0; i < count; i++) {
+              spawn('spirit_orb', p, target, interval + 0.2, 0.72 * scale, 12, (i * TAU) / count, direction, reach, {
+                level,
+                orbIndex: i,
+                seekerPhase: 'idle',
+              });
+            }
+          }
           break;
         }
         case 'ember_bombs': {

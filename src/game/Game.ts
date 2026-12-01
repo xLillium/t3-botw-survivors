@@ -46,6 +46,7 @@ declare global {
         },
       ) => WorldSnapshot;
       forceWeaponLevelUp: (weaponId: WeaponId, currentLevel: number, readyForEvolution?: boolean) => WorldSnapshot;
+      spawnTestEnemyOrbs: (count?: number) => void;
       stepManual: (dt: number, input?: Partial<InputIntent>) => WorldSnapshot;
       chooseUpgradeIndex: (index: number) => boolean;
       setManualMode: (enabled: boolean) => void;
@@ -617,6 +618,7 @@ export class Game {
       forceVfxShowcase: applyVfxShowcase,
       forceWeaponTest: applyWeaponTest,
       forceWeaponLevelUp: applyWeaponLevelUp,
+      spawnTestEnemyOrbs: (count = 8) => this.engine.spawnTestEnemyOrbs(count),
       setManualMode: (enabled: boolean) => {
         this.manualMode = enabled;
       },

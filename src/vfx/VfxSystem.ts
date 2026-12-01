@@ -1086,6 +1086,7 @@ class WeaponStrips {
   private readonly tangent = new THREE.Vector3();
   private hasCamera = false;
   private orbCount = 0;
+  private orbLevel = 1;
   private evolved = false;
   private boltCursor = 0;
   private count = 0;
@@ -1117,8 +1118,9 @@ class WeaponStrips {
     this.geo.setDrawRange(0, 0);
   }
 
-  begin(projectiles: ProjectileSnapshot[], time: number, camera?: THREE.Camera): void {
+  begin(projectiles: ProjectileSnapshot[], time: number, camera?: THREE.Camera, orbLevel = 1): void {
     this.count = this.activeTrails = this.activeArcs = this.orbCount = 0;
+    this.orbLevel = orbLevel;
     this.hasCamera = !!camera;
     camera?.getWorldPosition(this.eye);
     for (let j = 0; j < TRAIL_SLOTS; j++) this.trails[j].seen = false;
@@ -1218,12 +1220,14 @@ class WeaponStrips {
     for (let i = 0; i < TRAIL_SLOTS; i++) if (!this.trails[i].seen) this.trails[i].id = -1;
     const frame = Math.imul(Math.floor(time * 24), 0x45d9f3b) ^ seed;
     const links = this.orbCount === 2 ? 1 : this.orbCount;
-    if (this.orbCount >= 2) {
+    // Kindred Threads unlock at Spirit Orbs Lv3 (3+ spirits) and Sanctuary Ring Evolution (5 spirits closed ring)
+    if (this.orbCount >= 3 || (this.evolved && this.orbCount >= 2)) {
       for (let i = 0; i < links; i++) {
         const a = this.orbs[i], b = this.orbs[(i + 1) % this.orbCount];
         const key = frame ^ Math.imul(this.orbIds[i], 733);
-        this.arc(a, b, key, this.evolved ? 0.039 : 0.024, 2, this.evolved ? 0.86 : 0.52, reduced ? 0.02 : 0.07);
-        if (this.evolved) this.arc(a, b, ~key, 0.025, 3, 0.76, reduced ? 0.025 : 0.095);
+        const w = this.evolved ? 0.062 : this.orbLevel >= 4 ? 0.044 : 0.036;
+        this.arc(a, b, key, w, 2, this.evolved ? 0.94 : 0.72, reduced ? 0.02 : this.evolved ? 0.045 : 0.075);
+        if (this.evolved) this.arc(a, b, ~key, 0.044, 3, 0.88, reduced ? 0.02 : 0.065);
       }
     }
     for (let i = 0; i < HIT_BOLTS; i++) {
@@ -1759,7 +1763,7 @@ export class VfxSystem {
     this.pz = snapshot.player.z;
     this.py = getTerrainHeight(this.px, this.pz);
     this.readWeaponLevels(snapshot);
-    this.strips.begin(snapshot.projectiles, animTime, camera);
+    this.strips.begin(snapshot.projectiles, animTime, camera, this.weaponLevel[W_ORBS]);
     this.trailTimer += stepDt;
     this.emitTrail = !reducedMotion && this.trailTimer >= TRAIL_INTERVAL;
     if (this.trailTimer >= TRAIL_INTERVAL) this.trailTimer = 0;
@@ -2332,7 +2336,29 @@ export class VfxSystem {
       this.dummyObj.updateMatrix();
       this.pushRune(R_RING, 0, animTime * 0.2, fadeOut, C_ORB_RUNE, 1.15 + 0.9 * lv);
 
+      // Lv5 Seeker comet wake when darting fast at an elite/boss
+      const speedSq = pr.vx * pr.vx + pr.vz * pr.vz;
+      if (speedSq > 64) {
+        this.strips.trail(pr, bobY, false, this.curReduced);
+        if (emit) {
+          this.glints.spawn(G_STAR, pr.x, bobY, pr.z, 0.62, 0.14, 0.14, C_ORB_HALO, 2.3).rot = animTime * 6;
+        }
+      }
+
       if (evo) {
+        // Closed Sanctuary Ring floor halo drawn once per frame (on orbIdx === 1)
+        if (this.orbIdx === 1) {
+          const ringR = Math.hypot(pr.x - this.px, pr.z - this.pz);
+          this.dummyObj.position.set(this.px, this.py + 0.07, this.pz);
+          this.dummyObj.rotation.set(0, animTime * 0.55, 0);
+          this.dummyObj.scale.setScalar(Math.max(1.8, ringR));
+          this.dummyObj.updateMatrix();
+          this.pushRune(R_RING, 0.6, animTime * 0.3, 0.72, C_ORB_GOLD, 1.45);
+          this.dummyObj.scale.setScalar(Math.max(1.8, ringR * 0.96));
+          this.dummyObj.updateMatrix();
+          this.pushRune(R_RING, 0.5, -animTime * 0.35, 0.62, C_ORB_HALO, 1.55);
+          this.dummyObj.position.set(pr.x, bobY, pr.z);
+        }
         // Twin golden-sapphire braided aura rings
         this.dummyObj.rotation.set(0.7, animTime * 3.0 + pr.id, 0);
         this.dummyObj.scale.setScalar(s * 0.98);
@@ -3295,6 +3321,44 @@ export class VfxSystem {
       }
       case 'chakram_surge': {
         this.spawnShockRing(ev.x, ev.z, 0.6, Math.min(4.8, rad), 0.36, '#ffd35a', true, 0.75, 0, RS_CHIME, 1.25);
+        break;
+      }
+      case 'spirit_block': {
+        // BotW shield-parry cyan burst (09-combat-hud-blocking.png style)
+        this.glints.spawn(G_FLASH, ev.x, y + 0.2, ev.z, 0.65, 1.9, 0.14, C_ORB_HALO, 2.6);
+        this.glints.spawn(G_STAR, ev.x, y + 0.2, ev.z, 1.5, 0.25, 0.2, C_WHITE, 2.5).rot = this.rng() * TAU;
+        this.spawnShockRing(ev.x, ev.z, 0.2, 1.9, 0.28, '#6ef9ff', false, 0.85, 0, RS_CHIME, 1.7);
+        if (!reducedMotion) this.spawnSparkBurst(ev.x, y + 0.2, ev.z, 10, 6.2, 2.6, -6, 0.34, '#8ffcff', 2.0);
+        break;
+      }
+      case 'spirit_seeker_launch': {
+        this.glints.spawn(G_STAR, ev.x, y + 0.2, ev.z, 1.0, 0.25, 0.16, C_ORB_HALO, 2.3).rot = this.rng() * TAU;
+        this.spawnShockRing(ev.x, ev.z, 0.2, 1.4, 0.22, '#7ff9ff', false, 0.9, 0, RS_CHIME, 1.4);
+        break;
+      }
+      case 'spirit_seeker_hit': {
+        this.glints.spawn(G_FLASH, ev.x, y + 0.25, ev.z, 0.8, 2.1, 0.16, C_ORB_HALO, 2.7);
+        this.glints.spawn(G_STAR, ev.x, y + 0.25, ev.z, 1.65, 0.3, 0.22, C_WHITE, 2.6).rot = this.rng() * TAU;
+        this.spawnShockRing(ev.x, ev.z, 0.3, 2.4, 0.32, '#5ff8ff', false, 0.1, 0, RS_SHOCK, 1.6);
+        this.spawnFlashLight(ev.x, y + 0.8, ev.z, '#5ff8ff', 4.2, 0.25);
+        if (!reducedMotion) this.spawnSparkBurst(ev.x, y + 0.25, ev.z, 12, 6.5, 3.2, -8, 0.38, '#9ffbff', 2.1);
+        break;
+      }
+      case 'sanctuary_beam': {
+        // Sanctuary Ring converts blocked enemy orb into a blazing golden-cyan Sheikah beam!
+        this.glints.spawn(G_FLASH, ev.x, y + 0.2, ev.z, 0.65, 1.8, 0.14, C_ORB_GOLD, 2.6);
+        this.spawnShockRing(ev.x, ev.z, 0.2, 1.75, 0.26, '#ffd35a', false, 0.85, 0, RS_CHIME, 1.65);
+        if (ev.targetX !== undefined && ev.targetZ !== undefined) {
+          const ty = getTerrainHeight(ev.targetX, ev.targetZ) + 0.95;
+          const beamId = Math.floor(ev.x * 29 + ev.z * 31 + ev.targetX * 7);
+          this.strips.beam(ev.x, y + 0.2, ev.z, ev.targetX, ty, ev.targetZ, beamId, 0.32, 0.19, false, 0.02);
+          this.strips.beam(ev.x, y + 0.2, ev.z, ev.targetX, ty, ev.targetZ, beamId ^ 77, 0.28, 0.11, true, 0.04);
+          this.glints.spawn(G_FLASH, ev.targetX, ty, ev.targetZ, 0.9, 2.4, 0.16, C_ORB_HALO, 2.8);
+          this.glints.spawn(G_STAR, ev.targetX, ty, ev.targetZ, 1.85, 0.3, 0.22, C_ORB_GOLD, 2.6).rot = this.rng() * TAU;
+          this.spawnShockRing(ev.targetX, ev.targetZ, 0.3, 2.3, 0.32, '#5ff8ff', false, 0.08, 0, RS_SHOCK, 1.65);
+          this.spawnFlashLight(ev.targetX, ty + 0.6, ev.targetZ, '#6cf7ff', 4.8, 0.28);
+          if (!reducedMotion) this.spawnSparkBurst(ev.targetX, ty, ev.targetZ, 12, 6.8, 3.4, -9, 0.38, '#ffe27a', 2.2);
+        }
         break;
       }
       default:

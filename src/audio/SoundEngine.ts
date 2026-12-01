@@ -1060,6 +1060,23 @@ export class SoundEngine {
       case 'chakram_surge':
         this.chime(g, mtof(83), t, 0.04, g.reverbIn, 0.55);
         break;
+      case 'spirit_block':
+        this.chime(g, mtof(93), t, 0.07, out, 0.4);
+        this.noise(g, { t, attack: 0.002, release: 0.07, peak: 0.14, out, filter: 'bandpass', freq: 3600, freqEnd: 6200, q: 3 });
+        break;
+      case 'spirit_seeker_launch':
+        this.tone(g, { freq: 920, freqEnd: 1980, t, attack: 0.015, release: 0.2, peak: 0.055, out });
+        this.chime(g, mtof(86), t, 0.045, out, 0.35);
+        break;
+      case 'spirit_seeker_hit':
+        this.bell(g, 81, t, 0.45, out, 0.9);
+        this.tone(g, { freq: 240, freqEnd: 85, t, attack: 0.003, release: 0.16, peak: 0.2, out });
+        break;
+      case 'sanctuary_beam':
+        this.chime(g, mtof(95), t, 0.07, out, 0.45);
+        this.tone(g, { type: 'sawtooth', freq: 1180, freqEnd: 460, t, attack: 0.005, release: 0.22, peak: 0.075, out });
+        this.noise(g, { t, attack: 0.004, release: 0.2, peak: 0.16, out, filter: 'bandpass', freq: 2800, freqEnd: 5400, q: 2.2 });
+        break;
       default:
         break;
     }

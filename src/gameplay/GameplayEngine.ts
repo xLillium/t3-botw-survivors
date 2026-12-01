@@ -526,4 +526,32 @@ export class GameplayEngine {
     w.upgradeChoices = cards;
     return this.getSnapshot();
   }
+  spawnTestEnemyOrbs(count = 8): void {
+    const s = this.sim;
+    const w = s.world;
+    const p = w.player;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * TAU + 0.2;
+      const dist = 7.6;
+      const ox = p.x + Math.sin(a) * dist;
+      const oz = p.z + Math.cos(a) * dist;
+      const toPlayer = a + Math.PI;
+      w.projectiles.push({
+        id: s.nextId++,
+        kind: 'enemy_orb',
+        x: ox,
+        y: 0.85,
+        z: oz,
+        vx: Math.sin(toPlayer) * 6.4,
+        vy: 0,
+        vz: Math.cos(toPlayer) * 6.4,
+        angle: toPlayer,
+        radius: 0.38,
+        age: 0,
+        duration: 3.5,
+        evolved: false,
+        fromEnemy: true,
+      });
+    }
+  }
 }

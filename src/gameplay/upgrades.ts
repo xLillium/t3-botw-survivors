@@ -74,6 +74,14 @@ export const weaponRankDescriptions: Partial<
     evolution:
       'EVOLVE: Astral Chakram - twin chakrams spiral out as you move (speed boosts damage); dashing pulls them through you.',
   },
+  spirit_orbs: {
+    2: 'NEW: Breathing Orbit - 2 spirits expand and contract to hit near and mid range.',
+    3: 'NEW: Kindred Threads - 3 spirits linked by light threads that damage crossing foes.',
+    4: 'NEW: Warding Lights - spirits block enemy projectiles from Stalkers and the Warden.',
+    5: 'NEW: Seeker - every 4 s one spirit darts to the nearest elite or boss and returns.',
+    evolution:
+      'EVOLVE: Sanctuary Ring - 5 spirits form a closed light ring that turns blocked projectiles into enemy-seeking beams.',
+  },
 };
 
 export function describeWeaponUpgrade(

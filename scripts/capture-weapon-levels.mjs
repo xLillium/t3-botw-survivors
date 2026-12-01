@@ -53,7 +53,8 @@ const WEAPON_CONFIGS = {
     labels: ['Lv1 Orbit', 'Lv2 Breathing Orbit', 'Lv3 Kindred Threads', 'Lv4 Warding Lights', 'Lv5 Seeker', 'Sanctuary Ring (Evo)'],
     options: (rank) => ({ enemyCount: 20, withElite: rank >= 5, withStalker: rank >= 4 }),
     dashFrames: () => [],
-    secondsPerRank: 3.6,
+    orbVolleyFrames: (rank) => (rank === 4 ? [14, 48] : rank === 6 ? [12, 42] : []),
+    secondsPerRank: 3.4,
   },
   ember_bombs: {
     name: 'Ember Bombs',
@@ -77,6 +78,7 @@ const WEAPON_CONFIGS = {
     labels: ['Lv1 Wind Ring', 'Lv2 Echo Ring', 'Lv3 Updraft', 'Lv4 Return to Sender', 'Lv5 Second Wind', 'Zephyr Dominion (Evo)'],
     options: (rank) => ({ enemyCount: 26, withElite: true, withStalker: rank >= 4 }),
     dashFrames: () => [],
+    orbVolleyFrames: (rank) => (rank === 4 || rank === 6 ? [8, 44] : []),
     secondsPerRank: 3.6,
   },
 };
@@ -179,6 +181,7 @@ try {
     const slug = evolved ? 'evolved' : `lv${rank}`;
     const opts = { ...cfg.options(rank), bannerText: label };
     const dashes = cfg.dashFrames(rank);
+    const orbVolleys = cfg.orbVolleyFrames ? cfg.orbVolleyFrames(rank) : [];
 
     await page.evaluate(
       ({ seed, weaponId, level, evolved, opts }) => {
@@ -198,9 +201,11 @@ try {
     for (let i = 0; i < totalFrames; i++) {
       const t = i * dt;
       const dashNow = dashes.includes(i);
+      const spawnOrbs = orbVolleys.includes(i);
       const info = await page.evaluate(
-        ({ stepDt, time, dash }) => {
+        ({ stepDt, time, dash, volley }) => {
           const dbg = window.__WILDSONG_DEBUG__;
+          if (volley) dbg.spawnTestEnemyOrbs(10);
           const snap = dbg.stepManual(stepDt, {
             moveX: Math.cos(time * 1.35) * 0.85,
             moveZ: Math.sin(time * 1.05) * 0.85,
@@ -218,7 +223,7 @@ try {
             damage: snap.weapons[0]?.totalDamage ?? 0,
           };
         },
-        { stepDt: dt, time: t, dash: dashNow },
+        { stepDt: dt, time: t, dash: dashNow, volley: spawnOrbs },
       );
 
       rankPeakCalls = Math.max(rankPeakCalls, info.calls);

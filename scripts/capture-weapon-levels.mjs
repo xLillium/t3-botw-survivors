@@ -70,6 +70,7 @@ const WEAPON_CONFIGS = {
     labels: ['Lv1 Skyfall', 'Lv2 Marked Prey', 'Lv3 Rain Line', 'Lv4 Shatterfall', 'Lv5 Sky Pin', 'Divine Barrage (Evo)'],
     options: (rank) => ({ enemyCount: 24, withElite: true, withStalker: rank >= 5 }),
     dashFrames: () => [],
+    secondsForRank: (rank) => (rank === 3 ? 5.4 : 3.4),
     secondsPerRank: 3.4,
   },
   gale_pulse: {
@@ -191,7 +192,8 @@ try {
       { seed: SEED + rank * 37, weaponId: WEAPON_ID, level, evolved, opts },
     );
 
-    const totalFrames = Math.round(cfg.secondsPerRank * fps);
+    const sec = cfg.secondsForRank ? cfg.secondsForRank(rank) : cfg.secondsPerRank;
+    const totalFrames = Math.round(sec * fps);
     let bestScore = -1;
     let bestFramePath = null;
     let rankPeakCalls = 0;

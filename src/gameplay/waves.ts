@@ -306,6 +306,23 @@ export class Waves {
         recoil.z = 0;
         continue;
       }
+      // Skyfall Arrows Lv5 Sky Pin: pin enemy in place and cancel any attack wind-up
+      if ((e.pinTimer ?? 0) > 0) {
+        e.pinTimer = Math.max(0, (e.pinTimer ?? 0) - dt);
+        if (b.charge > 0 || b.burst > 0 || e.telegraphKind !== 'none') {
+          b.charge = 0;
+          b.burst = 0;
+          b.wait = Math.max(b.wait, 1.4);
+          e.telegraphKind = 'none';
+          e.telegraphProgress = 0;
+          e.telegraphRadius = 0;
+        }
+        e.vx = 0;
+        e.vz = 0;
+        recoil.x = 0;
+        recoil.z = 0;
+        continue;
+      }
       e.walkPhase += dt * (e.kind === 'keese' ? 8 : 4);
       if (!this.special(sim, e, b, dt)) {
         let angle = bearing(e, p),

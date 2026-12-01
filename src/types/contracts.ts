@@ -89,6 +89,8 @@ export type ProjectileKind =
   | 'scorched_crater'
   | 'meteor_bomb'
   | 'skyfall_arrow'
+  | 'skyfall_shard'
+  | 'sky_vortex'
   | 'gale_pulse'
   | 'enemy_orb';
 
@@ -212,6 +214,8 @@ export interface EnemySnapshot {
   telegraphRadius: number;
   /** Optional status effect timers driven by upgraded weapon abilities. */
   amberTimer?: number;
+  pinTimer?: number;
+  markedPrey?: boolean;
 }
 
 export interface ProjectileSnapshot {

@@ -775,3 +775,89 @@ test('ember_bombs levels unlock Scatter Sparks, Fuse Chain, Scorched Earth, Twin
     assert.ok(world.projectiles.some((p) => p.kind === 'scorched_crater' && p.evolved));
   }
 });
+
+test('skyfall_arrows levels unlock Marked Prey, Rain Line, Shatterfall, Sky Pin, and Divine Barrage', () => {
+  // Lv2 Marked Prey: marks strongest foe and deals +50% damage
+  {
+    const { engine, world } = fixture(61);
+    world.weapons = [weaponSlot('skyfall_arrows', 2)];
+    const weak = spawn(engine, 'chuchu', 3.0);
+    const strong = engine['waves'].spawn(engine['sim'], 'lizal', 6.0, 1.2);
+    strong.isElite = true;
+    strong.hp = strong.maxHp = 800;
+    const snap = engine.step(frame, idle);
+    assert.equal(snap.enemies.find((e) => e.id === strong.id)?.markedPrey, true);
+    assert.equal(snap.enemies.find((e) => e.id === weak.id)?.markedPrey, false);
+    run(engine, 0.6);
+    assert.ok(strong.hp < 800, 'Lv2 Marked Prey should be prioritized by Skyfall Arrows');
+  }
+
+  // Lv3 Rain Line: every 3rd cast drops 5 arrows in a line ahead of movement
+  {
+    const { engine, world } = fixture(62);
+    world.weapons = [weaponSlot('skyfall_arrows', 3)];
+    spawn(engine, 'boko', 4.0).hp = 1000;
+    let sawRainLine = false;
+    let maxArrows = 0;
+    for (let i = 0; i < 360; i++) {
+      const snap = engine.step(frame, east);
+      maxArrows = Math.max(maxArrows, snap.projectiles.filter((p) => p.kind === 'skyfall_arrow').length);
+      if (snap.events.some((e) => e.type === 'weapon_ability' && e.ability === 'rain_line')) sawRainLine = true;
+    }
+    assert.ok(sawRainLine, 'Lv3 Rain Line should trigger on 3rd cast');
+    assert.ok(maxArrows >= 5, 'Lv3 Rain Line should drop 5 arrows');
+  }
+
+  // Lv4 Shatterfall: arrows that kill split into 3 shards along the ground
+  {
+    const { engine, world } = fixture(63);
+    world.weapons = [weaponSlot('skyfall_arrows', 4)];
+    const chuchu = spawn(engine, 'chuchu', 4.0);
+    chuchu.hp = chuchu.maxHp = 10;
+    let maxShards = 0;
+    for (let i = 0; i < 45; i++) {
+      const snap = engine.step(frame, idle);
+      maxShards = Math.max(maxShards, snap.projectiles.filter((p) => p.kind === 'skyfall_shard').length);
+    }
+    assert.equal(maxShards, 3, 'Lv4 Shatterfall should split arrow kill into 3 ground shards');
+  }
+
+  // Lv5 Sky Pin: pins enemy in place for 0.5 s and cancels attack wind-up
+  {
+    const { engine, world } = fixture(64);
+    world.weapons = [weaponSlot('skyfall_arrows', 5)];
+    const stalker = spawn(engine, 'stalker', 5.0);
+    stalker.hp = stalker.maxHp = 1000;
+    stalker.telegraphKind = 'laser';
+    stalker.telegraphProgress = 0.5;
+    engine['waves']['brains'].get(stalker.id)!.charge = 0.6;
+    const events = run(engine, 0.55);
+    assert.ok((stalker.pinTimer ?? 0) > 0, 'Lv5 Sky Pin should pin enemy in place');
+    assert.equal(stalker.telegraphKind, 'none', 'Lv5 Sky Pin should cancel attack wind-up');
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'sky_pin_cancel'));
+  }
+
+  // Evolution Divine Barrage: pulls nearby enemies for 1 s, then rains 12 arrows
+  {
+    const { engine, world } = fixture(65);
+    const slot = weaponSlot('skyfall_arrows', 5);
+    slot.evolved = true;
+    world.weapons = [slot];
+    const centerFoe = spawn(engine, 'lizal', 6.0);
+    centerFoe.isElite = true;
+    centerFoe.hp = centerFoe.maxHp = 1000;
+    const outer = engine['waves'].spawn(engine['sim'], 'boko', 11.0, 0.15);
+    outer.hp = outer.maxHp = 500;
+    const startDist = Math.hypot(outer.x - centerFoe.x, outer.z - centerFoe.z);
+    let sawBarrage = false;
+    let maxArrows = 0;
+    for (let i = 0; i < 95; i++) {
+      const snap = engine.step(frame, idle);
+      maxArrows = Math.max(maxArrows, snap.projectiles.filter((p) => p.kind === 'skyfall_arrow').length);
+      if (snap.events.some((e) => e.type === 'weapon_ability' && e.ability === 'divine_barrage')) sawBarrage = true;
+    }
+    const endDist = Math.hypot(outer.x - centerFoe.x, outer.z - centerFoe.z);
+    assert.ok(endDist < startDist - 1.5, 'Divine Barrage sky circle should pull nearby enemies inward');
+    assert.ok(sawBarrage && maxArrows >= 12, 'Divine Barrage should rain 12 arrows onto the group');
+  }
+});

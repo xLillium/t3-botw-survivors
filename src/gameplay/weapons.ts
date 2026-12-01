@@ -74,6 +74,8 @@ export class Arsenal {
   private chakramPullHits = new Set<number>();
   private spiritThreadContacts = new Map<number, number>();
   private seekerCooldown = 1.4;
+  private skyfallCastCount = 0;
+  private lastMarkedPreyId = -1;
 
   private spawnCuttingGust(sim: Simulation, slot: WeaponSlotState, at: Vec2, baseDamage: number) {
     const w = sim.world;
@@ -117,6 +119,62 @@ export class Arsenal {
       z: at.z,
       radius,
       evolved: true,
+    });
+  }
+
+  private spawnSkyfallShards(
+    sim: Simulation,
+    slot: WeaponSlotState,
+    at: Vec2,
+    shardDamage: number,
+    scale: number,
+    evolved: boolean,
+  ) {
+    const w = sim.world;
+    let active = 0;
+    for (const s of w.projectiles) if (s.kind === 'skyfall_shard') active++;
+    if (active >= 18) return;
+    const baseAngle = sim.random() * TAU;
+    const dist = 5.2 * scale;
+    for (let i = 0; i < 3; i++) {
+      const a = baseAngle + (i * TAU) / 3;
+      const id = sim.nextId++;
+      w.projectiles.push({
+        id,
+        kind: 'skyfall_shard',
+        x: at.x,
+        y: 0.55,
+        z: at.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        angle: a,
+        radius: 0.65 * scale,
+        age: 0,
+        duration: 0.42,
+        evolved,
+        fromEnemy: false,
+      });
+      this.flights.set(id, {
+        slot,
+        origin: { x: at.x, z: at.z },
+        target: { x: at.x + Math.sin(a) * dist, z: at.z + Math.cos(a) * dist },
+        direction: a,
+        phase: 0,
+        reach: dist,
+        damage: shardDamage,
+        contacts: new Map(),
+        level: slot.level,
+      });
+    }
+    w.events.push({
+      type: 'weapon_ability',
+      weaponId: 'skyfall_arrows',
+      ability: 'shatterfall',
+      x: at.x,
+      z: at.z,
+      radius: dist,
+      evolved,
     });
   }
 
@@ -349,8 +407,45 @@ export class Arsenal {
       p = w.player;
     const galeSlot = w.weapons.find((s) => s.id === 'gale_blade');
     const boomSlot = w.weapons.find((s) => s.id === 'rune_boomerang');
+    const skySlot = w.weapons.find((s) => s.id === 'skyfall_arrows');
     const scale = 1 + 0.09 * rank(w, 'echo_prism');
     const dashJustStarted = p.isDashing && !this.wasDashing;
+
+    // Skyfall Arrows Lv2+ Marked Prey: keep the strongest on-screen enemy marked with a glowing sky mark
+    if (skySlot && skySlot.level >= 2) {
+      let bestPrey: (typeof w.enemies)[number] | null = null;
+      let bestScore = -1;
+      for (const e of w.enemies) {
+        e.markedPrey = false;
+        if (e.hp <= 0) continue;
+        const d = distance(p, e);
+        if (d > 18) continue;
+        const tier = e.isBoss ? 100000 : e.isElite ? 10000 : 0;
+        const score = tier + e.hp - d * 0.5;
+        if (score > bestScore) {
+          bestScore = score;
+          bestPrey = e;
+        }
+      }
+      if (bestPrey) {
+        bestPrey.markedPrey = true;
+        if (bestPrey.id !== this.lastMarkedPreyId) {
+          this.lastMarkedPreyId = bestPrey.id;
+          w.events.push({
+            type: 'weapon_ability',
+            weaponId: 'skyfall_arrows',
+            ability: 'marked_prey',
+            x: bestPrey.x,
+            z: bestPrey.z,
+            radius: bestPrey.radius,
+            evolved: skySlot.evolved,
+          });
+        }
+      }
+    } else if (this.lastMarkedPreyId !== -1) {
+      this.lastMarkedPreyId = -1;
+      for (const e of w.enemies) e.markedPrey = false;
+    }
 
     // Astral Chakram (Evolved Rune Boomerang): persistent twin chakrams spiraling out with movement;
     // dashing pulls both chakrams straight back through Aelion in a slicing line.
@@ -1027,7 +1122,8 @@ export class Arsenal {
           sim.area(shot, shot.radius, f.damage, f.slot, shot.evolved ? 3 : 1.5, burnHit);
           break;
         }
-        case 'skyfall_arrow':
+        case 'skyfall_arrow': {
+          const level = f.level ?? f.slot.level;
           shot.y = 10 * (1 - t * t);
           if (t >= 1) {
             w.events.push({
@@ -1037,9 +1133,134 @@ export class Arsenal {
               radius: f.reach,
               evolved: shot.evolved,
             });
-            sim.area(shot, f.reach, f.damage, f.slot, 5);
+            // Lv2 Marked Prey: +50% damage to marked prey
+            const markedRes =
+              level >= 2
+                ? sim.area(shot, f.reach, f.damage * 1.5, f.slot, 5, (pt) => Boolean((pt as { markedPrey?: boolean }).markedPrey))
+                : { hits: [], crits: [], kills: [] };
+            const normalRes = sim.area(shot, f.reach, f.damage, f.slot, 5, (pt) => {
+              const id = (pt as { id?: number }).id;
+              return !markedRes.hits.some((h) => h.id === id);
+            });
+            const allHits = [...markedRes.hits, ...normalRes.hits];
+            const allKills = [...markedRes.kills, ...normalRes.kills];
+
+            // Lv5 Sky Pin: pin hit targets in place for 0.5 s and cancel attack wind-ups
+            if (level >= 5 && allHits.length > 0) {
+              let cancelledAny = false;
+              for (const enemy of allHits) {
+                if (enemy.hp <= 0) continue;
+                enemy.pinTimer = Math.max(enemy.pinTimer ?? 0, 0.5);
+                if (enemy.telegraphKind !== 'none') {
+                  enemy.telegraphKind = 'none';
+                  enemy.telegraphProgress = 0;
+                  enemy.telegraphRadius = 0;
+                  cancelledAny = true;
+                }
+              }
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'skyfall_arrows',
+                ability: cancelledAny ? 'sky_pin_cancel' : 'sky_pin',
+                x: shot.x,
+                z: shot.z,
+                radius: f.reach,
+                evolved: shot.evolved,
+              });
+            }
+
+            // Lv4 Shatterfall: arrows that kill split into 3 ground shards
+            if (level >= 4 && allKills.length > 0) {
+              this.spawnSkyfallShards(sim, f.slot, shot, f.damage * 0.65, scale, shot.evolved);
+            }
           }
           break;
+        }
+        case 'skyfall_shard': {
+          shot.x = f.origin.x + (f.target.x - f.origin.x) * t;
+          shot.z = f.origin.z + (f.target.z - f.origin.z) * t;
+          shot.y = 0.55;
+          const markedHit = sim.area(
+            shot,
+            shot.radius,
+            f.damage * 1.5,
+            f.slot,
+            4,
+            (pt, id) => Boolean((pt as { markedPrey?: boolean }).markedPrey) && oneHit(pt, id),
+          );
+          sim.area(
+            shot,
+            shot.radius,
+            f.damage,
+            f.slot,
+            4,
+            (pt, id) => !markedHit.hits.some((h) => h.id === id) && oneHit(pt, id),
+          );
+          break;
+        }
+        case 'sky_vortex': {
+          // Evolution Divine Barrage: pull nearby enemies into a tight group for 1 s, then rain 12 arrows!
+          const pullR = f.reach;
+          for (const e of sim.grid.nearby(shot.x, shot.z, pullR + 1.5)) {
+            if (e.hp <= 0) continue;
+            const dx = shot.x - e.x;
+            const dz = shot.z - e.z;
+            const d = Math.hypot(dx, dz);
+            if (d <= pullR && d > 0.75) {
+              const pullStrength = (e.isBoss ? 2.4 : 9.6) * dt;
+              const step = Math.min(d - 0.65, pullStrength);
+              e.x += (dx / d) * step;
+              e.z += (dz / d) * step;
+            }
+          }
+          if (t >= 1) {
+            const arrowReach = (1.65 + 0.14 * f.slot.level + 0.9) * scale;
+            for (let i = 0; i < 12; i++) {
+              const ang = (i / 12) * TAU + (i % 2) * 0.25;
+              const dist = i === 0 ? 0 : (0.65 + ((i % 3) + 0.5) * 0.62) * scale;
+              const ax = shot.x + Math.sin(ang) * dist;
+              const az = shot.z + Math.cos(ang) * dist;
+              const id = sim.nextId++;
+              w.projectiles.push({
+                id,
+                kind: 'skyfall_arrow',
+                x: ax,
+                y: 10,
+                z: az,
+                vx: 0,
+                vy: 0,
+                vz: 0,
+                angle: 0,
+                radius: 0.4,
+                age: 0,
+                duration: 0.24 + i * 0.04,
+                evolved: true,
+                fromEnemy: false,
+              });
+              this.flights.set(id, {
+                slot: f.slot,
+                origin: { x: ax, z: az },
+                target: { x: ax, z: az },
+                direction: 0,
+                phase: 0,
+                reach: arrowReach,
+                damage: f.damage,
+                contacts: new Map(),
+                level: f.slot.level,
+              });
+            }
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'skyfall_arrows',
+              ability: 'divine_barrage',
+              x: shot.x,
+              z: shot.z,
+              radius: pullR,
+              evolved: true,
+            });
+          }
+          break;
+        }
         case 'gale_pulse': {
           shot.radius = t * f.reach;
           sim.area(shot, shot.radius, f.damage, f.slot, 22, oneHit);
@@ -1463,12 +1684,63 @@ export class Arsenal {
           break;
         }
         case 'skyfall_arrows': {
+          this.skyfallCastCount++;
           reach = (1.65 + 0.14 * level + (evo ? 0.9 : 0)) * scale;
-          const count = 1 + Math.floor(level / 2) + (evo ? 3 : 0);
-          const strongest = [...candidates].sort((a, b) => b.hp - a.hp);
-          for (let i = 0; i < count; i++) {
-            const at = (i % 2 ? strongest[Math.floor(i / 2)] : candidates[Math.floor(i / 2)]) ?? target;
-            spawn('skyfall_arrow', at, at, 0.38 + 0.1 * i, 0.35, 22);
+          const marked = level >= 2 ? candidates.find((e) => e.markedPrey) : undefined;
+          if (evo) {
+            // Divine Barrage: open a sky rune circle pulling nearby foes together for 1 s, then rain 12 arrows
+            let center: Vec2 = marked ?? target;
+            if (!marked && candidates.length > 0) {
+              let bestScore = -1;
+              for (const e of candidates) {
+                const n = sim.grid
+                  .nearby(e.x, e.z, 6.5 * scale)
+                  .filter((o) => o.hp > 0 && distance(e, o) <= 6.5 * scale).length;
+                if (n > bestScore) {
+                  bestScore = n;
+                  center = e;
+                }
+              }
+            }
+            const vortexR = 7.4 * scale;
+            spawn('sky_vortex', center, center, 1.0, vortexR, 21, 0, direction, vortexR, { level });
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'skyfall_arrows',
+              ability: 'divine_vortex',
+              x: center.x,
+              z: center.z,
+              radius: vortexR,
+              evolved: true,
+            });
+          } else if (level >= 3 && this.skyfallCastCount % 3 === 0) {
+            // Lv3 Rain Line: every 3rd cast drops a line of 5 arrows sweeping ahead of your movement
+            const heading = Math.hypot(p.vx, p.vz) > 0.35 ? Math.atan2(p.vx, p.vz) : p.facingAngle;
+            const stepDist = 2.05 * scale;
+            for (let i = 0; i < 5; i++) {
+              const dist = 2.8 * scale + i * stepDist;
+              const at = { x: p.x + Math.sin(heading) * dist, z: p.z + Math.cos(heading) * dist };
+              spawn('skyfall_arrow', at, at, 0.28 + i * 0.085, 0.35, 22, 0, heading, reach, { level });
+            }
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'skyfall_arrows',
+              ability: 'rain_line',
+              x: p.x,
+              z: p.z,
+              angle: heading,
+              radius: 2.8 * scale + 4 * stepDist,
+            });
+          } else {
+            const count = 1 + Math.floor(level / 2);
+            const strongest = [...candidates].sort((a, b) => b.hp - a.hp);
+            for (let i = 0; i < count; i++) {
+              const at =
+                i === 0 && marked
+                  ? marked
+                  : ((i % 2 ? strongest[Math.floor(i / 2)] : candidates[Math.floor(i / 2)]) ?? target);
+              spawn('skyfall_arrow', at, at, 0.36 + 0.1 * i, 0.35, 22, 0, direction, reach, { level });
+            }
           }
           break;
         }

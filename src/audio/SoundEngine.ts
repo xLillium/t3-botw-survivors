@@ -1103,6 +1103,30 @@ export class SoundEngine {
         }
         this.noise(g, { t, attack: 0.002, release: 0.25, peak: 0.24, out, filter: 'highpass', freq: 3000, freqEnd: 1400 });
         break;
+      case 'marked_prey':
+        this.chime(g, mtof(88), t, 0.055, out, 0.4);
+        this.chime(g, mtof(95), t + 0.06, 0.045, g.reverbIn, 0.6);
+        break;
+      case 'rain_line':
+        [81, 83, 86, 88, 93].forEach((m, i) => this.chime(g, mtof(m), t + i * 0.055, 0.05, out, 0.38));
+        break;
+      case 'shatterfall':
+        this.chime(g, mtof(93), t, 0.05, out, 0.32);
+        this.noise(g, { t, attack: 0.002, release: 0.14, peak: 0.13, out, filter: 'highpass', freq: 3800, freqEnd: 6200 });
+        break;
+      case 'sky_pin':
+      case 'sky_pin_cancel':
+        this.tone(g, { freq: 320, freqEnd: 110, t, attack: 0.002, release: 0.14, peak: 0.16, out });
+        if (ability === 'sky_pin_cancel') this.bell(g, 90, t, 0.45, out, 0.85);
+        break;
+      case 'divine_vortex':
+        this.noise(g, { t, attack: 0.25, hold: 0.35, release: 0.35, peak: 0.16, out, filter: 'bandpass', freq: 420, freqEnd: 2400, q: 1.8 });
+        this.bell(g, 81, t + 0.05, 0.45, g.reverbIn, 1.4);
+        this.bell(g, 88, t + 0.15, 0.35, g.reverbIn, 1.3);
+        break;
+      case 'divine_barrage':
+        [86, 88, 90, 93, 98].forEach((m, i) => this.bell(g, m, t + i * 0.05, 0.35, out, 0.9));
+        break;
       default:
         break;
     }

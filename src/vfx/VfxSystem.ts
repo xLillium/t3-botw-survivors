@@ -93,7 +93,7 @@ const MAX_BOOMERANGS = 36;
 const MAX_CHAKRAMS = 36;
 const MAX_SPIRIT_ORBS = 48;
 const MAX_BOMBS = 32;
-const MAX_SKYFALL_ARROWS = 32;
+const MAX_SKYFALL_ARROWS = 64;
 const MAX_ENEMY_ORBS = 80;
 
 const MAX_DOMES = 18;
@@ -2127,6 +2127,16 @@ export class VfxSystem {
           break;
         }
 
+        case 'skyfall_shard': {
+          this.renderSkyfallShard(pr);
+          break;
+        }
+
+        case 'sky_vortex': {
+          this.renderSkyVortex(pr);
+          break;
+        }
+
         case 'gale_pulse': {
           const slot = this.cycloneProjPool[cycloneIdx++];
           if (!slot) break;
@@ -2597,8 +2607,8 @@ export class VfxSystem {
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
+      const gy = getTerrainHeight(e.x, e.z);
       if ((e.amberTimer ?? 0) > 0) {
-        const gy = getTerrainHeight(e.x, e.z);
         const s = Math.max(1.2, e.radius * 3.1);
         this.dummyObj.position.set(e.x, gy + Math.max(0.7, e.radius * 1.05), e.z);
         this.dummyObj.rotation.set(0.3, animTime * 0.6 + e.id, 0.2);
@@ -2613,6 +2623,50 @@ export class VfxSystem {
         this.pushRune(R_SIGIL, 0.85, animTime * 0.4, 0.92, C_CHAKRAM_GOLD, 2.0);
         if (emit && !this.curReduced && (i & 1) === 0) {
           this.glints.spawn(G_STAR, e.x, gy + 1.0, e.z, 0.48, 0.12, 0.16, C_CHAKRAM_GOLD, 2.2).rot = animTime * 2;
+        }
+      }
+      // Skyfall Arrows Lv2+ Marked Prey: glowing golden sky reticle + hovering celestial diamond above target
+      if (e.markedPrey) {
+        const markH = e.kind === 'warden' ? 4.8 : e.kind === 'stalker' ? 3.2 : 2.35;
+        this.dummyObj.position.set(e.x, gy + 0.09, e.z);
+        this.dummyObj.rotation.set(0, animTime * 1.6, 0);
+        this.dummyObj.scale.setScalar(Math.max(1.15, e.radius * 1.95));
+        this.dummyObj.updateMatrix();
+        this.pushRune(R_SIGIL, 0.72 + 0.16 * Math.sin(animTime * 8), animTime * 0.5, 0.95, C_SIGIL_GOLD, 2.1);
+
+        this.dummyObj.position.set(e.x, gy + markH + Math.sin(animTime * 5) * 0.14, e.z);
+        this.dummyObj.rotation.set(0, -animTime * 2.2, 0);
+        this.dummyObj.scale.setScalar(0.85);
+        this.dummyObj.updateMatrix();
+        this.pushRune(R_BRAID, 0.5, animTime * 0.7, 0.92, C_LANCE_GOLD, 2.3);
+        if (emit) {
+          const g = this.glints.spawn(G_STAR, e.x, gy + markH, e.z, 1.05, 0.45, 0.12, C_LANCE_GOLD, 2.6);
+          g.rot = animTime * 2.5;
+        }
+      }
+      // Skyfall Arrows Lv5+ Sky Pin: planted radiant light-spear pinning the enemy to the ground
+      if ((e.pinTimer ?? 0) > 0) {
+        this.dummyObj.position.set(e.x, gy + 0.08, e.z);
+        this.dummyObj.rotation.set(0, animTime * 2.0, 0);
+        this.dummyObj.scale.setScalar(Math.max(1.0, e.radius * 1.7));
+        this.dummyObj.updateMatrix();
+        this.pushRune(R_RING, 0.5, animTime * 0.6, 0.95, C_LANCE_CYAN, 2.1);
+
+        if (this.arrowIdx < MAX_SKYFALL_ARROWS) {
+          this.dummyObj.position.set(e.x, gy + 1.15, e.z);
+          this.dummyObj.rotation.set(0, animTime * 1.5 + e.id, 0);
+          this.dummyObj.scale.set(0.82, 0.95, 0.82);
+          this.dummyObj.updateMatrix();
+          this.skyfallLanceMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
+          this.tmpColor.copy(C_LANCE_CYAN).multiplyScalar(2.4);
+          this.skyfallLanceMesh.setColorAt(this.arrowIdx, this.tmpColor);
+
+          this.dummyObj.scale.set(0.55, 0.7, 0.55);
+          this.dummyObj.updateMatrix();
+          this.skyfallStreakMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
+          this.tmpColor.copy(C_LANCE_GOLD).multiplyScalar(1.3);
+          this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
+          this.arrowIdx++;
         }
       }
     }
@@ -2673,6 +2727,91 @@ export class VfxSystem {
         const tipY = ay - 1.3 * 1.25 * s;
         const g = this.glints.spawn(G_STAR, pr.x, tipY, pr.z, 0.8 + 0.3 * lv, 0.4, 0.07, C_LANCE_GOLD, 2.4 + lv);
         g.rot = animTime * 3;
+      }
+    }
+  }
+
+  private renderSkyfallShard(pr: ProjectileSnapshot): void {
+    const groundY = this.curGround;
+    const y = groundY + 0.55;
+    const fade = 1 - smoothstep(0.65, 1, this.curLife);
+    if (this.arrowIdx < MAX_SKYFALL_ARROWS) {
+      this.tmpDir.set(Math.sin(pr.angle), 0, Math.cos(pr.angle)).normalize();
+      this.tmpNegDir.copy(this.tmpDir).negate();
+      this.tmpQuat.setFromUnitVectors(this.upAxis, this.tmpNegDir);
+      this.dummyObj.position.set(pr.x, y, pr.z);
+      this.dummyObj.quaternion.copy(this.tmpQuat);
+      const s = 0.62 * fade;
+      this.dummyObj.scale.set(s * 0.9, s * 0.78, s * 0.9);
+      this.dummyObj.updateMatrix();
+      this.skyfallLanceMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
+      this.tmpColor.copy(pr.evolved ? C_LANCE_CYAN : C_LANCE_GOLD).multiplyScalar(2.4);
+      this.skyfallLanceMesh.setColorAt(this.arrowIdx, this.tmpColor);
+
+      this.dummyObj.scale.set(s * 0.65, s * 0.52, s * 0.65);
+      this.dummyObj.updateMatrix();
+      this.skyfallStreakMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
+      this.tmpColor.copy(pr.evolved ? C_STREAK_CYAN : C_STREAK_GOLD).multiplyScalar(1.3);
+      this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
+      this.arrowIdx++;
+    }
+    this.strips.trail(pr, y, pr.evolved, this.curReduced);
+    if (this.curEmit && !this.curReduced) {
+      this.glints.spawn(G_STAR, pr.x, y, pr.z, 0.46, 0.1, 0.14, pr.evolved ? C_LANCE_CYAN : C_LANCE_GOLD, 2.2).rot = pr.angle;
+    }
+  }
+
+  private renderSkyVortex(pr: ProjectileSnapshot): void {
+    const t = this.curLife;
+    const appear = smoothstep(0, 0.12, t);
+    const groundY = this.curGround;
+    const animTime = this.curAnim;
+    const rad = Math.max(2.5, pr.radius);
+
+    // 1. Radiant BotW Sheikah rune circle opening in the sky above the cluster (stays cleanly below camera lens!)
+    const skyY = groundY + 4.4 - t * 0.45;
+    const skyR = Math.min(4.2, rad * 0.54) * (0.48 + 0.52 * appear);
+    this.dummyObj.position.set(pr.x, skyY, pr.z);
+    this.dummyObj.rotation.set(0, animTime * 0.9, 0);
+    this.dummyObj.scale.setScalar(skyR);
+    this.dummyObj.updateMatrix();
+    this.pushRune(R_SIGIL, t, animTime * 0.5, 0.9 * appear, C_LANCE_CYAN, 2.0 + t * 0.7);
+    this.dummyObj.rotation.set(0, -animTime * 1.25, 0);
+    this.dummyObj.scale.setScalar(skyR * 0.8);
+    this.dummyObj.updateMatrix();
+    this.pushRune(R_BRAID, t, -animTime * 0.7, 0.85 * appear, C_LANCE_GOLD, 2.1 + t * 0.65);
+
+    // 2. Ground gravitational pull sigil beneath the sky circle
+    const groundR = rad * (1.05 - 0.35 * t);
+    this.dummyObj.position.set(pr.x, groundY + 0.08, pr.z);
+    this.dummyObj.rotation.set(0, -animTime * 0.8, 0);
+    this.dummyObj.scale.setScalar(groundR);
+    this.dummyObj.updateMatrix();
+    this.pushRune(R_SIGIL, t, animTime * 0.4, 0.88 * appear, C_SIGIL_GOLD, 1.7 + t * 0.9);
+    this.dummyObj.scale.setScalar(groundR * 0.62);
+    this.dummyObj.updateMatrix();
+    this.pushRune(R_RING, t, -animTime * 0.6, 0.82 * appear, C_SIGIL_CYAN, 1.85);
+
+    // 3. Inward-pulling star motes swirling into the tight group
+    if (this.curEmit && !this.curReduced) {
+      for (let i = 0; i < 3; i++) {
+        const a = animTime * 5 + i * (TAU / 3) + this.rng() * 0.4;
+        const d = rad * (0.4 + 0.55 * this.rng());
+        const g = this.glints.spawn(
+          G_STAR,
+          pr.x + Math.cos(a) * d,
+          groundY + 0.4 + this.rng() * 1.2,
+          pr.z + Math.sin(a) * d,
+          0.55,
+          0.14,
+          0.28,
+          (i & 1) === 0 ? C_LANCE_CYAN : C_LANCE_GOLD,
+          2.2,
+        );
+        g.vx = -Math.cos(a) * d * 2.6;
+        g.vz = -Math.sin(a) * d * 2.6;
+        g.vy = 1.6;
+        g.rot = a;
       }
     }
   }
@@ -3574,6 +3713,44 @@ export class VfxSystem {
         this.spawnShockRing(ev.x, ev.z, 0.5, rad * 1.55, 0.48, '#ffe26a', false, 0.1, 0, RS_SHOCK, 1.9);
         this.glints.spawn(G_STAR, ev.x, gy + 1.0, ev.z, 3.2, 0.5, 0.24, C_CHAKRAM_GOLD, 2.9).rot = this.rng() * TAU;
         if (!reducedMotion) this.spawnSparkBurst(ev.x, gy + 0.8, ev.z, 20, 8.8, 6.2, -12, 0.55, '#ffe680', 2.3);
+        break;
+      }
+      case 'marked_prey': {
+        this.spawnShockRing(ev.x, ev.z, rad * 1.9, rad * 0.9, 0.3, '#ffe26a', false, 0.12, 0, RS_SUCTION, 1.65);
+        this.glints.spawn(G_STAR, ev.x, gy + 2.2, ev.z, 1.8, 0.5, 0.22, C_LANCE_GOLD, 2.6).rot = 0.4;
+        break;
+      }
+      case 'rain_line': {
+        const fx = ev.x + Math.sin(ang) * 2.8;
+        const fz = ev.z + Math.cos(ang) * 2.8;
+        this.spawnTransientRibbon(fx, gy + 0.6, fz, ang, 0.38, 1.0, 2.2, '#ffffff', '#ffe47a', '#5feeff', 1.4);
+        break;
+      }
+      case 'shatterfall': {
+        this.glints.spawn(G_STAR, ev.x, gy + 0.65, ev.z, 1.7, 0.3, 0.2, ev.evolved ? C_LANCE_CYAN : C_LANCE_GOLD, 2.5).rot = this.rng() * TAU;
+        this.spawnShockRing(ev.x, ev.z, 0.3, 2.4, 0.3, ev.evolved ? '#62f4ff' : '#ffe26a', false, 0.08, 0, RS_SHOCK, 1.55);
+        break;
+      }
+      case 'sky_pin':
+      case 'sky_pin_cancel': {
+        const cancelled = ev.ability === 'sky_pin_cancel';
+        this.spawnShockRing(ev.x, ev.z, 0.3, cancelled ? 2.6 : 1.7, 0.3, cancelled ? '#62f4ff' : '#ffe680', false, 0.1, 0, RS_CHIME, cancelled ? 1.8 : 1.35);
+        if (cancelled) {
+          this.glints.spawn(G_FLASH, ev.x, gy + 1.1, ev.z, 0.7, 2.2, 0.14, C_LANCE_CYAN, 2.8);
+          if (!reducedMotion) this.spawnSparkBurst(ev.x, gy + 1.0, ev.z, 12, 6.2, 3.6, -8, 0.38, '#7ff9ff', 2.0);
+        }
+        break;
+      }
+      case 'divine_vortex': {
+        this.spawnShockRing(ev.x, ev.z, rad * 1.1, 0.4, 0.55, '#62f4ff', false, 0.1, 0, RS_SUCTION, 1.8);
+        this.spawnShockRing(ev.x, ev.z, rad * 0.9, 0.3, 0.75, '#ffe26a', false, 0.16, 0, RS_SUCTION, 1.65, 0.2);
+        this.spawnLightPillar(ev.x, gy, ev.z, rad * 0.38, 12.0, 1.0, '#62f4ff', '#fff7d6', false, 1.25);
+        this.spawnFlashLight(ev.x, gy + 3.0, ev.z, '#7ef8ff', 5.5, 0.95);
+        break;
+      }
+      case 'divine_barrage': {
+        this.opticalCallback?.('shrine', ev.x, ev.z, 0.72);
+        this.spawnShockRing(ev.x, ev.z, 0.6, rad * 1.15, 0.52, '#ffe26a', false, 0.08, 0, RS_SHOCK, 1.85);
         break;
       }
       default:

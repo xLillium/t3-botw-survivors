@@ -90,6 +90,14 @@ export const weaponRankDescriptions: Partial<
     evolution:
       'EVOLVE: Calamity Meteor - freezes foes in amber for 0.6 s, then a meteor shatters them and leaves a burning ember storm.',
   },
+  skyfall_arrows: {
+    2: 'NEW: Marked Prey - marks the strongest foe on screen; arrows prioritize it for +50% damage.',
+    3: 'NEW: Rain Line - every 3rd cast drops a line of 5 arrows sweeping ahead of your movement.',
+    4: 'NEW: Shatterfall - arrows that kill split into 3 shards that fly outward along the ground.',
+    5: 'NEW: Sky Pin - arrows pin their target in place for 0.5 s and cancel attack wind-ups.',
+    evolution:
+      'EVOLVE: Divine Barrage - a sky rune circle pulls nearby foes together for 1 s, then rains 12 arrows on them.',
+  },
 };
 
 export function describeWeaponUpgrade(

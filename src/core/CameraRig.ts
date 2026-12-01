@@ -25,12 +25,32 @@ export class HeroCameraRig {
     this.camera.updateProjectionMatrix();
   }
 
-  snapTo(x: number, z: number): void {
+  snapTo(x: number, z: number, isTitle = false): void {
     this.trauma = 0;
     const y = getTerrainHeight(x, z);
-    this.smoothFocus.set(x, y + 1.15, z);
     this.lookAhead.set(0, 0, 0);
-    this.camera.position.copy(this.smoothFocus).add(this.baseOffset);
+    if (isTitle) {
+      const orbitAngle = 0.34;
+      const dist = 5.85;
+      this.smoothFocus.set(x - 0.12, y + 1.42, z);
+      this.camera.position.set(
+        x + Math.sin(orbitAngle) * dist,
+        y + 1.92,
+        z + Math.cos(orbitAngle) * dist,
+      );
+      this.currentFov = 38;
+      this.camera.fov = 38;
+      this.camera.updateProjectionMatrix();
+      this.camera.lookAt(this.smoothFocus);
+      return;
+    }
+    this.smoothFocus.set(x, y + 1.15, z);
+    const portraitPad = this.camera.aspect < 0.78 ? 0.15 : 0.0;
+    this.currentZoom = 1.0 + portraitPad;
+    this.currentFov = 42;
+    this.camera.fov = 42;
+    this.camera.updateProjectionMatrix();
+    this.camera.position.copy(this.baseOffset).multiplyScalar(this.currentZoom).add(this.smoothFocus);
     this.camera.lookAt(this.smoothFocus);
   }
 
@@ -86,10 +106,10 @@ export class HeroCameraRig {
     this.targetPos.set(playerX + this.lookAhead.x, groundY + 1.0, playerZ + this.lookAhead.z);
     this.smoothFocus.lerp(this.targetPos, 1 - Math.exp(-9.5 * safeDt));
 
-    // Subtle zoom-out as enemy count rises + boss framing + slight portrait breathing room
+    // Subtle zoom-out as enemy count rises + boss framing + portrait breathing room
     const swarmZoom = THREE.MathUtils.clamp((enemyCount - 12) / 85, 0, 1) * 0.14;
     const bossZoom = hasBoss ? 0.13 : 0.0;
-    const portraitPad = this.camera.aspect < 0.78 ? 0.09 : 0.0;
+    const portraitPad = this.camera.aspect < 0.78 ? 0.15 : 0.0;
     const desiredZoom = 1.0 + swarmZoom + bossZoom + portraitPad;
     this.currentZoom += (desiredZoom - this.currentZoom) * (1 - Math.exp(-2.6 * safeDt));
 

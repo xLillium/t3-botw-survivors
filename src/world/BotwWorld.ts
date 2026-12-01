@@ -9,12 +9,13 @@ import {
   type WorldSnapshot,
 } from '../types/contracts';
 import { createSeededRandom } from '../utils/random';
-import { createBotwToonMaterial } from '../utils/toonMaterial';
+import { createBotwToonMaterial, getBotwToonGradient } from '../utils/toonMaterial';
 import {
   createMeadowTerrainTexture,
   createPotTerracottaTexture,
   createRuinsStoneTexture,
-  getSharedContactShadowTexture,
+  MEADOW_TRAILS,
+  meadowTrailAngle,
 } from './WorldTextures';
 
 interface GrassSlot {
@@ -35,17 +36,12 @@ interface FlowerSlot {
   scale: number;
 }
 
-interface ShrineVisual {
-  id: string;
-  group: THREE.Group;
-  haloRing: THREE.Mesh;
-  coreCrystal: THREE.Mesh;
-  runeStripMat: THREE.MeshToonMaterial;
-  groundRingMesh: THREE.Mesh;
-  groundRingMat: THREE.ShaderMaterial;
-  beamMesh: THREE.Mesh;
-  beamMat: THREE.ShaderMaterial;
-  lastRadius: number;
+interface DecorSite {
+  sector: number;
+  x: number;
+  z: number;
+  footprint: number;
+  transform: THREE.Matrix4;
 }
 
 interface MoteSlot {
@@ -61,7 +57,73 @@ interface MoteSlot {
   dayColor: THREE.Color;
 }
 
-const GRASS_COUNT = 2600;
+const GRASS_COUNT = 9200;
+const SHRINE_COUNT = 3;
+const TAU = Math.PI * 2;
+
+// Kit pieces have one material and one draw per batch, including all branches,
+// stones or carved bands. Temporary construction geometries never reach the GPU.
+function combine(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const triangles = parts.map(part => part.index ? part.toNonIndexed() : part);
+  const merged = mergeGeometries(triangles)!;
+  for (let i = 0; i < parts.length; i++) {
+    if (triangles[i] !== parts[i]) triangles[i].dispose();
+    parts[i].dispose();
+  }
+  return merged;
+}
+
+function paint(geo: THREE.BufferGeometry, base: string, light?: string): THREE.BufferGeometry {
+  const dark = new THREE.Color(base);
+  const sun = new THREE.Color(light ?? base);
+  const tint = new THREE.Color();
+  const normals = geo.attributes.normal;
+  const colors = new THREE.Float32BufferAttribute(new Float32Array(normals.count * 3), 3);
+  for (let i = 0; i < colors.count; i++) {
+    const facing = normals.getY(i) * 0.79 - normals.getX(i) * 0.24 - normals.getZ(i) * 0.17;
+    tint.copy(dark).lerp(sun, THREE.MathUtils.smoothstep(facing, -0.3, 0.85));
+    colors.setXYZ(i, tint.r, tint.g, tint.b);
+  }
+  return geo.setAttribute('color', colors);
+}
+
+type Point3 = [number, number, number];
+
+function limb(start: Point3, end: Point3, foot: number, tip: number, sides = 7) {
+  const a = new THREE.Vector3(...start);
+  const b = new THREE.Vector3(...end);
+  const axis = b.clone().sub(a);
+  const g = new THREE.CylinderGeometry(tip, foot, axis.length(), sides);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis.normalize()));
+  return g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+}
+
+// Two folded faces meeting along a raised midrib; a pointed silhouette with
+// a sunlit and a shaded half even on a very small screen.
+function leafSpray() {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(
+    [-1, 0, 0, .04, 0, 1, 1, 0, 0, .04, 0, -1, .12, .74, 0], 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, .5, .5, 1, 1, .5, .5, 0, .5, .5], 2));
+  geo.setIndex([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function turned(profile: number[][], sides: number, flutes = 0, depth = 0) {
+  const geo = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), sides);
+  if (flutes) {
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), z = p.getZ(i);
+      const inset = 1 - depth * (0.5 + 0.5 * Math.cos(Math.atan2(x, z) * flutes));
+      p.setXYZ(i, x * inset, p.getY(i), z * inset);
+    }
+    geo.computeVertexNormals();
+  }
+  return geo;
+}
+
 const SILENT_PRINCESS_COUNT = 75;
 const BUTTERCUP_COUNT = 105;
 const POPPY_COUNT = 70;
@@ -144,6 +206,10 @@ export class BotwWorld {
   };
 
   private readonly grassMesh: THREE.InstancedMesh;
+  private grassLimit = GRASS_COUNT;
+  private fernLimit = 160;
+  private availableFerns = 0;
+  private availableGrass = 0;
   private readonly grassSlots: GrassSlot[] = [];
 
   private readonly silentPrincessMesh: THREE.InstancedMesh;
@@ -175,14 +241,21 @@ export class BotwWorld {
   private readonly boulderGeo: THREE.BufferGeometry;
   private readonly archBeamGeo: THREE.BufferGeometry;
   private readonly shrineFoundationGeo: THREE.BufferGeometry;
-  private readonly shrinePedestalGeo: THREE.BufferGeometry;
-  private readonly shrineSpireGeo: THREE.BufferGeometry;
-  private readonly shrineHaloGeo: THREE.BufferGeometry;
-  private readonly shrineCoreGeo: THREE.BufferGeometry;
-  private readonly shrineBeamGeo: THREE.BufferGeometry;
 
-  private readonly shrinesGroup = new THREE.Group();
-  private readonly shrineVisuals = new Map<string, ShrineVisual>();
+  private readonly shrineCoreGeo: THREE.BufferGeometry;
+
+  private readonly shrineTowers: THREE.InstancedMesh;
+  private readonly shrineGlyphs: THREE.InstancedMesh;
+  private readonly shrineBeams: THREE.InstancedMesh;
+  private readonly shrineState = new THREE.InstancedBufferAttribute(new Float32Array(SHRINE_COUNT * 4), 4);
+  private readonly shrineSites = new Float64Array(SHRINE_COUNT * 3).fill(NaN);
+  private readonly oakSites: DecorSite[] = [];
+  private readonly brackenSites: DecorSite[] = [];
+  private readonly fenceSites: DecorSite[] = [];
+  private readonly trees: THREE.InstancedMesh;
+  private readonly crowns: THREE.InstancedMesh;
+  private readonly ferns: THREE.InstancedMesh;
+  private readonly fences: THREE.InstancedMesh;
   private readonly centerSunDialRuneMat: THREE.MeshToonMaterial;
 
   // Breakable Pots
@@ -303,37 +376,36 @@ export class BotwWorld {
     );
     this.runeGlowMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#d3fcff',
-        emissive: '#00c8ff',
-        emissiveIntensity: 2.2,
+        color: '#42696c',
+        emissive: '#338a93',
+        emissiveIntensity: 0.90,
         rimColor: '#ffffff',
         rimStrength: 0.4,
       }),
     );
     this.centerSunDialRuneMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#d3fcff',
-        emissive: '#00c8ff',
-        emissiveIntensity: 1.15,
-        rimColor: '#ffffff',
-        rimStrength: 0.35,
+        color: '#33666b',
+        emissive: '#289aab',
+        emissiveIntensity: 1.24,
+        rimColor: '#7fa7a3',
+        rimStrength: 0.04,
       }),
     );
 
     // Shared Ruin Geometries
-    this.pillarShaftGeo = this.trackGeo(new THREE.CylinderGeometry(0.68, 0.76, 2.75, 10, 1));
-    this.pillarBaseGeo = this.trackGeo(new THREE.CylinderGeometry(0.92, 1.02, 0.48, 8, 1));
+    this.pillarShaftGeo = this.trackGeo(turned([[0, -1.375], [0.76, -1.375], [0.80, -1.30], [0.80, -1.19], [0.72, -1.13],
+    [0.67, 1.12], [0.73, 1.18], [0.74, 1.28], [0.69, 1.375], [0, 1.375]], 64, 16, 0.09));
+    this.pillarBaseGeo = this.trackGeo(turned([[0, -0.24], [0.98, -0.24], [1.04, -0.18], [1.04, -0.07], [0.96, 0], [0.85, 0.03],
+    [0.84, 0.12], [0.90, 0.16], [0.88, 0.21], [0.79, 0.24], [0, 0.24]], 12));
     this.pillarCapBrokenGeo = this.trackGeo(this.createBrokenDrumGeometry(0.72, 0.85));
-    this.pillarRuneBandGeo = this.trackGeo(new THREE.CylinderGeometry(0.74, 0.75, 0.22, 10, 1, true));
+    this.pillarRuneBandGeo = this.trackGeo(combine(Array.from({ length: 12 }, (_, i) =>
+      new THREE.CylinderGeometry(0.733, 0.736, 0.068, 5, 1, true, i * TAU / 12, 0.29))));
     this.mossCapGeo = this.trackGeo(this.createSculptedRockGeometry(0.76, 0.36, 71));
     this.boulderGeo = this.trackGeo(this.createSculptedRockGeometry(1.0, 0.82, 19));
-    this.archBeamGeo = this.trackGeo(new THREE.BoxGeometry(2.85, 0.62, 0.86));
+    this.archBeamGeo = this.trackGeo(this.createArchStones());
     this.shrineFoundationGeo = this.trackGeo(new THREE.CylinderGeometry(1.62, 1.88, 0.28, 8));
-    this.shrinePedestalGeo = this.trackGeo(new THREE.CylinderGeometry(1.05, 1.38, 1.15, 8));
-    this.shrineSpireGeo = this.trackGeo(new THREE.CylinderGeometry(0.36, 0.88, 2.65, 6));
-    this.shrineHaloGeo = this.trackGeo(new THREE.TorusGeometry(0.86, 0.11, 8, 28));
     this.shrineCoreGeo = this.trackGeo(new THREE.OctahedronGeometry(0.34, 0));
-    this.shrineBeamGeo = this.trackGeo(new THREE.CylinderGeometry(0.45, 0.92, 22, 20, 1, true));
 
     // 4. Build Sky Dome + Drifting Stylized Clouds + Distant Hyrule Mountains
     const skyBuild = this.createSkyDome();
@@ -363,7 +435,17 @@ export class BotwWorld {
 
     // 7. Ruins & Interactive Shrines containers
     this.root.add(this.obstaclesGroup);
-    this.root.add(this.shrinesGroup);
+    const shrines = this.buildShrines();
+    this.shrineTowers = shrines.towers;
+    this.shrineGlyphs = shrines.glyphs;
+    this.shrineBeams = shrines.beams;
+    const perimeter = this.buildPerimeter();
+    this.trees = perimeter.trunks;
+    this.crowns = perimeter.crowns;
+    this.ferns = perimeter.ferns;
+    this.fences = perimeter.fences;
+    this.seedPerimeterSites();
+    this.placePerimeter();
 
     // 8. Breakable Ancient Clay Pots
     const potsBuild = this.buildBreakablePotsPool();
@@ -420,10 +502,26 @@ export class BotwWorld {
     mergeStaticChildren(this.obstaclesGroup);
     // Re-apply foliage placement culling around obstacle footprints
     this.refreshFoliageMatrices();
+    this.placePerimeter();
+  }
+
+  public setQuality(quality: 'high' | 'low'): void {
+    this.grassLimit = quality === 'low' ? 1800 : GRASS_COUNT;
+    this.fernLimit = quality === 'low' ? 36 : 160;
+    this.grassMesh.count = Math.min(this.grassLimit, this.availableGrass);
+    this.ferns.count = Math.min(this.fernLimit, this.availableFerns);
+    const size = quality === 'low' ? 1024 : 2048;
+    const shadow = this.sunLight.shadow;
+    if (shadow.mapSize.x === size) return;
+    shadow.mapSize.set(size, size);
+    shadow.dispose();
+    shadow.map = null;
+    shadow.mapPass = null;
+    shadow.needsUpdate = true;
   }
 
   public update(
-    dt: number,
+    _dt: number,
     elapsed: number,
     snapshot: WorldSnapshot,
     reducedMotion = false,
@@ -525,10 +623,10 @@ export class BotwWorld {
 
     // Subtle Sun-Dial centerpiece pulse
     this.centerSunDialRuneMat.emissiveIntensity =
-      1.95 + (reducedMotion ? 0 : Math.sin(animTime * 2.2) * 0.15);
+      1.24 + (reducedMotion ? 0 : Math.sin(animTime * 1.45) * 0.075);
 
     // 3. Sync & Animate 3 Interactive Ancient Shrine Obelisks
-    this.updateShrines(dt, animTime, snapshot.shrines, reducedMotion);
+    this.updateShrines(snapshot.shrines);
 
     // 4. Sync Breakable Ancient Clay Pots
     this.updatePots(animTime, snapshot.pots);
@@ -542,7 +640,7 @@ export class BotwWorld {
       if (obj instanceof THREE.InstancedMesh) obj.dispose();
     });
     for (const mesh of this.obstaclesGroup.children) (mesh as THREE.Mesh).geometry.dispose();
-    this.sunLight.shadow.map?.dispose();
+    this.sunLight.shadow.dispose();
     this.scene.remove(this.root);
     for (const geo of this.ownedGeometries) {
       geo.dispose();
@@ -556,7 +654,7 @@ export class BotwWorld {
     this.ownedGeometries.length = 0;
     this.ownedMaterials.length = 0;
     this.ownedTextures.length = 0;
-    this.shrineVisuals.clear();
+    this.root.clear();
   }
 
   // ============================================================================
@@ -569,6 +667,7 @@ export class BotwWorld {
   }
 
   private trackMat<T extends THREE.Material>(mat: T): T {
+    if (mat instanceof THREE.MeshToonMaterial) mat.gradientMap = getBotwToonGradient(true);
     this.ownedMaterials.push(mat);
     return mat;
   }
@@ -714,7 +813,7 @@ export class BotwWorld {
       }),
     );
 
-    const puffGeo = this.trackGeo(new THREE.IcosahedronGeometry(1.0, 2));
+    const puffGeo = this.trackGeo(new THREE.IcosahedronGeometry(1.0, 1));
     const rng = createSeededRandom(55123);
     const clusterCount = 14;
 
@@ -977,6 +1076,14 @@ export class BotwWorld {
     return geo;
   }
 
+  private plateauHeight(x: number, z: number, r: number, theta: number): number {
+    if (r <= 49) return getTerrainHeight(x, z);
+    const edge = getTerrainHeight(Math.cos(theta) * 49, Math.sin(theta) * 49);
+    const t = (r - 49) / 15;
+    const fault = Math.sin(theta * 19 + r * .4) * .38 + Math.cos(theta * 31 - r * .6) * .22;
+    return edge - Math.pow(t, 1.45) * 8.5 + fault * Math.sin(t * Math.PI);
+  }
+
   private buildTerrainAndPlaza(): void {
     const terrainRadius = 64;
     const radialSegs = 76;
@@ -1000,21 +1107,10 @@ export class BotwWorld {
         const x = Math.cos(theta) * r;
         const z = Math.sin(theta) * r;
 
-        let y: number;
-        if (r <= 49.0) {
-          y = getTerrainHeight(x, z);
-        } else {
-          // Craggy cliff bluff drop outside playable radius (49..64m)
-          const edgeY = getTerrainHeight(Math.cos(theta) * 49.0, Math.sin(theta) * 49.0);
-          const cliffT = (r - 49.0) / (terrainRadius - 49.0);
-          const crag =
-            Math.sin(theta * 19.0 + r * 0.4) * 0.38 +
-            Math.cos(theta * 31.0 - r * 0.6) * 0.22;
-          y = edgeY - Math.pow(cliffT, 1.45) * 8.5 + crag * Math.sin(cliffT * Math.PI);
-        }
+        const y = this.plateauHeight(x, z, r, theta);
 
         positions.push(x, y, z);
-        uvs.push(0.5 + x / (terrainRadius * 2), 0.5 + z / (terrainRadius * 2));
+        uvs.push(0.5 + x / (terrainRadius * 2), 0.5 - z / (terrainRadius * 2));
       }
     }
 
@@ -1048,34 +1144,100 @@ export class BotwWorld {
       }),
     );
 
+    const baseCompile = terrainMat.onBeforeCompile.bind(terrainMat);
+    terrainMat.customProgramCacheKey = () => 'wildsong_meadow_mineral_grain_1';
+    terrainMat.onBeforeCompile = (shader, renderer) => {
+      baseCompile(shader, renderer);
+      shader.uniforms.uTime = this.windUniforms.uTime;
+      shader.vertexShader = 'varying vec2 vGround;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>', '#include <begin_vertex>\n vGround = (modelMatrix * vec4(position,1.0)).xz;');
+      shader.fragmentShader = `
+        varying vec2 vGround;
+        uniform float uTime;
+        float groundHash(vec2 p) {
+          vec3 q = fract(vec3(p.xyx) * vec3(0.1031,0.11369,0.13787));
+          q += dot(q,q.yzx + 19.19);
+          return fract((q.x + q.y) * q.z);
+        }
+        float groundNoise(vec2 p) {
+          vec2 cell = floor(p), f = fract(p);
+          f = f*f*(3.0-2.0*f);
+          return mix(mix(groundHash(cell),groundHash(cell+vec2(1,0)),f.x),
+                     mix(groundHash(cell+vec2(0,1)),groundHash(cell+1.0),f.x),f.y);
+        }
+      ` + shader.fragmentShader.replace('#include <map_fragment>', `
+        #include <map_fragment>
+        float radius = length(vGround);
+        float meadow = smoothstep(9.8,11.0,radius);
+        vec2 brush = vec2(dot(vGround,vec2(.93,.37)),dot(vGround,vec2(-.37,.93)));
+        vec2 grainUV = brush * mix(vec2(8.0,22.0),vec2(4.4,32.0),meadow);
+        float footprint = max(fwidth(grainUV.x),fwidth(grainUV.y));
+        float grain = (groundNoise(grainUV)-0.5) * (1.0-smoothstep(0.5,2.2,footprint));
+        float wash = groundNoise(brush * vec2(.85,2.2)) - 0.5;
+        float dapple = groundNoise(vGround * .12 + vec2(uTime * .021, -uTime * .008));
+        diffuseColor.rgb *= 1.0 + grain * .22 + wash * .102 + (dapple-.5) * .10;
+        // The large world map supplies individual slab wear. Resolve the narrow
+        // chiseled joints in metres so they stay crisp beside the player's boots.
+        float seamAA = max(.005, max(fwidth(vGround.x),fwidth(vGround.y))*.75);
+        if (radius > 1.87 && radius < 10.1) {
+          const float edges[7] = float[7](1.92,3.08,4.55,6.05,7.68,9.24,10.12);
+          const float blocks[7] = float[7](6.,12.,16.,20.,24.,28.,32.);
+          int row = 0;
+          float joint = abs(radius-edges[0]);
+          for(int i=0;i<6;i++) {
+            row += int(radius > edges[i]);
+            joint = min(joint,abs(radius-edges[i]));
+          }
+          float angle = atan(vGround.y,vGround.x);
+          float angleStep = 6.2831853/blocks[row];
+          float tile = (angle-.073*float(row))/angleStep-mod(float(row),2.)*.48;
+          float radialSeam = abs(fract(tile+.5)-.5)*angleStep*radius;
+          float chisel = 1.0-smoothstep(.011,.011+seamAA,min(joint,radialSeam));
+          diffuseColor.rgb *= 1.0-.12*chisel;
+        }
+      `);
+    };
     const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
     terrainMesh.receiveShadow = true;
     terrainMesh.name = 'RollingMeadowTerrain';
     this.root.add(terrainMesh);
 
-    // Central Ancient Sun Dial Mosaic low-relief gold & rune ring at (0, y0, 0)
-    const originY = getTerrainHeight(0, 0);
-    const dialGroup = new THREE.Group();
-    dialGroup.position.set(0, originY + 0.014, 0);
-
-    const outerGoldRingGeo = this.trackGeo(new THREE.RingGeometry(3.45, 3.68, 48));
-    outerGoldRingGeo.rotateX(-Math.PI * 0.5);
-    const outerGoldRing = new THREE.Mesh(outerGoldRingGeo, this.goldTrimMat);
-    outerGoldRing.receiveShadow = true;
-    dialGroup.add(outerGoldRing);
-
-    const innerRuneRingGeo = this.trackGeo(new THREE.RingGeometry(1.42, 1.58, 36));
-    innerRuneRingGeo.rotateX(-Math.PI * 0.5);
-    const innerRuneRing = new THREE.Mesh(innerRuneRingGeo, this.centerSunDialRuneMat);
-    dialGroup.add(innerRuneRing);
-
-    const centerMedallionGeo = this.trackGeo(new THREE.CylinderGeometry(0.68, 0.78, 0.032, 16));
-    const centerMedallion = new THREE.Mesh(centerMedallionGeo, this.goldTrimMat);
-    centerMedallion.position.y = 0.01;
-    centerMedallion.receiveShadow = true;
-    dialGroup.add(centerMedallion);
-
-    this.root.add(dialGroup);
+    // A flush-cut travel seal. The bevel and the recess carry most of the
+    // contrast; only the broken arc strokes and small terminals emit light.
+    const bezel = this.trackGeo(turned([[0, 0.014], [1.75, 0.014], [1.78, 0.032], [1.71, 0.052],
+    [1.62, 0.052], [1.58, 0.037], [1.29, 0.037], [1.25, 0.054], [1.17, 0.054],
+    [1.13, 0.04], [0, 0.04]], 80));
+    const gate = new THREE.Mesh(bezel, this.stoneDarkMat);
+    gate.name = 'CarvedTravelGate';
+    gate.receiveShadow = true;
+    const runes: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 12; i++) {
+      const a = i * TAU / 12;
+      const arc = (ri: number, ro: number, start: number, sweep: number) =>
+        new THREE.RingGeometry(ri, ro, 9, 1, start, sweep).rotateX(-Math.PI / 2);
+      runes.push(arc(1.46, 1.49, a, 0.34), arc(1.35, 1.38, a + 0.15, 0.095),
+        arc(1.35, 1.475, a + 0.15, 0.027), arc(1.48, 1.55, a + 0.30, 0.04));
+    }
+    // The central eye is scribed into the seal, with a triangular teardrop
+    // and a split pupil. Its fine strokes stay readable when the hero departs.
+    for (const sign of [-1, 1]) {
+      const curve = new THREE.EllipseCurve(0, 0, .60, .25, 0, Math.PI, false);
+      const points = curve.getPoints(20);
+      for (let j = 0; j < points.length - 1; j++) {
+        const a = points[j], b = points[j + 1];
+        const stroke = new THREE.PlaneGeometry(a.distanceTo(b) + .006, .026)
+          .rotateZ(Math.atan2(sign * (b.y - a.y), b.x - a.x)).translate((a.x + b.x) * .5, sign * (a.y + b.y) * .5, 0)
+          .rotateX(-Math.PI / 2).translate(0, .006, 0);
+        runes.push(stroke);
+      }
+    }
+    runes.push(new THREE.RingGeometry(.105, .142, 20, 1, .28, 5.63).rotateX(-Math.PI / 2).translate(0, .006, 0),
+      new THREE.CircleGeometry(.17, 3).scale(.47, 1.2, 1).rotateZ(Math.PI / 2)
+        .rotateX(-Math.PI / 2).translate(0, .006, .42));
+    const inlays = new THREE.Mesh(this.trackGeo(combine(runes)), this.centerSunDialRuneMat);
+    inlays.position.y = 0.040;
+    gate.add(inlays);
+    this.root.add(gate);
 
     // Outer Cliff Rim Mossy Boundary Stones (natural plateau perimeter around ARENA_RADIUS)
     const rimCount = 44;
@@ -1088,10 +1250,10 @@ export class BotwWorld {
     const rng = createSeededRandom(61904);
     for (let i = 0; i < rimCount; i++) {
       const baseAngle = (i / rimCount) * Math.PI * 2 + (rng() - 0.5) * 0.06;
-      const dist = ARENA_RADIUS + 1.55 + rng() * 1.35;
+      const dist = ARENA_RADIUS + 5.35 + rng() * 1.55;
       const rx = Math.cos(baseAngle) * dist;
       const rz = Math.sin(baseAngle) * dist;
-      const ry = getTerrainHeight(rx, rz);
+      const ry = this.plateauHeight(rx, rz, dist, baseAngle);
 
       const sx = 1.05 + rng() * 0.95;
       const sy = 0.55 + rng() * 0.65;
@@ -1117,6 +1279,212 @@ export class BotwWorld {
     this.root.add(rimStoneMesh, rimMossMesh);
   }
 
+  private createCrownLobe(phase: number): THREE.BufferGeometry {
+    const g = new THREE.IcosahedronGeometry(1, 1);
+    const p = g.attributes.position, n = g.attributes.normal;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const ripple = 1 + .15 * Math.sin(x * 6.8 + phase) * Math.cos(z * 5.2 - y * 3.9) + .065 * Math.sin(y * 12.7 - z * 8.6 + phase);
+      p.setXYZ(i, x * ripple + y * .19, y * ripple, z * ripple);
+      // A broad lighting mass connects neighboring leaf clusters.
+      this.tmpVec3.set(x, y * .84 + .30, z).normalize();
+      n.setXYZ(i, this.tmpVec3.x, this.tmpVec3.y, this.tmpVec3.z);
+    }
+    return g;
+  }
+
+  private buildPerimeter() {
+    const rng = createSeededRandom(56629);
+    const wood: THREE.BufferGeometry[] = [];
+    const foliage: THREE.BufferGeometry[] = [];
+    const bark = (a: Point3, b: Point3, base: number, tip: number) =>
+      wood.push(paint(limb(a, b, base, tip), '#564e40', '#a28c64'));
+    bark([0, -0.17, 0], [0.19, 1.42, -0.1], 0.63, 0.38);
+    bark([0.19, 1.35, -0.1], [-0.28, 3.55, 0.12], 0.40, 0.25);
+    for (let i = 0; i < 6; i++) {
+      const a = i * TAU / 6 + rng() * 0.44;
+      const x = Math.cos(a), z = Math.sin(a);
+      bark([0.05, 0.85, 0], [x * 1.04, -0.10, z * 1.04], 0.25, 0.08);
+      const h = 2.0 + rng() * 1.12;
+      bark([-0.10, h, 0], [x * 1.15, h + 0.65, z * 1.15], 0.23, 0.145);
+      bark([x * 1.15, h + 0.65, z * 1.15], [x * 1.9, h + 1.6, z * 1.9], 0.15, 0.065);
+      // Distinct tiers leave pockets of sky between the lower boughs.
+      const lobe = this.createCrownLobe(i)
+        .scale(1.42 + rng() * .42, .82 + rng() * .48, 1.33 + rng() * .41)
+        .rotateY(a).translate(x * 1.66, h + 1.82, z * 1.66);
+      foliage.push(paint(lobe, '#386358', i % 3 ? '#a9ad63' : '#b9b566'));
+    }
+    foliage.push(paint(this.createCrownLobe(17)
+      .scale(2.20, 1.31, 1.99).translate(-.41, 5.52, .19), '#476e52', '#b7b76c'));
+    // Loose leaf sprays soften the contour and catch sunlight over broad facets.
+    for (let i = 0; i < 44; i++) {
+      const a = rng() * TAU, h = 3.78 + rng() * 3.16;
+      const r = Math.sqrt(Math.max(0, 1 - ((h - 4.9) / 2.32) ** 2)) * (1.9 + rng() * .82);
+      const tip = leafSpray().scale(.30 + rng() * .26, .12 + rng() * .11, .17 + rng() * .12)
+        .rotateZ((rng() - .5) * 1.25).rotateX(.25 + rng() * .66).rotateY(-a).translate(Math.cos(a) * r, h, Math.sin(a) * r);
+      foliage.push(paint(tip, '#4d7652', i % 3 ? '#a6af62' : '#c1ba70'));
+    }
+
+    const fronds: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 8; i++) {
+      const a = i * TAU / 8 + rng() * .22;
+      const length = .52 + rng() * .47, height = .30 + rng() * .31;
+      const path = (t: number): Point3 => [Math.cos(a) * length * t,
+      .03 + height * Math.sin(t * 2.35), Math.sin(a) * length * t];
+      const mid = path(.52), end = path(1);
+      fronds.push(paint(limb([0, .01, 0], mid, .021, .014, 3), '#687c43'),
+        paint(limb(mid, end, .014, .006, 3), '#879551'));
+      for (let leaf = 1; leaf <= 5; leaf++) {
+        const t = leaf / 6, [x, y, z] = path(t);
+        const spread = .048 + .12 * Math.sin(t * Math.PI);
+        for (const sign of [-1, 1]) {
+          const leaflet = leafSpray()
+            .scale(spread, .036, .081 * (1 - t * .43)).rotateZ(.22)
+            .rotateY(-a + sign * .84)
+            .translate(x + Math.cos(a - sign * .84) * spread * .65, y, z + Math.sin(a - sign * .84) * spread * .65);
+          fronds.push(paint(leaflet, '#496b46', leaf % 2 ? '#a3a456' : '#8e9f56'));
+        }
+      }
+    }
+
+    const rails: THREE.BufferGeometry[] = [];
+    const timber = (a: Point3, b: Point3, r0: number, r1: number) =>
+      rails.push(paint(limb(a, b, r0, r1, 5), '#635742', '#ad966e'));
+    timber([-1.42, -.22, 0], [-1.54, 1.19, .08], .115, .096);
+    timber([1.37, -.24, .05], [1.45, 1.07, -.04], .13, .089);
+    timber([-1.66, .74, -.08], [1.59, .66, -.13], .085, .067);
+    timber([-1.59, .28, -.04], [1.62, .38, -.08], .073, .056);
+    timber([-.96, .31, -.17], [.91, .73, -.17], .052, .044);
+    for (const x of [-1.5, 1.42]) for (const y of [.35, .72]) {
+      rails.push(paint(new THREE.TorusGeometry(.126, .018, 4, 8)
+        .rotateX(Math.PI * .5).translate(x, y, .005), '#827957', '#c0ab82'));
+    }
+
+    const leaves = this.trackMat(createBotwToonMaterial({ color: '#ffffff', soft: true, rimStrength: .075 }));
+    const timberMat = this.trackMat(createBotwToonMaterial({ color: '#ffffff', rimStrength: .07 }));
+    timberMat.vertexColors = leaves.vertexColors = true;
+    const compile = leaves.onBeforeCompile.bind(leaves);
+    leaves.customProgramCacheKey = () => 'wildsong_leaf_sway_1';
+    leaves.onBeforeCompile = (shader, renderer) => {
+      compile(shader, renderer);
+      shader.uniforms.uTime = this.windUniforms.uTime;
+      shader.uniforms.uWindStrength = this.windUniforms.uWindStrength;
+      shader.vertexShader = 'uniform float uTime, uWindStrength;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>', `#include <begin_vertex>
+        float wave = sin(dot(instanceMatrix[3].xz,vec2(.31,.18))+uTime*1.7+position.z*.48);
+        transformed.x += wave * uWindStrength * position.y * .024;
+        transformed.z += sin(position.x+uTime*1.23)*uWindStrength*position.y*.008;`);
+    };
+    const pool = (name: string, parts: THREE.BufferGeometry[], mat: THREE.Material, n: number) => {
+      const mesh = new THREE.InstancedMesh(this.trackGeo(combine(parts)), mat, n);
+      mesh.name = name;
+      mesh.receiveShadow = true;
+      // Each batch spans the entire plateau. A per-instance bounds walk cannot usefully cull it.
+      mesh.frustumCulled = false;
+      this.root.add(mesh);
+      return mesh;
+    };
+    const canopyMat = this.trackMat(createBotwToonMaterial({ color: '#ffffff', soft: true, rimStrength: .045 }));
+    canopyMat.vertexColors = true;
+    canopyMat.customProgramCacheKey = () => 'wildsong_painted_crown_1';
+    canopyMat.onBeforeCompile = (shader, renderer) => {
+      leaves.onBeforeCompile(shader, renderer);
+      shader.vertexShader = 'varying vec3 vLeafMass;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>', '#include <begin_vertex>\n vLeafMass = position;');
+      shader.fragmentShader = 'varying vec3 vLeafMass;\n' + shader.fragmentShader.replace(
+        '#include <color_fragment>', `#include <color_fragment>
+          vec3 q = vLeafMass;
+          float brushMark = sin(q.x*13. + sin(q.z*6.))*sin(q.z*11.+q.y*8.) + .42*cos(q.x*23.-q.y*18.);
+          float leafLight = smoothstep(.28,.92,brushMark);
+          diffuseColor.rgb *= .94 + .10*leafLight;
+          diffuseColor.rgb += vec3(.010,.012,.002)*leafLight;
+        `);
+    };
+    const trunks = pool('PerimeterOakTrunks', wood, timberMat, 24);
+    const crowns = pool('PerimeterOakCrowns', foliage, canopyMat, 24);
+    // Perimeter oaks sit outside the 23m player-centered shadow frustum; skip shadow pass to save GPU tris.
+    crowns.castShadow = false;
+    const ferns = pool('BrackenDrifts', fronds, leaves, 160);
+    const fences = pool('SplitRailFence', rails, timberMat, 36);
+    return { trunks, crowns, ferns, fences };
+  }
+
+  private clearForDecor(x: number, z: number, footprint: number): boolean {
+    if (this.isInsideObstacle(x, z, footprint)) return false;
+    for (let i = 0; i < this.shrineSites.length; i += 3) {
+      const dx = x - this.shrineSites[i], dz = z - this.shrineSites[i + 1];
+      if (dx * dx + dz * dz < (this.shrineSites[i + 2] + footprint) ** 2) return false;
+    }
+    return true;
+  }
+
+  private seedPerimeterSites(): void {
+    const rng = createSeededRandom(71531);
+    const site = (sites: DecorSite[], sector: number, x: number, z: number, yaw: number, w: number, h: number, footprint: number) => {
+      this.dummyObj.position.set(x, getTerrainHeight(x, z) - .035, z);
+      this.dummyObj.rotation.set(0, yaw, 0);
+      this.dummyObj.scale.set(w, h, w);
+      this.dummyObj.updateMatrix();
+      sites.push({ sector, x, z, footprint, transform: this.dummyObj.matrix.clone() });
+    };
+    for (let i = 0; i < 24; i++) {
+      for (let retry = 0; retry < 6; retry++) {
+        const a = (i + rng() * .82 + .60 * Math.sin(i * 1.86)) * TAU / 24;
+        const r = Math.max(47.65, ARENA_RADIUS + 1.65) + rng() * 1.28;
+        const x = Math.cos(a) * r, z = Math.sin(a) * r;
+        const w = i % 5 === 0 ? .56 + rng() * .13 : .77 + rng() * .25;
+        const h = .76 + rng() * .48 + (i % 5 === 0 ? .22 : 0), yaw = rng() * TAU;
+        site(this.oakSites, i, x, z, yaw, w, h, 3.6 * w);
+      }
+    }
+    for (let i = 0; i < 36; i++) {
+      const direction = MEADOW_TRAILS[i % 3];
+      const r = 13.8 + rng() * (ARENA_RADIUS - 15.5);
+      const a = meadowTrailAngle(direction, r) + (i % 2 ? 1 : -1) * (2.65 + rng() * 3.0) / r;
+      for (let j = 0; j < 4; j++) {
+        const x = Math.cos(a) * r + (rng() - .5) * 1.8;
+        const z = Math.sin(a) * r + (rng() - .5) * 1.8;
+        if (Math.hypot(x, z) < 13.2) continue;
+        const size = .40 + rng() * .53;
+        site(this.brackenSites, -1, x, z, rng() * TAU, size, size, .85);
+      }
+    }
+    for (let group = 0; group < 10; group++) {
+      const base = (group + rng() * .46) * TAU / 10;
+      const r = ARENA_RADIUS + .36 + rng() * .46;
+      for (let j = 0; j < 3; j++) {
+        const a = base + j * 3.13 / r;
+        if (MEADOW_TRAILS.some(d => Math.abs(Math.atan2(Math.sin(a - d), Math.cos(a - d))) * r < 4)) continue;
+        const x = Math.cos(a) * r, z = Math.sin(a) * r;
+        site(this.fenceSites, -1, x, z, -a - Math.PI / 2, 1, .77 + rng() * .23, 1.75);
+      }
+    }
+  }
+
+  private placePerimeter(): void {
+    this.applyDecorSites(this.oakSites, this.trees);
+    this.crowns.count = this.trees.count;
+    this.crowns.instanceMatrix.array.set(this.trees.instanceMatrix.array);
+    this.crowns.instanceMatrix.needsUpdate = true;
+    this.applyDecorSites(this.brackenSites, this.ferns);
+    this.availableFerns = this.ferns.count;
+    this.ferns.count = Math.min(this.fernLimit, this.availableFerns);
+    this.applyDecorSites(this.fenceSites, this.fences);
+  }
+
+  private applyDecorSites(sites: DecorSite[], mesh: THREE.InstancedMesh): void {
+    let lastSector = -1;
+    mesh.count = 0;
+    for (let i = 0; i < sites.length; i++) {
+      const site = sites[i];
+      if (site.sector >= 0 && site.sector === lastSector) continue;
+      if (!this.clearForDecor(site.x, site.z, site.footprint)) continue;
+      mesh.setMatrixAt(mesh.count++, site.transform);
+      lastSector = site.sector;
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
   private buildInstancedGrass(): THREE.InstancedMesh {
     const tuftGeo = this.trackGeo(this.createGrassTuftGeometry());
     const grassMat = this.trackMat(
@@ -1124,164 +1492,82 @@ export class BotwWorld {
         color: '#ffffff',
         soft: true,
         side: THREE.DoubleSide,
-        rimColor: '#fff2a6',
-        rimStrength: 0.25,
+        rimColor: '#a5b382',
+        rimStrength: 0.055,
         rimPower: 2.5,
       }),
     );
 
-    grassMat.customProgramCacheKey = () => 'botw_wind_grass_tuft_v1';
-    grassMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = this.windUniforms.uTime;
-      shader.uniforms.uWindStrength = this.windUniforms.uWindStrength;
-      shader.uniforms.uSunWarmth = this.windUniforms.uSunWarmth;
-      shader.uniforms.uPlayerPos = this.windUniforms.uPlayerPos;
-      shader.uniforms.uRimColor = { value: new THREE.Color('#fff2a6') };
-      shader.uniforms.uRimStrength = { value: 0.25 };
-      shader.uniforms.uRimPower = { value: 2.5 };
-
-      shader.vertexShader =
-        `
-        uniform float uTime;
-        uniform float uWindStrength;
+    const baseCompile = grassMat.onBeforeCompile.bind(grassMat);
+    grassMat.customProgramCacheKey = () => 'wildsong_grass_drift_2';
+    grassMat.onBeforeCompile = (shader, renderer) => {
+      baseCompile(shader, renderer);
+      Object.assign(shader.uniforms, this.windUniforms);
+      shader.vertexShader = `
+        uniform float uTime, uWindStrength;
         uniform vec3 uPlayerPos;
-        varying float vGrassH;
-        varying float vWindCrest;
-        ` + shader.vertexShader;
-
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `
+        varying float vBladeHeight, vCrest;
+      ` + shader.vertexShader.replace('#include <begin_vertex>', `
         #include <begin_vertex>
-        vGrassH = clamp(uv.y, 0.0, 1.0);
-        float bendFactor = vGrassH * vGrassH;
-        #ifdef USE_INSTANCING
-          vec3 instWorld = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-        #else
-          vec3 instWorld = vec3(0.0);
-        #endif
-
-        // Layered BotW rolling meadow wind gusts
-        float waveA = sin(instWorld.x * 0.21 + instWorld.z * 0.15 + uTime * 2.35);
-        float waveB = cos(instWorld.x * 0.09 - instWorld.z * 0.13 + uTime * 1.45);
-        float gust = (waveA * 0.65 + waveB * 0.35) * uWindStrength;
-        vWindCrest = clamp(gust * 0.5 + 0.5, 0.0, 1.0);
-
-        transformed.x += (gust * 0.28 + 0.06 * uWindStrength) * bendFactor;
-        transformed.z += (waveB * 0.18 * uWindStrength) * bendFactor;
-        transformed.y -= abs(gust) * 0.05 * bendFactor;
-
-        // Subtle interactive parting under the hero's boots
-        vec2 toBlade = instWorld.xz - uPlayerPos.xz;
-        float distSq = dot(toBlade, toBlade);
-        if (distSq < 1.96 && distSq > 0.0001) {
-          float dist = sqrt(distSq);
-          vec2 pushDir = toBlade / dist;
-          float pushAmt = (1.0 - dist / 1.4) * 0.42 * bendFactor;
-          transformed.x += pushDir.x * pushAmt;
-          transformed.z += pushDir.y * pushAmt;
-          transformed.y -= pushAmt * 0.25;
-        }
-        `,
-      );
-
-      shader.fragmentShader =
-        `
-        uniform float uSunWarmth;
-        uniform vec3 uRimColor;
-        uniform float uRimStrength;
-        uniform float uRimPower;
-        varying float vGrassH;
-        varying float vWindCrest;
-        ` + shader.fragmentShader;
-
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <dithering_fragment>',
-        `
-        // Root ambient occlusion + calm BotW sunlit olive-gold tip gradient
-        float rootAo = mix(0.76, 1.04, smoothstep(0.0, 0.65, vGrassH));
-        gl_FragColor.rgb *= rootAo;
-
-        vec3 tipGold = mix(vec3(0.74, 0.72, 0.36), vec3(0.86, 0.56, 0.30), uSunWarmth);
-        float tipMask = vGrassH * vGrassH * (0.16 + 0.22 * vWindCrest);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, tipGold, tipMask);
-
-        vec3 botwViewDir = normalize(vViewPosition + vec3(1e-5));
-        float botwNdotV = clamp(dot(normalize(normal + vec3(1e-5)), botwViewDir), 0.0, 1.0);
-        float botwRim = pow(max(0.0001, 1.0 - botwNdotV), uRimPower) * uRimStrength;
-        gl_FragColor.rgb += uRimColor * botwRim * vGrassH * 0.6;
-        gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(1.0));
-        #include <dithering_fragment>
-        `,
-      );
+        vBladeHeight = uv.y;
+        vec2 anchor = instanceMatrix[3].xz;
+        vec2 delta = anchor - uPlayerPos.xz;
+        float dist = length(delta);
+        float parted = 1.0 - smoothstep(.16,1.35,dist);
+        float gust = sin(dot(anchor,vec2(.31,.18)) + uTime*2.15 +
+                         .48*sin(anchor.y*.23-uTime*.4));
+        vCrest = .5 + .5*gust;
+        vec2 wind = vec2(.23,.105) * (gust + .33*sin(anchor.y*.65 + uTime*3.1)) * uWindStrength;
+        vec2 push = (wind + delta/max(.18,dist)*parted*.52) * uv.y*uv.y;
+        // Project world wind and boot displacement into each rotated tuft.
+        transformed.x += dot(push,instanceMatrix[0].xz)/max(.001,dot(instanceMatrix[0].xz,instanceMatrix[0].xz));
+        transformed.z += dot(push,instanceMatrix[2].xz)/max(.001,dot(instanceMatrix[2].xz,instanceMatrix[2].xz));
+        transformed.y -= parted*.14*uv.y*uv.y;
+      `);
+      shader.fragmentShader = 'varying float vBladeHeight, vCrest;\n' +
+        shader.fragmentShader.replace('#include <color_fragment>', `
+          #include <color_fragment>
+          diffuseColor.rgb *= mix(vec3(.48,.62,.65),vec3(1.20,1.13,.91),
+                                  smoothstep(.0,.93,vBladeHeight));
+          diffuseColor.rgb += vec3(.046,.039,.006)*vCrest*vBladeHeight*vBladeHeight;
+        `);
     };
 
     const mesh = new THREE.InstancedMesh(tuftGeo, grassMat, GRASS_COUNT);
+    mesh.name = 'WindBentMeadow';
     mesh.castShadow = false;
     mesh.receiveShadow = true;
 
     const rng = createSeededRandom(12049);
     const grassColors = [
-      new THREE.Color('#848842'),
-      new THREE.Color('#929347'),
-      new THREE.Color('#9f9a4b'),
-      new THREE.Color('#7c833f'),
-      new THREE.Color('#a39a50'),
+      new THREE.Color('#75834a'),
+      new THREE.Color('#83904d'),
+      new THREE.Color('#959449'),
+      new THREE.Color('#708046'),
+      new THREE.Color('#969755'),
     ];
 
-    let placed = 0;
-    let attempts = 0;
-    while (placed < GRASS_COUNT && attempts < GRASS_COUNT * 4) {
-      attempts++;
-      const u = rng();
-      const r = Math.sqrt(u) * (ARENA_RADIUS + 0.4);
-      if (r < 10.4) continue; // Keep central Sun Dial Mosaic Plaza clear & readable!
-
-      const theta = rng() * Math.PI * 2;
-      // Lightly thin grass right along the 3 cardinal dirt trails
-      const dNW = Math.abs(Math.atan2(Math.sin(theta + Math.PI * 0.75), Math.cos(theta + Math.PI * 0.75)));
-      const dNE = Math.abs(Math.atan2(Math.sin(theta + Math.PI * 0.25), Math.cos(theta + Math.PI * 0.25)));
-      const dS = Math.abs(Math.atan2(Math.sin(theta - Math.PI * 0.5), Math.cos(theta - Math.PI * 0.5)));
-      if ((dNW < 0.075 || dNE < 0.075 || dS < 0.075) && r < 37 && rng() < 0.68) {
-        continue;
+    // The spare candidates fill obstacle cutouts. Both quality tiers use
+    // prefixes of the same scattered sequence, uniformly covering the plateau.
+    while (this.grassSlots.length < GRASS_COUNT * 1.12) {
+      const r = Math.sqrt(rng()) * (ARENA_RADIUS + 0.4);
+      if (r < 10.28) continue;
+      const theta = rng() * TAU;
+      const x = Math.cos(theta) * r, z = Math.sin(theta) * r;
+      const drift = Math.sin(x * 0.41 + 1.6 * Math.sin(z * 0.21)) * Math.cos(z * 0.32 - x * 0.13);
+      if (rng() > 0.66 + drift * 0.33) continue;
+      if (r < 46 && MEADOW_TRAILS.some(a => Math.abs(THREE.MathUtils.euclideanModulo(
+        theta - meadowTrailAngle(a, r) + Math.PI, TAU) - Math.PI) * r < 1.65) && rng() < 0.94) continue;
+      const i = this.grassSlots.length;
+      this.grassSlots.push({
+        x, y: getTerrainHeight(x, z), z, rotY: rng() * TAU,
+        scaleXZ: 0.94 + rng() * 0.77, scaleY: 0.65 + rng() * 0.62 + drift * 0.14,
+        tiltX: (rng() - 0.5) * 0.18,
+      });
+      if (i < GRASS_COUNT) {
+        this.tmpColorA.copy(grassColors[i % grassColors.length]).multiplyScalar(0.94 + rng() * 0.16);
+        mesh.setColorAt(i, this.tmpColorA);
       }
-
-      const x = Math.cos(theta) * r;
-      const z = Math.sin(theta) * r;
-      const y = getTerrainHeight(x, z);
-
-      this.grassSlots.push({
-        x,
-        y,
-        z,
-        rotY: rng() * Math.PI * 2,
-        scaleXZ: 0.78 + rng() * 0.52,
-        scaleY: 0.68 + rng() * 0.66,
-        tiltX: (rng() - 0.5) * 0.14,
-      });
-
-      const baseCol = grassColors[placed % grassColors.length];
-      this.tmpColorA.copy(baseCol).offsetHSL((rng() - 0.5) * 0.03, 0, (rng() - 0.5) * 0.05);
-      mesh.setColorAt(placed, this.tmpColorA);
-      placed++;
-    }
-
-    // Pad any remaining slots safely
-    while (this.grassSlots.length < GRASS_COUNT) {
-      const theta = rng() * Math.PI * 2;
-      const r = 12 + rng() * 32;
-      const x = Math.cos(theta) * r;
-      const z = Math.sin(theta) * r;
-      this.grassSlots.push({
-        x,
-        y: getTerrainHeight(x, z),
-        z,
-        rotY: rng() * Math.PI * 2,
-        scaleXZ: 0.9,
-        scaleY: 0.85,
-        tiltX: 0,
-      });
-      mesh.setColorAt(this.grassSlots.length - 1, grassColors[0]);
     }
 
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -1303,10 +1589,10 @@ export class BotwWorld {
       const yaw = (b / bladeCount) * Math.PI * 2 + (b === 1 ? 0.35 : -0.2);
       const cosY = Math.cos(yaw);
       const sinY = Math.sin(yaw);
-      const offsetR = 0.055;
+      const offsetR = 0.080;
       const bladeHeight = b === 0 ? 0.56 : b === 1 ? 0.46 : 0.41;
-      const baseHalfW = 0.048;
-      const curveOut = 0.14 + b * 0.025;
+      const baseHalfW = 0.061;
+      const curveOut = 0.19 + b * 0.032;
 
       const baseVertex = positions.length / 3;
 
@@ -1504,36 +1790,34 @@ export class BotwWorld {
   }
 
   private applyGrassMatrices(mesh: THREE.InstancedMesh): void {
-    for (let i = 0; i < this.grassSlots.length; i++) {
+    let count = 0;
+    for (let i = 0; i < this.grassSlots.length && count < GRASS_COUNT; i++) {
       const g = this.grassSlots[i];
-      if (this.isInsideObstacle(g.x, g.z, 0.45)) {
-        this.dummyObj.position.set(g.x, -20, g.z);
-        this.dummyObj.scale.set(0, 0, 0);
-      } else {
-        this.dummyObj.position.set(g.x, g.y - 0.02, g.z);
-        this.dummyObj.rotation.set(g.tiltX, g.rotY, 0);
-        this.dummyObj.scale.set(g.scaleXZ, g.scaleY, g.scaleXZ);
-      }
+      if (!this.clearForDecor(g.x, g.z, 0.38)) continue;
+      this.dummyObj.position.set(g.x, g.y - 0.02, g.z);
+      this.dummyObj.rotation.set(g.tiltX, g.rotY, 0);
+      this.dummyObj.scale.set(g.scaleXZ, g.scaleY, g.scaleXZ);
       this.dummyObj.updateMatrix();
-      mesh.setMatrixAt(i, this.dummyObj.matrix);
+      mesh.setMatrixAt(count++, this.dummyObj.matrix);
     }
+    this.availableGrass = count;
+    mesh.count = Math.min(this.grassLimit, count);
+    mesh.frustumCulled = false;
     mesh.instanceMatrix.needsUpdate = true;
   }
 
   private applyFlowerMatrices(mesh: THREE.InstancedMesh, slots: FlowerSlot[]): void {
+    mesh.count = 0;
     for (let i = 0; i < slots.length; i++) {
       const f = slots[i];
-      if (f.scale <= 0 || this.isInsideObstacle(f.x, f.z, 0.55)) {
-        this.dummyObj.position.set(f.x, -20, f.z);
-        this.dummyObj.scale.set(0, 0, 0);
-      } else {
-        this.dummyObj.position.set(f.x, f.y - 0.01, f.z);
-        this.dummyObj.rotation.set(0, f.rotY, 0);
-        this.dummyObj.scale.setScalar(f.scale);
-      }
+      if (f.scale <= 0 || !this.clearForDecor(f.x, f.z, 0.34)) continue;
+      this.dummyObj.position.set(f.x, f.y - 0.01, f.z);
+      this.dummyObj.rotation.set(0, f.rotY, 0);
+      this.dummyObj.scale.setScalar(f.scale);
       this.dummyObj.updateMatrix();
-      mesh.setMatrixAt(i, this.dummyObj.matrix);
+      mesh.setMatrixAt(mesh.count++, this.dummyObj.matrix);
     }
+    mesh.frustumCulled = false;
     mesh.instanceMatrix.needsUpdate = true;
   }
 
@@ -1547,6 +1831,28 @@ export class BotwWorld {
   // ============================================================================
   // Weathered Ancient Ruins Builders
   // ============================================================================
+
+  private createArchStones(): THREE.BufferGeometry {
+    // Radial voussoirs follow the curve of the opening. The projecting keystone
+    // and slight gaps let the bevels catch alternating light across the crown.
+    const stones: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 7; i++) {
+      const a = i * Math.PI / 7 + .016, b = (i + 1) * Math.PI / 7 - .016;
+      const shape = new THREE.Shape();
+      for (const [angle, r] of [[a, 1.00], [a, 1.44], [b, 1.44], [b, 1.00]]) {
+        const x = Math.cos(angle) * r, y = Math.sin(angle) * r * .60 - .50;
+        if (angle === a && r === 1) shape.moveTo(x, y);
+        else shape.lineTo(x, y);
+      }
+      shape.closePath();
+      const depth = i === 3 ? .90 : .78;
+      stones.push(new THREE.ExtrudeGeometry(shape, {
+        depth, bevelEnabled: true, bevelSegments: 1,
+        bevelSize: .016, bevelThickness: .038, curveSegments: 1
+      }).translate(0, 0, -depth / 2));
+    }
+    return combine(stones);
+  }
 
   private createBrokenDrumGeometry(radius: number, height: number): THREE.BufferGeometry {
     const geo = new THREE.CylinderGeometry(radius * 0.96, radius, height, 10, 2);
@@ -1643,6 +1949,14 @@ export class BotwWorld {
     moss.receiveShadow = true;
     group.add(moss);
 
+    for (let i = 0; i < 4; i++) {
+      const a = 0.36 + i * 0.39;
+      const drape = new THREE.Mesh(this.mossCapGeo, this.mossMat);
+      drape.position.set(Math.cos(a) * .64, topY + .28 - i * .048, Math.sin(a) * .67);
+      drape.scale.set(.19, .62 + rng() * .41, .16);
+      group.add(drape);
+    }
+
     // Fallen column drum rubble nestled in grass beside base
     const rubble = new THREE.Mesh(this.pillarCapBrokenGeo, this.stoneMainMat);
     rubble.position.set(0.88, 0.22, 0.32);
@@ -1694,14 +2008,14 @@ export class BotwWorld {
 
     // Burnished gold & turquoise keystone emblem
     const keystone = new THREE.Mesh(this.shrineCoreGeo, this.goldTrimMat);
-    keystone.position.set(0, 2.95, 0.46);
+    keystone.position.set(0, 3.18, 0.47);
     keystone.scale.set(0.85, 1.1, 0.45);
     group.add(keystone);
 
     // Lush emerald moss drape across arch lintel
     const mossDrape = new THREE.Mesh(this.mossCapGeo, this.mossMat);
-    mossDrape.position.set(-0.35, 3.28, 0.04);
-    mossDrape.scale.set(1.55, 0.55, 0.95);
+    mossDrape.position.set(-0.50, 3.24, 0.04);
+    mossDrape.scale.set(0.90, 0.40, 0.84);
     mossDrape.receiveShadow = true;
     group.add(mossDrape);
 
@@ -1727,8 +2041,8 @@ export class BotwWorld {
     group.add(mainRock);
 
     const mossBlanket = new THREE.Mesh(this.mossCapGeo, this.mossMat);
-    mossBlanket.position.set(0, r * 0.86, 0);
-    mossBlanket.scale.set(r * 1.05, r * 0.55, r * 0.94);
+    mossBlanket.position.set(-r * 0.18, r * 0.82, r * 0.09);
+    mossBlanket.scale.set(r * 0.89, r * 0.44, r * 0.79);
     mossBlanket.receiveShadow = true;
     group.add(mossBlanket);
 
@@ -1747,340 +2061,202 @@ export class BotwWorld {
   // Interactive Ancient Shrine Obelisks (3 Cardinal Shrines)
   // ============================================================================
 
-  private getOrCreateShrineVisual(shrine: ShrineState): ShrineVisual {
-    const existing = this.shrineVisuals.get(shrine.id);
-    if (existing) return existing;
-
-    const group = new THREE.Group();
-    const groundY = getTerrainHeight(shrine.x, shrine.z);
-    group.position.set(shrine.x, groundY, shrine.z);
-
-    // Per-shrine rune material so each shrine reflects its own dormant/active/charging/completed color
-    const runeStripMat = this.trackMat(
-      createBotwToonMaterial({
-        color: '#d3fcff',
-        emissive: '#00c8ff',
-        emissiveIntensity: 1.2,
-        rimColor: '#ffffff',
-        rimStrength: 0.45,
-      }),
-    );
-
-    // Tiered Zonai/Sheikah stone pedestal
-    const pedestal = new THREE.Mesh(this.shrinePedestalGeo, this.shrineStoneMat);
-    pedestal.position.y = 0.58;
-    pedestal.castShadow = true;
-    pedestal.receiveShadow = true;
-    group.add(pedestal);
-
-    // Gold bezel collar
-    const collarGeo = this.trackGeo(new THREE.CylinderGeometry(1.12, 1.16, 0.14, 8));
-    const collar = new THREE.Mesh(collarGeo, this.goldTrimMat);
-    collar.position.y = 1.14;
-    group.add(collar);
-
-    // Tapered carved obelisk spire
-    const spire = new THREE.Mesh(this.shrineSpireGeo, this.shrineStoneMat);
-    spire.position.y = 2.45;
-    spire.castShadow = true;
-    spire.receiveShadow = true;
-    group.add(spire);
-
-    // 4 inlaid vertical glowing rune conduits up the obelisk sides
-    const conduitGeo = this.trackGeo(new THREE.BoxGeometry(0.11, 2.25, 0.14));
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2;
-      const conduit = new THREE.Mesh(conduitGeo, runeStripMat);
-      conduit.position.set(Math.cos(a) * 0.56, 2.32, Math.sin(a) * 0.56);
-      conduit.rotation.y = -a;
-      conduit.rotation.x = Math.cos(a) === 0 ? (Math.sin(a) > 0 ? -0.18 : 0.18) : 0;
-      conduit.rotation.z = Math.sin(a) === 0 ? (Math.cos(a) > 0 ? 0.18 : -0.18) : 0;
-      group.add(conduit);
-    }
-
-    mergeStaticChildren(group);
-    for (const mesh of group.children) this.trackGeo((mesh as THREE.Mesh).geometry);
-
-    // Levitating rotating stone/gold ring halo + central crystal core above apex
-    const haloRing = new THREE.Mesh(this.shrineHaloGeo, runeStripMat);
-    haloRing.position.y = 4.25;
-    haloRing.castShadow = true;
-    group.add(haloRing);
-
-    const coreCrystal = new THREE.Mesh(this.shrineCoreGeo, runeStripMat);
-    coreCrystal.position.y = 4.25;
-    group.add(coreCrystal);
-
-    // Animated Ground Progress Rune Ring (polar cupped disc hugging rolling hills)
-    const groundRingGeo = this.trackGeo(this.createCuppedDiscGeometry(1.0, 64));
-    const groundRingMat = this.trackMat(
-      new THREE.ShaderMaterial({
-        transparent: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        uniforms: {
-          uColor: { value: new THREE.Color('#4ce8d6') },
-          uAccentColor: { value: new THREE.Color('#ffe484') },
-          uProgress: { value: 0 },
-          uTime: { value: 0 },
-          uIntensity: { value: 0.8 },
-        },
-        vertexShader: /* glsl */ `
-          varying vec2 vPolarUv;
-          varying vec2 vLocalXZ;
-          void main() {
-            vPolarUv = uv;
-            vLocalXZ = position.xz;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
-        fragmentShader: /* glsl */ `
-          varying vec2 vPolarUv;
-          varying vec2 vLocalXZ;
-          uniform vec3 uColor;
-          uniform vec3 uAccentColor;
-          uniform float uProgress;
-          uniform float uTime;
-          uniform float uIntensity;
-
-          void main() {
-            float r = length(vLocalXZ);
-            if (r > 1.0 || r < 0.18) discard;
-
-            float ang = atan(vLocalXZ.x, -vLocalXZ.y); // -PI..PI, 0 at North (-Z)
-            float normAng = fract((ang + 3.14159265) / 6.2831853);
-
-            // Outer Sheikah boundary ring + inner rune ring
-            float outerLine = 1.0 - smoothstep(0.008, 0.045, abs(r - 0.95));
-            float innerLine = 1.0 - smoothstep(0.008, 0.035, abs(r - 0.80));
-
-            // 16 rotating ancient glyph ticks between 0.82..0.93
-            float tickWave = abs(sin((normAng * 16.0 + uTime * 0.12) * 3.14159265));
-            float ticks = smoothstep(0.82, 0.95, tickWave) * step(0.81, r) * step(r, 0.93);
-
-            // Charge progress arc (fills 0..1 clockwise!)
-            float progMask = step(normAng, clamp(uProgress, 0.0, 1.0));
-            float progBand = (1.0 - smoothstep(0.012, 0.065, abs(r - 0.875))) * progMask;
-
-            // Gentle inward ripple when active/charging
-            float ripple = (1.0 - smoothstep(0.0, 0.05, abs(fract(r * 2.5 + uTime * 0.55) - 0.5))) * 0.22 * (1.0 - r);
-
-            vec3 baseGlow = mix(uColor, uAccentColor, progBand * 0.72);
-            float alpha = (outerLine * 0.72 + innerLine * 0.42 + ticks * 0.48 + progBand * 0.95 + ripple) * uIntensity;
-            gl_FragColor = vec4(baseGlow, clamp(alpha, 0.0, 1.0));
-          }
-        `,
-      }),
-    );
-
-    const groundRingMesh = new THREE.Mesh(groundRingGeo, groundRingMat);
-    groundRingMesh.position.y = 0.06;
-    groundRingMesh.scale.set(shrine.radius, 1, shrine.radius);
-    groundRingMesh.renderOrder = 2;
-    group.add(groundRingMesh);
-
-    // Vertical Beam of Ancient Light (visible when 'active' or 'charging')
-    const beamMat = this.trackMat(
-      new THREE.ShaderMaterial({
-        transparent: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        uniforms: {
-          uColor: { value: new THREE.Color('#4ce8d6') },
-          uTime: { value: 0 },
-          uOpacity: { value: 0.45 },
-        },
-        vertexShader: /* glsl */ `
-          varying vec2 vUv;
-          varying vec3 vNormalV;
-          varying vec3 vViewDir;
-          void main() {
-            vUv = uv;
-            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-            vNormalV = normalize(normalMatrix * normal + vec3(1e-5));
-            vViewDir = normalize(-mvPos.xyz + vec3(1e-5));
-            gl_Position = projectionMatrix * mvPos;
-          }
-        `,
-        fragmentShader: /* glsl */ `
-          varying vec2 vUv;
-          varying vec3 vNormalV;
-          varying vec3 vViewDir;
-          uniform vec3 uColor;
-          uniform float uTime;
-          uniform float uOpacity;
-
-          void main() {
-            float edgeSoft = pow(max(0.0001, abs(dot(normalize(vNormalV + vec3(1e-5)), normalize(vViewDir + vec3(1e-5))))), 1.45);
-            float vFade = smoothstep(0.0, 0.14, vUv.y) * pow(max(0.0001, 1.0 - vUv.y), 1.35);
-            float streak = 0.78 + 0.22 * sin(vUv.x * 37.699 + uTime * 3.2 - vUv.y * 8.0);
-            float alpha = edgeSoft * vFade * streak * uOpacity;
-            gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 1.0));
-          }
-        `,
-      }),
-    );
-
-    const beamMesh = new THREE.Mesh(this.shrineBeamGeo, beamMat);
-    beamMesh.position.y = 12.2;
-    beamMesh.renderOrder = 3;
-    group.add(beamMesh);
-
-    this.shrinesGroup.add(group);
-
-    const visual: ShrineVisual = {
-      id: shrine.id,
-      group,
-      haloRing,
-      coreCrystal,
-      runeStripMat,
-      groundRingMesh,
-      groundRingMat,
-      beamMesh,
-      beamMat,
-      lastRadius: shrine.radius,
+  private buildShrines() {
+    // All three obelisks share one masonry draw. The material tag identifies
+    // unlit carved inlays and the suspended stone/crystal inside the crown.
+    const pieces: THREE.BufferGeometry[] = [];
+    const piece = (g: THREE.BufferGeometry, color: string, light: string, tag = 0) => {
+      paint(g, color, light);
+      g.setAttribute('shrinePart', new THREE.Float32BufferAttribute(
+        new Float32Array(g.attributes.position.count).fill(tag), 1));
+      pieces.push(g);
     };
-    this.shrineVisuals.set(shrine.id, visual);
-    return visual;
+    piece(turned([[0, -.15], [1.44, -.15], [1.44, .04], [1.35, .17], [1.21, .17],
+    [1.19, .28], [1.10, .35], [.98, .36], [.92, .54], [.84, .61], [0, .61]], 12), '#294750', '#688282');
+    piece(turned([[0, .49], [.89, .49], [.92, .63], [.81, .77], [.78, 1.08], [.89, 1.17],
+    [.88, 1.41], [.76, 1.49], [.63, 2.52], [.54, 3.04], [.61, 3.13], [.58, 3.27], [.39, 3.39], [0, 3.39]],
+      48, 8, .13), '#274851', '#638084');
+    const brass = '#ac8650', brassEdge = '#d1b879';
+    for (const [r, y] of [[1.14, .28], [.88, 1.17], [.87, 1.38], [.59, 3.16]]) {
+      piece(turned([[r - .045, y - .036], [r, y - .035], [r + .024, y], [r, y + .035], [r - .045, y + .036]], 24),
+        brass, brassEdge);
+    }
+    for (let i = 0; i < 8; i++) {
+      const yaw = i * TAU / 8, cs = Math.cos(yaw), sn = Math.sin(yaw);
+      // A folded buttress echoes the spiral feet of a travel pedestal.
+      const fin = new THREE.Shape();
+      fin.moveTo(.68, .32); fin.lineTo(1.13, .32); fin.lineTo(1.20, .47);
+      fin.quadraticCurveTo(.96, .53, .90, .86); fin.lineTo(.79, 1.02); fin.closePath();
+      piece(new THREE.ExtrudeGeometry(fin, {
+        depth: .15, bevelEnabled: true, bevelSegments: 1,
+        bevelSize: .035, bevelThickness: .036, curveSegments: 4
+      }).translate(0, 0, -.075).rotateY(-yaw),
+        '#38535a', '#8d9787');
+      // Angular gold meander set into the broad shoulder collar.
+      for (const [x, y, angle] of [[-.19, 1.27, .62], [.02, 1.27, -.62], [.19, 1.27, .62]]) {
+        piece(new THREE.BoxGeometry(.033, .19, .048).rotateZ(angle).translate(x, y, .856).rotateY(yaw),
+          brass, brassEdge);
+      }
+      const line = (y0: number, r0: number, y1: number, r1: number, width: number, offset = 0) =>
+        piece(limb([cs * r0 - sn * offset, y0, sn * r0 + cs * offset],
+          [cs * r1 - sn * offset, y1, sn * r1 + cs * offset], width, width, 5), '#509ba3', '#82bbbc', 1);
+      line(1.54, .785, 2.07, .702, .029);
+      line(2.07, .702, 2.15, .699, .043);
+      line(2.24, .687, 2.94, .578, .028, .074);
+      piece(new THREE.OctahedronGeometry(.088).scale(.62, 1, .62)
+        .translate(cs * .586, 3.00, sn * .586), '#70a4a3', '#96c7c7', 1);
+    }
+    piece(new THREE.OctahedronGeometry(.29, 0).scale(.80, 1.55, .80).translate(0, 3.95, 0),
+      '#54999e', '#a6d9cd', 2);
+    for (let i = 0; i < 3; i++) {
+      piece(new THREE.TorusGeometry(.51, .056, 6, 14, 1.65).rotateZ(i * TAU / 3)
+        .translate(0, 3.95, 0), brass, brassEdge, 3);
+    }
+
+    const bodyMat = this.shrineStoneMat;
+    bodyMat.color.set(0xffffff);
+    bodyMat.vertexColors = true;
+    const compile = bodyMat.onBeforeCompile.bind(bodyMat);
+    bodyMat.customProgramCacheKey = () => 'wildsong_carved_shrine_1';
+    bodyMat.onBeforeCompile = (shader, renderer) => {
+      compile(shader, renderer);
+      shader.uniforms.uTime = this.windUniforms.uTime;
+      shader.vertexShader = `attribute float shrinePart;
+        uniform float uTime;
+        varying float vPart; varying vec3 vRuneTint;\n` +
+        shader.vertexShader.replace('#include <color_vertex>', `#include <color_vertex>
+          vColor.rgb = color;
+          vRuneTint = instanceColor;
+          vPart = shrinePart;`).replace('#include <begin_vertex>', `#include <begin_vertex>
+          if (shrinePart > 1.5) {
+            float a = uTime*.65+instanceMatrix[3].x;
+            transformed.xz = mat2(cos(a),-sin(a),sin(a),cos(a))*transformed.xz;
+            transformed.y += .08*sin(a*2.7);
+          }`);
+      shader.fragmentShader = 'varying float vPart; varying vec3 vRuneTint;\n' +
+        shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+          if (vPart > .5 && vPart < 2.5) totalEmissiveRadiance += vRuneTint*1.15;`);
+    };
+
+    const fxVertex = `
+      attribute vec4 shrineState;
+      varying vec4 vState;
+      varying vec3 vTint;
+      varying vec2 vLocal;
+      varying vec2 vUv;
+      varying float vFacing;
+    `;
+    const fx = (vertex: string, fragment: string) => this.trackMat(new THREE.ShaderMaterial({
+      uniforms: { uTime: this.windUniforms.uTime },
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.FrontSide,
+      vertexShader: fxVertex + `void main() {
+        vState=shrineState; vTint=instanceColor; vLocal=position.xz; vUv=uv; vFacing=1.0;
+        ` + vertex + `}`,
+      fragmentShader: `uniform float uTime; varying vec4 vState; varying vec3 vTint;
+        varying vec2 vLocal; varying vec2 vUv; varying float vFacing;\n` + fragment,
+    }));
+    const glyphMat = fx('gl_Position = projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.0);', `
+      float stroke(float d,float w,float aa) { return 1.0-smoothstep(w,w+aa,abs(d)); }
+      void main() {
+        float r=length(vLocal);
+        float a=atan(vLocal.y,vLocal.x)/6.2831853;
+        float phase=fract(a*16.0-uTime*.19);
+        float aa=clamp(fwidth(r),.001,.025);
+        // Hook, upright and terminal form a distinct repeated carved character.
+        float upright=stroke((phase-.22)*.35,.006,aa)*step(.796,r)*step(r,.886);
+        float hook=stroke(r-.881,.006,aa)*step(.22,phase)*step(phase,.72);
+        float end=stroke((phase-.72)*.35,.006,aa)*step(.846,r)*step(r,.884);
+        float ring=stroke(r-.949,.007,aa)*.73 + stroke(r-.759,.005,aa)*.46;
+        float progress=stroke(r-.980,.009,aa)*step(fract(a+.25),vState.x);
+        float alpha=clamp((ring+upright+hook+end)*vState.y+progress,0.,1.);
+        gl_FragColor=vec4(mix(vTint,vec3(1.,.72,.28),progress*.77),alpha);
+      }`);
+    const beamMat = fx(`vec3 p=position;
+      p.xz*=1.0+.18*vState.x;
+      vec4 eye=modelViewMatrix*instanceMatrix*vec4(p,1.0);
+      vec3 n=normalize(normalMatrix*normal+vec3(1e-5));
+      vFacing=abs(dot(n,normalize(-eye.xyz+vec3(1e-5))));
+      gl_Position=projectionMatrix*eye;`, `
+      void main() {
+        float foot=smoothstep(.002,.17,vUv.y);
+        float taper=1.0-smoothstep(.16,1.0,vUv.y);
+        float filaments=.71+.20*sin(vUv.x*125.664+uTime*.68)+.09*cos(vUv.x*69.115-vUv.y*3.);
+        float alpha=vState.z*foot*taper*filaments*smoothstep(.02,.85,vFacing);
+        gl_FragColor=vec4(vTint,alpha);
+      }`);
+    const pool = (name: string, geo: THREE.BufferGeometry, mat: THREE.Material) => {
+      const mesh = new THREE.InstancedMesh(this.trackGeo(geo), mat, SHRINE_COUNT);
+      mesh.name = name;
+      mesh.frustumCulled = false;
+      mesh.count = 0;
+      mesh.setColorAt(0, this.tmpColorA.set(0xffffff));
+      this.root.add(mesh);
+      return mesh;
+    };
+    const towers = pool('AncientShrineObelisks', combine(pieces), bodyMat);
+    towers.castShadow = towers.receiveShadow = true;
+    const glyphs = pool('ShrineChargeGlyphs', new THREE.RingGeometry(.73, 1, 96, 2)
+      .rotateX(-Math.PI / 2), glyphMat);
+    const beams = pool('ShrineLightColumns', new THREE.CylinderGeometry(.41, .70, 20, 24, 1, true)
+      .translate(0, 10, 0), beamMat);
+    glyphs.geometry.setAttribute('shrineState', this.shrineState);
+    beams.geometry.setAttribute('shrineState', this.shrineState);
+    glyphs.renderOrder = 2;
+    beams.renderOrder = 3;
+    return { towers, glyphs, beams };
   }
 
-  private createCuppedDiscGeometry(radius: number, segs: number): THREE.BufferGeometry {
-    const positions: number[] = [0, 0.04, 0];
-    const uvs: number[] = [0.5, 0.5];
-    const indices: number[] = [];
-    const rings = 4;
-
-    for (let ir = 1; ir <= rings; ir++) {
-      const vr = ir / rings;
-      const r = radius * vr;
-      // Gentle upward lift toward rim prevents terrain slope clipping
-      const y = 0.03 + vr * vr * 0.12;
-      for (let ia = 0; ia <= segs; ia++) {
-        const ua = ia / segs;
-        const a = ua * Math.PI * 2;
-        const x = Math.cos(a) * r;
-        const z = Math.sin(a) * r;
-        positions.push(x, y, z);
-        uvs.push(ua, vr);
+  private updateShrines(shrines: ShrineState[]): void {
+    const count = Math.min(shrines.length, SHRINE_COUNT);
+    let moved = this.shrineTowers.count !== count;
+    let lit = false;
+    let stateChanged = false;
+    for (let i = 0; i < count; i++) {
+      const shrine = shrines[i], k = i * 3;
+      if (this.shrineSites[k] !== shrine.x || this.shrineSites[k + 1] !== shrine.z ||
+        this.shrineSites[k + 2] !== shrine.radius) {
+        moved = true;
+        const { x, z, radius } = shrine;
+        this.shrineSites[k] = x; this.shrineSites[k + 1] = z; this.shrineSites[k + 2] = radius;
+        const y = getTerrainHeight(x, z), matrix = this.dummyObj.matrix;
+        matrix.makeTranslation(x, y, z);
+        this.shrineTowers.setMatrixAt(i, matrix);
+        this.shrineBeams.setMatrixAt(i, matrix);
+        const dx = (getTerrainHeight(x + radius, z) - getTerrainHeight(x - radius, z)) * .5;
+        const dz = (getTerrainHeight(x, z + radius) - getTerrainHeight(x, z - radius)) * .5;
+        matrix.set(radius, 0, 0, x, dx, 1, dz, y + .09, 0, 0, radius, z, 0, 0, 0, 1);
+        this.shrineGlyphs.setMatrixAt(i, matrix);
       }
+      const status = shrine.status, progress = THREE.MathUtils.clamp(shrine.progress, 0, 1);
+      const active = status === 'active' || status === 'charging';
+      const tint = status === 'completed' ? 0x94cba4 : active ? 0x41c3d5 : 0xba864e;
+      const opacity = status === 'charging' ? .38 + progress * .27 : active ? .33 : status === 'completed' ? .06 : 0;
+      lit ||= opacity > 0;
+      const charge = Math.fround(status === 'completed' ? 1 : progress);
+      if (this.shrineState.getW(i) === tint && this.shrineState.getX(i) === charge &&
+        this.shrineState.getZ(i) === Math.fround(opacity)) continue;
+      stateChanged = true;
+      this.shrineState.setXYZW(i, charge, active ? .88 : .43, opacity, tint);
+      this.tmpColorA.setHex(tint);
+      this.shrineTowers.setColorAt(i, this.tmpColorA);
+      this.shrineGlyphs.setColorAt(i, this.tmpColorA);
+      this.shrineBeams.setColorAt(i, this.tmpColorA);
     }
-
-    const stride = segs + 1;
-    // Center fan
-    for (let ia = 0; ia < segs; ia++) {
-      indices.push(0, 1 + ia + 1, 1 + ia);
+    if (moved) {
+      this.shrineSites.fill(NaN, count * 3);
+      this.placePerimeter();
+      this.refreshFoliageMatrices();
+      this.shrineTowers.instanceMatrix.needsUpdate = true;
+      this.shrineGlyphs.instanceMatrix.needsUpdate = true;
+      this.shrineBeams.instanceMatrix.needsUpdate = true;
     }
-    // Outer rings
-    for (let ir = 0; ir < rings - 1; ir++) {
-      const baseA = 1 + ir * stride;
-      const baseB = 1 + (ir + 1) * stride;
-      for (let ia = 0; ia < segs; ia++) {
-        const a = baseA + ia;
-        const b = a + 1;
-        const c = baseB + ia;
-        const d = c + 1;
-        indices.push(a, b, c, b, d, c);
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    return geo;
-  }
-
-  private updateShrines(
-    dt: number,
-    animTime: number,
-    shrines: ShrineState[],
-    reducedMotion: boolean,
-  ): void {
-    for (let i = 0; i < shrines.length; i++) {
-      const s = shrines[i];
-      const vis = this.getOrCreateShrineVisual(s);
-      const groundY = getTerrainHeight(s.x, s.z);
-      vis.group.position.set(s.x, groundY, s.z);
-
-      if (Math.abs(vis.lastRadius - s.radius) > 0.01) {
-        vis.groundRingMesh.scale.set(s.radius, 1, s.radius);
-        vis.lastRadius = s.radius;
-      }
-
-      const prog = THREE.MathUtils.clamp(s.progress, 0, 1);
-
-      let mainHex = 0x4ce8d6;
-      let accentHex = 0xffe484;
-      let ringIntensity = 0.65;
-      let beamOpacity = 0.0;
-      let spinRate = 0.65;
-
-      if (s.status === 'dormant') {
-        mainHex = 0xe09843;
-        accentHex = 0xffd27d;
-        ringIntensity = 0.28;
-        beamOpacity = 0.0;
-        spinRate = 0.35;
-      } else if (s.status === 'active') {
-        mainHex = 0x00c8ff;
-        accentHex = 0xd3fcff;
-        ringIntensity = 0.82;
-        beamOpacity = 0.36 + (reducedMotion ? 0 : Math.sin(animTime * 2.5 + i) * 0.06);
-        spinRate = 1.05;
-      } else if (s.status === 'charging') {
-        mainHex = 0x48daff;
-        accentHex = 0xffe26a;
-        ringIntensity = 1.05 + prog * 0.35;
-        beamOpacity = 0.52 + prog * 0.38;
-        spinRate = 1.8 + prog * 2.6;
-      } else if (s.status === 'completed') {
-        mainHex = 0x8df5a6;
-        accentHex = 0xffe999;
-        ringIntensity = 0.42;
-        beamOpacity = 0.08;
-        spinRate = 0.55;
-      }
-
-      const active = s.status === 'active' || s.status === 'charging';
-      vis.runeStripMat.color.setHex(active ? 0xd3fcff : mainHex);
-      vis.runeStripMat.emissive.setHex(mainHex);
-      vis.runeStripMat.emissiveIntensity =
-        active ? 2.2 + prog * 0.4 : 0.75;
-
-      // Levitating rotating stone halo & Spirit Core
-      const bob = reducedMotion ? 0 : Math.sin(animTime * 2.1 + i * 1.7) * 0.14;
-      const chargeLift = s.status === 'charging' ? prog * 0.42 : 0;
-      vis.haloRing.position.y = 4.22 + bob + chargeLift;
-      vis.coreCrystal.position.y = 4.22 + bob * 1.15 + chargeLift;
-
-      if (!reducedMotion) {
-        vis.haloRing.rotation.y += dt * spinRate;
-        vis.haloRing.rotation.x = Math.sin(animTime * 1.3 + i) * 0.42 + 0.35;
-        vis.coreCrystal.rotation.y -= dt * (spinRate * 1.4);
-        vis.coreCrystal.rotation.z = Math.cos(animTime * 1.7 + i) * 0.25;
-      } else {
-        vis.haloRing.rotation.set(0.35, i * 0.8, 0);
-      }
-
-      // Ground progress rune circle
-      vis.groundRingMat.uniforms.uColor.value.setHex(mainHex).multiplyScalar(active ? 2.6 : 1);
-      vis.groundRingMat.uniforms.uAccentColor.value.setHex(accentHex).multiplyScalar(active ? 2 : 1);
-      vis.groundRingMat.uniforms.uProgress.value = s.status === 'completed' ? 1.0 : prog;
-      vis.groundRingMat.uniforms.uTime.value = animTime;
-      vis.groundRingMat.uniforms.uIntensity.value = ringIntensity;
-
-      // Vertical Ancient Light Beam
-      vis.beamMesh.visible = beamOpacity > 0.01;
-      if (vis.beamMesh.visible) {
-        vis.beamMat.uniforms.uColor.value.setHex(s.status === 'charging' && prog > 0.65 ? accentHex : mainHex);
-        vis.beamMat.uniforms.uTime.value = animTime;
-        vis.beamMat.uniforms.uOpacity.value = beamOpacity;
-        const beamWidthScale = s.status === 'charging' ? 1.0 + prog * 0.45 : 1.0;
-        vis.beamMesh.scale.set(beamWidthScale, 1, beamWidthScale);
-      }
+    this.shrineTowers.count = this.shrineGlyphs.count = this.shrineBeams.count = count;
+    this.shrineBeams.visible = lit;
+    if (stateChanged) {
+      this.shrineState.needsUpdate = true;
+      this.shrineTowers.instanceColor!.needsUpdate = true;
+      this.shrineGlyphs.instanceColor!.needsUpdate = true;
+      this.shrineBeams.instanceColor!.needsUpdate = true;
     }
   }
 
@@ -2121,13 +2297,16 @@ export class BotwWorld {
 
     const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(1.15, 1.15));
     shadowGeo.rotateX(-Math.PI * 0.5);
-    const shadowMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        map: getSharedContactShadowTexture(),
-        transparent: true,
-        depthWrite: false,
-      }),
-    );
+    const shadowMat = this.trackMat(new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      vertexShader: `varying vec2 vDisk;
+        void main() {
+          vDisk = uv * 2.0 - 1.0;
+          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position,1.0);
+        }`,
+      fragmentShader: `varying vec2 vDisk;
+        void main() { gl_FragColor = vec4(.042,.058,.032,.44*(1.0-smoothstep(.04,1.0,dot(vDisk,vDisk)))); }`,
+    }));
     const shadowMesh = new THREE.InstancedMesh(shadowGeo, shadowMat, MAX_POTS);
     shadowMesh.frustumCulled = false;
     shadowMesh.renderOrder = 1;

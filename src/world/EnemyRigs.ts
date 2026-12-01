@@ -21,6 +21,57 @@ function createOutlineMesh(geometry: THREE.BufferGeometry, thickness: number, co
  * chuchu, boko, keese, lizal, stalker, and warden.
  */
 
+type Profile = readonly (readonly [number, number])[];
+
+function lathe(profile: Profile, sides = 16) {
+  return new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), sides);
+}
+
+function relief(shape: THREE.Shape, depth: number, bevel: number) {
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 1, curveSegments: 5,
+  });
+  return geo.translate(0, 0, -depth / 2);
+}
+
+function plaque(points: Profile, depth: number, bevel: number) {
+  return relief(new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y))), depth, bevel);
+}
+
+// A hooked blade with a hollow between its tip and heel. Its local +X points out from the helm.
+function guardianCrest() {
+  const s = new THREE.Shape();
+  s.moveTo(-0.09, -0.02);
+  s.quadraticCurveTo(0.02, 0.21, 0.18, 0.27);
+  s.quadraticCurveTo(0.41, 0.34, 0.32, 0.66);
+  s.quadraticCurveTo(0.66, 0.36, 0.39, 0.16);
+  s.lineTo(0.20, 0.13);
+  s.lineTo(0.11, -0.04);
+  return relief(s, 0.12, 0.023);
+}
+
+// Each ridge rises smoothly out of a narrower conduit and casts its own cel-shadow.
+function bandedLimb(length: number, rootRadius: number, tipRadius: number, count: number) {
+  const profile: [number, number][] = [[0, -length]];
+  for (let i = 0; i < count; i++) {
+    const r = THREE.MathUtils.lerp(tipRadius, rootRadius, i / Math.max(1, count - 1));
+    for (const [t, width] of [[0, 0.68], [0.18, 0.68], [0.32, 1], [0.76, 0.97], [0.95, 0.72]]) {
+      profile.push([r * width, -length + length * (i + t) / count]);
+    }
+  }
+  profile.push([0, 0]);
+  return lathe(profile, 10);
+}
+
+function part(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material,
+  x: number, y: number, z: number, sx = 1, sy = 1, sz = 1) {
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, y, z);
+  mesh.scale.set(sx, sy, sz);
+  parent.add(mesh);
+  return mesh;
+}
+
 export class EnemyGeometryBank {
   public readonly disposables: THREE.BufferGeometry[] = [];
 
@@ -54,6 +105,7 @@ export class EnemyGeometryBank {
   public readonly lizalHeadGeo: THREE.BufferGeometry;
   public readonly lizalCrestGeo: THREE.BufferGeometry;
   public readonly lizalTailSegGeo: THREE.BufferGeometry;
+  public readonly lizalTailTipGeo: THREE.BufferGeometry;
   public readonly lizalLimbGeo: THREE.BufferGeometry;
   public readonly lizalSpearShaftGeo: THREE.BufferGeometry;
   public readonly lizalSpearBladeGeo: THREE.BufferGeometry;
@@ -74,11 +126,33 @@ export class EnemyGeometryBank {
   public readonly wardenCoreGeo: THREE.BufferGeometry;
   public readonly wardenCoreRingGeo: THREE.BufferGeometry;
   public readonly wardenMaskGeo: THREE.BufferGeometry;
-  public readonly wardenHornGeo: THREE.BufferGeometry;
   public readonly wardenPauldronGeo: THREE.BufferGeometry;
   public readonly wardenUpperArmGeo: THREE.BufferGeometry;
   public readonly wardenGauntletGeo: THREE.BufferGeometry;
   public readonly wardenLegGeo: THREE.BufferGeometry;
+
+  public readonly crest = this.track(guardianCrest());
+  public readonly shield = this.track(plaque([[-0.32,0.20],[-0.20,0.31],[0.20,0.31],[0.32,0.20],[0.26,-0.08],[0,-0.33],[-0.26,-0.08]], 0.10, 0.035));
+  public readonly rib = this.track(plaque([[-0.09,-0.42],[-0.15,0.03],[-0.07,0.38],[0.06,0.46],[0.09,0.12],[0.04,-0.26]], 0.085, 0.023));
+  public readonly circuit = this.track(plaque([[-0.32,0.09],[-0.14,0.09],[-0.04,-0.02],[0.13,-0.02],[0.22,0.08],[0.32,0.08],[0.16,-0.11],[-0.08,-0.11],[-0.18,0.01],[-0.32,0.01]], 0.018, 0.007));
+  // Recessed, curling eye ornament on exposed armor faces. Its open tail leads into the joint.
+  public readonly scroll = this.track((() => {
+    const s = new THREE.Shape();
+    s.moveTo(-0.49,-0.05);
+    s.bezierCurveTo(-0.28,-0.04,-0.23,0.28,0.08,0.26);
+    s.bezierCurveTo(0.39,0.23,0.40,-0.14,0.15,-0.21);
+    s.bezierCurveTo(-0.07,-0.28,-0.21,-0.07,-0.08,0.052);
+    s.bezierCurveTo(-0.01,0.13,0.14,0.12,0.15,0.025);
+    s.bezierCurveTo(-0.02,0.09,-0.07,-0.11,0.09,-0.12);
+    s.bezierCurveTo(0.31,-0.17,0.33,0.14,0.10,0.17);
+    s.bezierCurveTo(-0.13,0.21,-0.19,-0.12,-0.49,-0.12);
+    s.closePath();
+    return relief(s,0.024,0.009);
+  })());
+  public readonly cuff = this.track(lathe([[0,-0.08],[0.83,-0.08],[1,-0.045],[1,0.04],[0.84,0.08],[0,0.08]], 12));
+  public readonly buckler = this.track(lathe([[0,-0.045],[0.22,-0.045],[0.29,-0.02],[0.30,0.035],[0.23,0.065],[0.11,0.11],[0,0.115]], 10).rotateX(Math.PI / 2));
+  public readonly sabaton = this.track(plaque([[-0.27,-0.03],[-0.25,0.18],[-0.12,0.28],[0.19,0.24],[0.32,0.10],[0.29,-0.04]], 0.52, 0.055));
+  public readonly rivet = this.track(new THREE.IcosahedronGeometry(1, 0));
 
   constructor() {
     // 1. Chuchu teardrop dome via LatheGeometry
@@ -92,16 +166,21 @@ export class EnemyGeometryBank {
       new THREE.Vector2(0.0, 0.96),
     ];
     this.chuchuJellyGeo = this.track(new THREE.LatheGeometry(chuchuProfile, 18));
-    this.chuchuCoreGeo = this.track(new THREE.IcosahedronGeometry(0.19, 1));
-    this.chuchuHighlightGeo = this.track(new THREE.SphereGeometry(0.11, 10, 8));
-    this.chuchuHighlightGeo.scale(1.2, 1.8, 0.45);
+    this.chuchuCoreGeo = this.track(new THREE.SphereGeometry(0.19, 9, 6));
+    const gleam = new THREE.Shape();
+    gleam.moveTo(-0.14, -0.07);
+    gleam.quadraticCurveTo(-0.12, 0.12, 0.14, 0.13);
+    gleam.quadraticCurveTo(0.01, 0.08, -0.07, -0.04);
+    gleam.quadraticCurveTo(-0.13, -0.11, -0.14, -0.07);
+    this.chuchuHighlightGeo = this.track(relief(gleam, 0.008, 0.006));
     this.eyeWhiteGeo = this.track(new THREE.SphereGeometry(0.105, 12, 10));
     this.eyeWhiteGeo.scale(1.0, 1.05, 0.55);
     this.eyePupilGeo = this.track(new THREE.SphereGeometry(0.058, 10, 8));
     this.eyePupilGeo.scale(1.0, 1.05, 0.5);
 
     // 2. Boko goblin raider parts
-    this.bokoTorsoGeo = this.track(new THREE.CylinderGeometry(0.24, 0.28, 0.54, 9));
+    this.bokoTorsoGeo = this.track(lathe([[0,-0.27],[0.21,-0.27],[0.29,-0.17],[0.27,0.01],
+      [0.31,0.15],[0.22,0.25],[0.15,0.28],[0,0.28]],9).scale(1,1,0.85));
     this.bokoHeadGeo = this.track(new THREE.SphereGeometry(0.27, 12, 10));
     this.bokoHeadGeo.scale(1.08, 0.94, 1.02);
     this.bokoSnoutGeo = this.track(new THREE.CylinderGeometry(0.10, 0.13, 0.14, 8));
@@ -115,9 +194,14 @@ export class EnemyGeometryBank {
     this.bokoLimbGeo.translate(0, -0.18, 0);
     this.bokoClubShaftGeo = this.track(new THREE.CylinderGeometry(0.045, 0.032, 0.52, 7));
     this.bokoClubShaftGeo.translate(0, 0.24, 0);
-    this.bokoClubHeadGeo = this.track(new THREE.DodecahedronGeometry(0.15, 0));
-    this.bokoClubHeadGeo.scale(0.95, 1.45, 0.95);
-    this.bokoClubHeadGeo.translate(0, 0.58, 0);
+    this.bokoClubHeadGeo = this.track(lathe([[0,0.33],[0.06,0.33],[0.10,0.47],[0.16,0.56],
+      [0.135,0.68],[0.082,0.77],[0,0.79]],7));
+    const wood = this.bokoClubHeadGeo.attributes.position;
+    for (let i=0; i<wood.count; i++) {
+      const bend = (wood.getY(i)-0.35)*0.27;
+      wood.setX(i,wood.getX(i)-bend);
+    }
+    this.bokoClubHeadGeo.computeVertexNormals();
     this.bokoClubSpikeGeo = this.track(new THREE.ConeGeometry(0.045, 0.14, 5));
 
     // 3. Keese bat parts
@@ -134,9 +218,28 @@ export class EnemyGeometryBank {
     this.lizalHeadGeo.rotateX(Math.PI * 0.5);
     this.lizalHeadGeo.scale(0.88, 0.76, 1.15);
     this.lizalCrestGeo = this.track(this.createLizalCrestGeometry());
-    this.lizalTailSegGeo = this.track(new THREE.ConeGeometry(0.13, 0.62, 6));
-    this.lizalTailSegGeo.rotateX(-Math.PI * 0.5);
-    this.lizalTailSegGeo.translate(0, 0, -0.28);
+    this.lizalTailSegGeo = this.track(lathe([[0, -0.53],[0.085,-0.53],[0.12,-0.32],[0.17,-0.06],[0.14,0],[0,0]],8)
+      .rotateX(Math.PI/2));
+    // A continuous tapered curl, with the socket at the tip of the animated first segment.
+    const curl = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0,0,0), new THREE.Vector3(0.06,0.02,-0.20),
+      new THREE.Vector3(0.24,0.12,-0.34), new THREE.Vector3(0.36,0.27,-0.29),
+      new THREE.Vector3(0.32,0.34,-0.14), new THREE.Vector3(0.23,0.29,-0.15),
+    ]);
+    const tendril = new THREE.TubeGeometry(curl, 12, 0.085, 7, false);
+    const center = new THREE.Vector3(), vertex = new THREE.Vector3();
+    const points = tendril.attributes.position;
+    for (let ring = 0; ring <= 12; ring++) {
+      const t = ring / 12;
+      curl.getPointAt(t, center);
+      for (let side = 0; side <= 7; side++) {
+        const i = ring * 8 + side;
+        vertex.fromBufferAttribute(points, i).lerp(center, 0.91 * t);
+        points.setXYZ(i, vertex.x, vertex.y, vertex.z);
+      }
+    }
+    tendril.computeVertexNormals();
+    this.lizalTailTipGeo = this.track(tendril);
     this.lizalLimbGeo = this.track(new THREE.CapsuleGeometry(0.072, 0.34, 4, 8));
     this.lizalLimbGeo.translate(0, -0.20, 0);
     this.lizalSpearShaftGeo = this.track(new THREE.CylinderGeometry(0.028, 0.025, 1.48, 6));
@@ -157,29 +260,31 @@ export class EnemyGeometryBank {
     this.stalkerEyeRimGeo = this.track(new THREE.TorusGeometry(0.16, 0.042, 8, 16));
     this.stalkerEyeLensGeo = this.track(new THREE.SphereGeometry(0.135, 12, 10));
     this.stalkerRuneRingGeo = this.track(new THREE.CylinderGeometry(0.79, 0.81, 0.09, 14, 1, true));
-    this.stalkerFemurGeo = this.track(new THREE.CylinderGeometry(0.075, 0.06, 0.78, 6));
-    this.stalkerFemurGeo.rotateZ(-Math.PI * 0.5);
-    this.stalkerFemurGeo.translate(0.39, 0, 0);
-    this.stalkerTibiaGeo = this.track(new THREE.ConeGeometry(0.075, 0.96, 6));
-    this.stalkerTibiaGeo.rotateZ(Math.PI);
-    this.stalkerTibiaGeo.translate(0, -0.46, 0);
+    this.stalkerFemurGeo = this.track(bandedLimb(0.79, 0.127, 0.089, 5).rotateZ(Math.PI / 2));
+    this.stalkerTibiaGeo = this.track(bandedLimb(1.05, 0.13, 0.024, 6));
     this.stalkerJointGeo = this.track(new THREE.OctahedronGeometry(0.11, 0));
 
     // 6. Towering Ancient Warden Colossus Boss parts
-    this.wardenChestGeo = this.track(new THREE.DodecahedronGeometry(0.95, 0));
-    this.wardenChestGeo.scale(1.22, 1.05, 0.82);
-    this.wardenPelvisGeo = this.track(new THREE.CylinderGeometry(0.62, 0.48, 0.62, 8));
-    this.wardenCoreGeo = this.track(new THREE.OctahedronGeometry(0.38, 1));
-    this.wardenCoreRingGeo = this.track(new THREE.TorusGeometry(0.54, 0.065, 8, 20));
-    this.wardenMaskGeo = this.track(new THREE.CylinderGeometry(0.44, 0.34, 0.68, 6));
-    this.wardenHornGeo = this.track(new THREE.ConeGeometry(0.13, 0.72, 5));
-    this.wardenPauldronGeo = this.track(new THREE.BoxGeometry(0.68, 0.46, 0.74));
-    this.wardenUpperArmGeo = this.track(new THREE.CylinderGeometry(0.24, 0.20, 0.92, 7));
-    this.wardenUpperArmGeo.translate(0, -0.44, 0);
-    this.wardenGauntletGeo = this.track(new THREE.BoxGeometry(0.54, 0.78, 0.56));
-    this.wardenGauntletGeo.translate(0, -0.38, 0);
-    this.wardenLegGeo = this.track(new THREE.CylinderGeometry(0.28, 0.24, 1.12, 7));
-    this.wardenLegGeo.translate(0, -0.52, 0);
+    this.wardenChestGeo = this.track(lathe([[0,-0.78],[0.49,-0.78],[0.62,-0.64],[0.57,-0.53],
+      [0.82,-0.39],[0.99,-0.02],[1.04,0.28],[0.96,0.47],[0.66,0.67],[0.49,0.70],[0,0.70]], 24));
+    const chestPos = this.wardenChestGeo.attributes.position;
+    for (let i = 0; i < chestPos.count; i++) {
+      const x = chestPos.getX(i), z = chestPos.getZ(i);
+      const flute = 0.97 + 0.055 * Math.cos(8 * Math.atan2(x, z));
+      chestPos.setXYZ(i, x * flute * 1.08, chestPos.getY(i), z * flute * 0.71);
+    }
+    this.wardenChestGeo.computeVertexNormals();
+    this.wardenPelvisGeo = this.track(lathe([[0,-0.28],[0.43,-0.28],[0.64,-0.08],[0.63,0.08],[0.50,0.22],[0,0.22]],12));
+    this.wardenCoreGeo = this.track(new THREE.IcosahedronGeometry(0.25, 0));
+    this.wardenCoreRingGeo = this.track(new THREE.TorusGeometry(0.41, 0.052, 6, 24));
+    this.wardenMaskGeo = this.track(lathe([[0,-0.22],[0.35,-0.22],[0.55,-0.07],[0.62,0.02],[0.60,0.12],
+      [0.52,0.28],[0.33,0.40],[0.12,0.45],[0,0.46]],20).scale(1,1,0.90));
+    this.wardenPauldronGeo = this.track(plaque([[-0.49,0.03],[-0.30,0.23],[0.03,0.31],[0.43,0.20],
+      [0.53,0.03],[0.37,-0.17],[0.02,-0.25],[-0.37,-0.18]], 0.65, 0.07));
+    this.wardenUpperArmGeo = this.track(bandedLimb(0.84, 0.245, 0.18, 5));
+    this.wardenGauntletGeo = this.track(plaque([[-0.27,0.02],[-0.35,-0.19],[-0.31,-0.53],[-0.16,-0.68],
+      [0.19,-0.67],[0.34,-0.47],[0.29,-0.12],[0.19,0.03]], 0.44, 0.06));
+    this.wardenLegGeo = this.track(bandedLimb(1.06, 0.32, 0.25, 3));
   }
 
   private track<T extends THREE.BufferGeometry>(geo: T): T {
@@ -188,21 +293,12 @@ export class EnemyGeometryBank {
   }
 
   private createBatWingGeometry(): THREE.BufferGeometry {
-    // Angular stylized bat wing extending along +X from shoulder (0,0,0)
+    // A pitched wrist and three trailing cusps break the wing silhouette in plan and profile.
     const positions = new Float32Array([
-      0.0, 0.0, 0.06,    // 0: inner leading shoulder
-      0.42, 0.12, 0.14,  // 1: mid wrist peak
-      0.86, 0.04, -0.02, // 2: outer wingtip
-      0.56, -0.06, -0.26,// 3: outer scalloped point
-      0.26, -0.04, -0.22,// 4: inner scalloped point
-      0.0, -0.02, -0.14, // 5: body trailing attachment
+      0,0,0.06, 0.42,0.16,0.18, 0.92,0.01,-0.05, 0.70,-0.035,-0.08,
+      0.58,-0.13,-0.34, 0.42,-0.055,-0.19, 0.25,-0.12,-0.31, 0,-0.02,-0.13,
     ]);
-    const indices = [
-      0, 1, 4,
-      0, 4, 5,
-      1, 3, 4,
-      1, 2, 3,
-    ];
+    const indices = [0,1,7, 1,6,7, 1,5,6, 1,4,5, 1,3,4, 1,2,3];
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setIndex(indices);
@@ -315,17 +411,52 @@ function batchArticulatedRig(rig: EnemyRigInstance): EnemyRigInstance {
   const sources: THREE.Mesh[] = [];
   rig.root.traverse(node => { if (node instanceof THREE.Mesh) sources.push(node); });
   rig.root.updateMatrixWorld(true);
+  const drivers = new Set<THREE.Object3D>([rig.bodyPivot]);
+  for (const node of [rig.headPivot, rig.leftArm, rig.rightArm, rig.leftForearm, rig.rightForearm,
+    rig.leftLeg, rig.rightLeg, rig.pauldronL, rig.pauldronR, rig.coreMesh, rig.coreRing]) {
+    if (node) drivers.add(node);
+  }
+  for (const leg of rig.stalkerLegs ?? []) {
+    drivers.add(leg.femurPivot);
+    drivers.add(leg.tibiaPivot);
+  }
   const bones: THREE.Bone[] = [];
+  const boneIndexByDriver = new Map<THREE.Object3D, number>();
   const batches = new Map<string, { source: THREE.Mesh; parts: THREE.BufferGeometry[] }>();
   for (const mesh of sources) {
-    const bone = new THREE.Bone();
-    mesh.add(bone);
-    bone.updateWorldMatrix(true, false);
-    const boneIndex = bones.push(bone) - 1;
+    let driver: THREE.Object3D = mesh;
+    while (!drivers.has(driver) && driver.parent) driver = driver.parent;
+    let boneIndex = boneIndexByDriver.get(driver);
+    if (boneIndex === undefined) {
+      const bone = new THREE.Bone();
+      driver.add(bone);
+      bone.updateWorldMatrix(true, false);
+      boneIndex = bones.push(bone) - 1;
+      boneIndexByDriver.set(driver, boneIndex);
+    }
     const geometry = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
     geometry.applyMatrix4(mesh.matrixWorld);
     geometry.deleteAttribute('uv');
     const count = geometry.attributes.position.count;
+    const material = mesh.material as THREE.MeshToonMaterial;
+    if (material === rig.primaryMat || material === rig.secondaryMat) {
+      material.vertexColors = true;
+      const tint = new THREE.Color(mesh.userData.tint ?? 0xffffff);
+      const colors = new Float32Array(count * 3);
+      // Broad mineral variation follows the assembled shell so seams do not interrupt the grain.
+      const position = geometry.attributes.position;
+      const normal = geometry.attributes.normal;
+      for (let i = 0; i < count; i++) {
+        const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+        const grain = 0.84 + 0.065 * Math.sin(x * 9 + y * 5 + z * 3)
+          + 0.055 * Math.sin(y * 12 - x * 4) + 0.07 * normal.getY(i);
+        colors[i * 3] = tint.r * grain;
+        colors[i * 3 + 1] = tint.g * grain;
+        colors[i * 3 + 2] = tint.b * grain;
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      mesh.castShadow = mesh.receiveShadow = true;
+    }
     const indices = new Uint16Array(count * 4);
     const weights = new Float32Array(count * 4);
     for (let i = 0; i < count; i++) {
@@ -339,6 +470,10 @@ function batchArticulatedRig(rig: EnemyRigInstance): EnemyRigInstance {
     if (!batch) batches.set(key, batch = { source: mesh, parts: [] });
     batch.parts.push(geometry);
     mesh.visible = false;
+  }
+  // Only articulated frames survive the bake. Static decorative meshes need no scene traversal.
+  for (let i = sources.length - 1; i >= 0; i--) {
+    if (!drivers.has(sources[i])) sources[i].removeFromParent();
   }
   const skeleton = new THREE.Skeleton(bones);
   rig.skeleton = skeleton;
@@ -358,6 +493,51 @@ function batchArticulatedRig(rig: EnemyRigInstance): EnemyRigInstance {
   return rig;
 }
 
+// Endless can accumulate Wardens. Spare slots share the four baked geometries and rest-pose
+// inverses. Only joints and the three materials which react to combat are private to a slot.
+export function cloneWardenRig(source: EnemyRigInstance): EnemyRigInstance {
+  const frames = new Map<THREE.Object3D, THREE.Object3D>();
+  const copyFrame = (node: THREE.Object3D): THREE.Object3D => {
+    const frame = node.clone(false);
+    frames.set(node, frame);
+    for (const child of node.children) {
+      if (!(child instanceof THREE.SkinnedMesh)) frame.add(copyFrame(child));
+    }
+    return frame;
+  };
+  const root = copyFrame(source.root) as THREE.Group;
+  const frame = <T extends THREE.Object3D>(node: T) => frames.get(node)! as T;
+  const original = source.skeleton!;
+  const skeleton = new THREE.Skeleton(original.bones.map(frame), original.boneInverses);
+  const copyMaterial = (material: THREE.MeshToonMaterial) => {
+    const copy = createBotwToonMaterial(material.userData.palette);
+    copy.vertexColors = material.vertexColors;
+    return copy;
+  };
+  const primaryMat = copyMaterial(source.primaryMat);
+  const secondaryMat = copyMaterial(source.secondaryMat);
+  const glowMat = copyMaterial(source.glowMat!);
+  for (const node of source.root.children) {
+    if (!(node instanceof THREE.SkinnedMesh)) continue;
+    const mesh = node.clone(false);
+    if (mesh.material === source.primaryMat) mesh.material = primaryMat;
+    if (mesh.material === source.secondaryMat) mesh.material = secondaryMat;
+    if (mesh.material === source.glowMat) mesh.material = glowMat;
+    mesh.bind(skeleton, node.bindMatrix);
+    root.add(mesh);
+  }
+  return {
+    ...source, root, skeleton, bodyPivot: frame(source.bodyPivot), headPivot: frame(source.headPivot!),
+    leftArm: frame(source.leftArm!), rightArm: frame(source.rightArm!),
+    leftForearm: frame(source.leftForearm!), rightForearm: frame(source.rightForearm!),
+    leftLeg: frame(source.leftLeg!), rightLeg: frame(source.rightLeg!),
+    pauldronL: frame(source.pauldronL!), pauldronR: frame(source.pauldronR!),
+    coreMesh: frame(source.coreMesh!), coreRing: frame(source.coreRing!),
+    primaryMat, secondaryMat, glowMat, ownedMaterials: [primaryMat, secondaryMat, glowMat],
+    batchedGeometries: undefined,
+  };
+}
+
 function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
@@ -369,7 +549,7 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
     emissive: '#09384a',
     emissiveIntensity: 0.30,
     transparent: true,
-    opacity: 0.90,
+    opacity: 0.66,
     rimColor: '#ccf7ff',
     rimStrength: 0.78,
     rimPower: 1.9,
@@ -401,10 +581,15 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
   core.position.set(0, 0.36, -0.02);
   bodyPivot.add(core);
 
+  for (const [x, y, z, size] of [[0.24, 0.08, 0.10, 0.42], [-0.20, -0.02, 0.18, 0.34], [0.02, 0.22, -0.05, 0.28]]) {
+    const bubble = part(core, bank.chuchuCoreGeo, secondaryMat, x, y, z, size, size, size);
+    part(bubble, bank.rivet, highlightMat, -0.065, 0.085, 0.135, 0.055, 0.037, 0.028);
+  }
+
   // Glossy anime/BotW jelly highlight crescent
   const highlight = new THREE.Mesh(bank.chuchuHighlightGeo, highlightMat);
-  highlight.position.set(-0.19, 0.56, 0.25);
-  highlight.rotation.set(-0.35, -0.35, -0.25);
+  highlight.position.set(-0.20, 0.61, 0.31);
+  highlight.rotation.set(-0.58, -0.38, 0.12);
   bodyPivot.add(highlight);
 
   // Expressive wide round eyes on front (+Z)
@@ -497,13 +682,21 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
   headPivot.add(head);
 
   const snout = new THREE.Mesh(bank.bokoSnoutGeo, primaryMat);
-  snout.position.set(0, 0.10, 0.25);
+  snout.position.set(0, 0.10, 0.26);
+  snout.scale.set(1.38, 1.07, 1.07);
   headPivot.add(snout);
 
   const horn = new THREE.Mesh(bank.bokoHornGeo, boneMat);
   horn.position.set(0, 0.42, 0.04);
   horn.rotation.x = 0.22;
   headPivot.add(horn);
+  part(headPivot, bank.cuff, secondaryMat, 0, 0.37, 0.03, 0.077, 0.28, 0.077);
+  for (const side of [-1, 1]) {
+    const brow = part(headPivot, bank.rib, secondaryMat, side * 0.125, 0.24, 0.232, 0.40, 0.29, 0.50);
+    brow.rotation.z = side * -1.05;
+    const muzzle = part(headPivot, bank.eyeWhiteGeo, primaryMat, side * 0.062, 0.11, 0.31, 0.68, 0.56, 0.65);
+    part(muzzle, bank.eyePupilGeo, secondaryMat, 0, 0.012, 0.038, 0.85, 0.84, 0.7);
+  }
 
   for (const side of [-1, 1]) {
     const ear = new THREE.Mesh(bank.bokoEarGeo, primaryMat);
@@ -516,6 +709,8 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
     eye.position.set(side * 0.11, 0.18, 0.24);
     eye.scale.set(1.25, 0.9, 1.0);
     headPivot.add(eye);
+    const tusk = part(headPivot, bank.bokoClubSpikeGeo, boneMat, side * 0.13, 0.07, 0.305, 0.45, 0.72, 0.45);
+    tusk.rotation.z = -side * 0.38;
   }
 
   // Articulated Legs
@@ -532,6 +727,9 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
   rightLegMesh.castShadow = true;
   rightLeg.add(rightLegMesh);
   bodyPivot.add(rightLeg);
+  for (const leg of [leftLeg, rightLeg]) {
+    part(leg, bank.bokoHeadGeo, secondaryMat, 0, -0.32, 0.057, 0.40, 0.30, 0.57);
+  }
 
   // Articulated Arms + Gnarled Boko Club in right hand
   const leftArm = new THREE.Group();
@@ -539,6 +737,16 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const leftArmMesh = new THREE.Mesh(bank.bokoLimbGeo, primaryMat);
   leftArmMesh.castShadow = true;
   leftArm.add(leftArmMesh);
+  const buckler = part(leftArm, bank.buckler, secondaryMat, 0.12, -0.25, 0.11);
+  buckler.rotation.set(-0.24, 0.75, -0.12);
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2 + 0.55;
+    part(buckler, bank.rivet, boneMat, Math.cos(a) * 0.22, Math.sin(a) * 0.22, 0.059, 0.03, 0.03, 0.034);
+  }
+  part(buckler, bank.bokoClubSpikeGeo, boneMat, 0, 0, 0.15, 1.65, 1.3, 1.65).rotation.x = Math.PI / 2;
+  for (const x of [-0.10, 0.10]) {
+    part(buckler, bank.rib, boneMat, x, 0.02, 0.080, 0.16, 0.34, 0.20).rotation.z = -0.32;
+  }
   bodyPivot.add(leftArm);
 
   const rightArm = new THREE.Group();
@@ -555,6 +763,8 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const clubHead = new THREE.Mesh(bank.bokoClubHeadGeo, secondaryMat);
   clubHead.castShadow = true;
   clubGroup.add(shaft, clubHead);
+  clubHead.rotation.z = 0.11;
+  for (const y of [0.32, 0.40]) part(clubGroup, bank.cuff, boneMat, -0.015, y, 0, 0.065, 0.22, 0.065);
   for (let s = 0; s < 3; s++) {
     const a = (s / 3) * Math.PI * 2;
     const spike = new THREE.Mesh(bank.bokoClubSpikeGeo, boneMat);
@@ -632,6 +842,8 @@ function buildKeeseRig(bank: EnemyGeometryBank): EnemyRigInstance {
   eye.position.set(0, 0.04, 0.24);
   eye.scale.set(1.15, 0.95, 0.9);
   bodyPivot.add(eye);
+  const inkMat = new THREE.MeshBasicMaterial({ color: '#23172d' });
+  part(bodyPivot, bank.eyePupilGeo, inkMat, 0, 0.04, 0.288, 0.46, 1.19, 0.53);
 
   // Pointed bat ears & twin tail spurs
   for (const side of [-1, 1]) {
@@ -663,6 +875,17 @@ function buildKeeseRig(bank: EnemyGeometryBank): EnemyRigInstance {
   rightWing.add(rightWingMesh);
   bodyPivot.add(rightWing);
 
+  for (const wing of [leftWingMesh, rightWingMesh]) {
+    const wrist = new THREE.Vector3(0.42, 0.16, 0.18);
+    for (const tip of [[0.92,0.01,-0.05], [0.58,-0.13,-0.34], [0.25,-0.12,-0.31], [0,0,0.06]]) {
+      const end = new THREE.Vector3(...tip);
+      const delta = end.sub(wrist);
+      const rib = part(wing, bank.rivet, primaryMat, wrist.x + delta.x / 2, wrist.y + delta.y / 2 + 0.015,
+        wrist.z + delta.z / 2, 0.037, delta.length() * 0.60, 0.035);
+      rib.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
+    }
+    part(wing, bank.crest, primaryMat, 0.84, 0.01, -0.04, 0.24, 0.25, 0.28).rotation.z = -0.75;
+  }
   return {
     kind: 'keese',
     root,
@@ -676,6 +899,7 @@ function buildKeeseRig(bank: EnemyGeometryBank): EnemyRigInstance {
       primaryMat,
       secondaryMat,
       glowMat,
+      inkMat,
       bodyOutline.material as THREE.Material,
     ],
     basePrimaryHex: 0x523b88,
@@ -730,6 +954,11 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
   harness.scale.set(0.84, 0.65, 0.84);
   harness.rotation.x = 0.26;
   bodyPivot.add(harness);
+  for (let i = 0; i < 5; i++) {
+    const fin = part(bodyPivot, bank.lizalCrestGeo, crestMat, 0, 0.60 - i * 0.11, -0.09 - i * 0.023,
+      1, 0.83 - i * 0.09, 0.80 - i * 0.08);
+    fin.rotation.y = Math.PI;
+  }
 
   // Reptilian Head + Swept Fin Crest
   const headPivot = new THREE.Group();
@@ -746,6 +975,7 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const crest = new THREE.Mesh(bank.lizalCrestGeo, crestMat);
   crest.position.set(0, 0.08, 0.02);
   headPivot.add(crest);
+  crest.rotation.y = Math.PI;
 
   for (const side of [-1, 1]) {
     const eye = new THREE.Mesh(bank.eyePupilGeo, eyeMat);
@@ -763,9 +993,7 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
 
   const tailTip = new THREE.Group();
   tailTip.position.set(0, 0.04, -0.52);
-  const tailSeg2 = new THREE.Mesh(bank.lizalTailSegGeo, primaryMat);
-  tailSeg2.scale.set(0.65, 0.65, 0.85);
-  tailTip.add(tailSeg2);
+  part(tailTip, bank.lizalTailTipGeo, primaryMat, 0, -0.04, 0);
   tailBase.add(tailTip);
   bodyPivot.add(tailBase);
 
@@ -783,6 +1011,8 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
   // Arms + Curved Bone/Bronze Spear
   const leftArm = new THREE.Group();
   leftArm.position.set(0.24, 0.50, 0.08);
+  const guard = part(leftArm, bank.shield, secondaryMat, 0.055, 0.01, 0.03, 0.64, 0.66, 0.85);
+  guard.rotation.set(-0.67, 0.70, 0.18);
   leftArm.add(new THREE.Mesh(bank.lizalLimbGeo, primaryMat));
   bodyPivot.add(leftArm);
 
@@ -795,6 +1025,10 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const spearShaft = new THREE.Mesh(bank.lizalSpearShaftGeo, secondaryMat);
   const spearBlade = new THREE.Mesh(bank.lizalSpearBladeGeo, boneMat);
   spear.add(spearShaft, spearBlade);
+  for (const side of [-1, 1]) {
+    const tine = part(spear, bank.crest, secondaryMat, side * 0.025, 0, 0.69, 0.43, 0.64, 0.50);
+    tine.rotation.set(Math.PI / 2, side < 0 ? Math.PI : 0, 0);
+  }
   rightArm.add(spear);
   bodyPivot.add(rightArm);
 
@@ -843,7 +1077,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   });
   const secondaryMat = createBotwToonMaterial({
     climaxRimBoost: 0.32,
-    color: '#b8883e',
+    color: '#a58560',
     rimColor: '#fff2be',
     rimStrength: 0.52,
     rimPower: 2.1,
@@ -860,6 +1094,21 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   bell.receiveShadow = true;
   bell.add(createOutlineMesh(bank.stalkerBellGeo, 0.03, '#141e24'));
   bodyPivot.add(bell);
+
+  for (let i = 0; i < 10; i++) {
+    const a = i * Math.PI / 5;
+    const rib = part(bell, bank.rib, secondaryMat, Math.sin(a) * 0.695, 0.52, Math.cos(a) * 0.695, 1, 0.86, 0.9);
+    rib.rotation.order = 'YXZ';
+    rib.rotation.set(-0.41, a, 0.10);
+    if (i % 2 === 0) {
+      const relief = part(bell, bank.scroll, secondaryMat, Math.sin(a+0.29)*0.692, 0.55, Math.cos(a+0.29)*0.692, 0.46, 0.53, 0.42);
+      relief.rotation.order = 'YXZ';
+      relief.rotation.set(-0.44, a+0.29, 0);
+    }
+    const foot = part(bell, bank.shield, primaryMat, Math.sin(a) * 0.77, 0.28, Math.cos(a) * 0.77, 0.71, 0.48, 0.52);
+    foot.rotation.y = a;
+    foot.userData.tint = 0xa2c2b8;
+  }
 
   // Glowing ancient circuit band around chassis
   const runeRing = new THREE.Mesh(bank.stalkerRuneRingGeo, glowMat);
@@ -883,6 +1132,18 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const eyeLens = new THREE.Mesh(bank.stalkerEyeLensGeo, glowMat);
   eyeLens.position.set(0, 0.20, 0.49);
   headPivot.add(eyeLens);
+  const turretIris = part(headPivot, bank.stalkerEyeRimGeo, primaryMat, 0, 0.20, 0.59, 0.48, 0.48, 0.45);
+  turretIris.userData.tint = 0x80919c;
+  part(headPivot, bank.cuff, primaryMat, 0, 0.34, 0, 0.47, 0.7, 0.47);
+  for (let i = 0; i < 4; i++) {
+    const a = Math.PI * (0.25 + i / 2);
+    const prong = part(headPivot, bank.crest, secondaryMat, Math.cos(a) * 0.34, 0.34, -Math.sin(a) * 0.34, 0.50, 0.57, 0.53);
+    prong.rotation.y = a;
+  }
+  for (let i = 0; i < 4; i++) {
+    const patina = part(headPivot, bank.rivet, secondaryMat, -0.23 + i * 0.09, 0.42, -0.07 + 0.05 * (i % 2), 0.15, 0.068, 0.16);
+    patina.userData.tint = 0x7bb074;
+  }
 
   // 6 Articulated Spider Legs radially mounted at 60-degree intervals
   const stalkerLegs: StalkerLegJoint[] = [];
@@ -898,6 +1159,8 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
     femurMesh.castShadow = true;
     const hipJoint = new THREE.Mesh(bank.stalkerJointGeo, glowMat);
     femurPivot.add(hipJoint, femurMesh);
+    const hipSocket = part(femurPivot, bank.cuff, primaryMat, 0.18, 0, 0, 0.14, 0.46, 0.14);
+    hipSocket.rotation.z = Math.PI / 2;
 
     const tibiaPivot = new THREE.Group();
     tibiaPivot.position.set(0.76, 0, 0);
@@ -906,6 +1169,12 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
     const tibiaMesh = new THREE.Mesh(bank.stalkerTibiaGeo, primaryMat);
     tibiaMesh.castShadow = true;
     tibiaPivot.add(kneeJoint, tibiaMesh);
+    part(tibiaPivot, bank.cuff, secondaryMat, 0, -0.32, 0, 0.121, 0.35, 0.121);
+    part(tibiaPivot, bank.cuff, secondaryMat, 0, -0.61, 0, 0.087, 0.28, 0.087);
+    const kneeCap = part(tibiaPivot, bank.shield, primaryMat, 0.04, -0.07, 0, 0.53, 0.67, 0.72);
+    kneeCap.rotation.y = Math.PI / 2;
+    const claw = part(tibiaPivot, bank.crest, secondaryMat, 0, -0.90, 0, 0.22, 0.31, 0.31);
+    claw.rotation.z = Math.PI;
 
     femurPivot.add(tibiaPivot);
     mount.add(femurPivot);
@@ -944,14 +1213,14 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
 
   const primaryMat = createBotwToonMaterial({
     climaxRimBoost: 0.46,
-    color: '#4e5458',
+    color: '#486269',
     rimColor: '#ffad7a',
     rimStrength: 0.58,
     rimPower: 2.1,
   });
   const secondaryMat = createBotwToonMaterial({
     climaxRimBoost: 0.32,
-    color: '#dba33d',
+    color: '#b1885e',
     rimColor: '#fff2be',
     rimStrength: 0.56,
     rimPower: 2.0,
@@ -962,104 +1231,128 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
     emissiveIntensity: 2.4,
   });
 
-  // Pelvis & Heavy Colossus Chest
-  const pelvis = new THREE.Mesh(bank.wardenPelvisGeo, primaryMat);
-  pelvis.position.y = 0.05;
-  pelvis.castShadow = true;
-  bodyPivot.add(pelvis);
-
-  const chest = new THREE.Mesh(bank.wardenChestGeo, primaryMat);
-  chest.position.y = 0.98;
-  chest.castShadow = true;
-  chest.receiveShadow = true;
-  chest.add(createOutlineMesh(bank.wardenChestGeo, 0.038, '#1a1414'));
-  bodyPivot.add(chest);
-
-  // Glowing Turquoise/Amber Spinning Reactor Core inside chest
-  const coreMesh = new THREE.Mesh(bank.wardenCoreGeo, glowMat);
-  coreMesh.position.set(0, 0.98, 0.56);
-  bodyPivot.add(coreMesh);
-
-  const coreRing = new THREE.Mesh(bank.wardenCoreRingGeo, secondaryMat);
-  coreRing.position.set(0, 0.98, 0.54);
-  bodyPivot.add(coreRing);
-
-  // Ancient Horned Stone Mask Head
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.92, 0.14);
-  bodyPivot.add(headPivot);
-
-  const mask = new THREE.Mesh(bank.wardenMaskGeo, primaryMat);
-  mask.position.y = 0.24;
-  mask.castShadow = true;
-  headPivot.add(mask);
-
-  const visor = new THREE.Mesh(bank.stalkerEyeLensGeo, glowMat);
-  visor.position.set(0, 0.26, 0.36);
-  visor.scale.set(1.85, 0.58, 0.8);
-  headPivot.add(visor);
-
-  for (const side of [-1, 1]) {
-    const horn = new THREE.Mesh(bank.wardenHornGeo, secondaryMat);
-    horn.position.set(side * 0.42, 0.58, 0.02);
-    horn.rotation.z = -side * 0.52;
-    horn.rotation.x = 0.18;
-    horn.castShadow = true;
-    headPivot.add(horn);
+  part(bodyPivot, bank.wardenPelvisGeo, primaryMat, 0, 0.06, 0);
+  part(bodyPivot, bank.cuff, secondaryMat, 0, 0.24, 0, 0.57, 0.69, 0.55);
+  const chest = part(bodyPivot, bank.wardenChestGeo, primaryMat, 0, 1.01, 0);
+  const outline = createOutlineMesh(bank.wardenChestGeo, 0.025, '#17252a');
+  chest.add(outline);
+  function ink(mesh: THREE.Mesh) {
+    const hull = new THREE.Mesh(mesh.geometry, outline.material);
+    hull.renderOrder = -1;
+    mesh.add(hull);
   }
 
-  // Levitating Rune-Carved Stone Pauldrons
-  const pauldronL = new THREE.Mesh(bank.wardenPauldronGeo, primaryMat);
-  pauldronL.position.set(1.42, 1.56, 0);
-  pauldronL.rotation.z = -0.24;
-  pauldronL.castShadow = true;
-  bodyPivot.add(pauldronL);
+  // Swept shell ribs leave the frontal aperture clear. Their feet overlap the waist like roof tiles.
+  for (let i = 1; i < 12; i++) {
+    const a = i * Math.PI / 6;
+    const rib = part(chest, bank.rib, secondaryMat, Math.sin(a) * 1.02, 0.11, Math.cos(a) * 0.70, 1.14, 1.18, 0.89);
+    rib.rotation.order = 'YXZ';
+    rib.rotation.set(0.13, a, -0.16);
+    const skirt = part(bodyPivot, bank.shield, primaryMat, Math.sin(a) * 0.57, 0.04, Math.cos(a) * 0.52, 0.68, 0.90, 0.58);
+    skirt.rotation.y = a;
+    skirt.userData.tint = 0xc3c6b5;
+  }
+  const backPlate = part(chest, bank.shield, secondaryMat, 0, 0.16, -0.69, 1.55, 1.47, 0.79);
+  backPlate.rotation.y = Math.PI;
+  part(backPlate, bank.scroll, primaryMat, 0.015, 0.04, 0.085, 0.64, 0.70, 0.48);
+  for (const side of [-1, 1]) {
+    const vent = part(chest, bank.circuit, glowMat, side * 0.52, -0.05, -0.63, 0.74, 0.76, 0.56);
+    vent.rotation.y = Math.PI - side * 0.39;
+  }
+  // The lens sits inside a dark socket. Three offset teeth make the spinning bezel readable.
+  const socket = part(bodyPivot, bank.cuff, primaryMat, 0, 1.12, 0.68, 0.47, 0.72, 0.47);
+  socket.rotation.x = Math.PI / 2 - 0.17;
+  socket.userData.tint = 0x597c81;
+  const coreMesh = part(bodyPivot, bank.wardenCoreGeo, glowMat, 0, 1.12, 0.75);
+  const coreRing = part(bodyPivot, bank.wardenCoreRingGeo, secondaryMat, 0, 1.13, 0.81);
+  part(bodyPivot, bank.wardenCoreRingGeo, glowMat, 0, 1.13, 0.82, 0.73, 0.73, 0.46);
+  for (let i = 0; i < 3; i++) {
+    const a = i * Math.PI * 2 / 3;
+    part(coreRing, bank.shield, secondaryMat, Math.sin(a) * 0.38, Math.cos(a) * 0.38, 0.018, 0.39, 0.43, 0.48).rotation.z = -a;
+  }
 
-  const pauldronR = new THREE.Mesh(bank.wardenPauldronGeo, primaryMat);
-  pauldronR.position.set(-1.42, 1.56, 0);
-  pauldronR.rotation.z = 0.24;
-  pauldronR.castShadow = true;
-  bodyPivot.add(pauldronR);
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 1.89, 0.09);
+  bodyPivot.add(headPivot);
+  const mask = part(headPivot, bank.wardenMaskGeo, primaryMat, 0, 0.10, 0);
+  ink(mask);
+  const brow = part(headPivot, bank.cuff, secondaryMat, 0, 0.22, 0, 0.61, 0.56, 0.55);
+  brow.userData.tint = 0xdfbb8b;
+  for (let i = 0; i < 4; i++) {
+    const a = (0.23 + i * 0.5) * Math.PI;
+    const crest = part(headPivot, bank.crest, secondaryMat, Math.cos(a) * 0.37, 0.32, -Math.sin(a) * 0.37, 0.86, i < 2 ? 1.0 : 0.74, 0.86);
+    crest.rotation.y = a;
+  }
+  for (const side of [-1, 1]) {
+    const cheek = part(headPivot, bank.shield, primaryMat, side * 0.35, 0.05, 0.36, 0.56, 0.80, 0.7);
+    cheek.rotation.set(0.04, side * 0.49, side * -0.19);
+    cheek.userData.tint = 0xb9c0ad;
+  }
+  const shutter = part(headPivot, bank.stalkerEyeRimGeo, secondaryMat, 0, 0.12, 0.53, 1.68, 1.01, 0.84);
+  shutter.rotation.x = -0.14;
+  part(headPivot, bank.stalkerEyeLensGeo, glowMat, 0, 0.12, 0.54, 1.48, 0.83, 0.60);
 
-  // Articulated Heavy Stone Pillar Arms & Rune Gauntlets
+  const iris = part(headPivot, bank.stalkerEyeRimGeo, primaryMat, 0, 0.12, 0.613, 0.43, 0.43, 0.38);
+  iris.userData.tint = 0x627a7f;
+
+  const buildPauldron = (side: number) => {
+    const mantle = part(bodyPivot, bank.wardenPauldronGeo, primaryMat, side * 1.25, 1.63, -0.02);
+    mantle.rotation.z = -side * 0.18;
+    ink(mantle);
+    const crest = part(mantle, bank.scroll, secondaryMat, 0.0, 0.319, 0.08, 0.80, 0.86, 0.7);
+    crest.rotation.set(-Math.PI / 2, 0, side > 0 ? 0 : Math.PI);
+    part(mantle, bank.wardenPauldronGeo, secondaryMat, 0, -0.14, 0, 0.94, 0.55, 0.96);
+    part(mantle, bank.circuit, glowMat, 0.01, 0.045, 0.405, 1.05, 1.13, 0.9);
+    if (side > 0) {
+      for (let i = 0; i < 5; i++) {
+        const moss = part(mantle, bank.rivet, secondaryMat, -0.22 + 0.105 * i,
+          0.30 - 0.018 * Math.abs(i-2), -0.12 + (i % 2) * 0.09, 0.18, 0.09, 0.20);
+        moss.userData.tint = i % 2 ? 0x83a85e : 0x638d66;
+      }
+    }
+    return mantle;
+  };
+  const pauldronL = buildPauldron(1);
+  const pauldronR = buildPauldron(-1);
+
   const buildColossusArm = (side: number) => {
     const shoulder = new THREE.Group();
-    shoulder.position.set(side * 1.28, 1.32, 0);
-    const upper = new THREE.Mesh(bank.wardenUpperArmGeo, secondaryMat);
-    upper.castShadow = true;
-    shoulder.add(upper);
-
+    shoulder.position.set(side * 1.23, 1.35, 0);
+    part(shoulder, bank.wardenUpperArmGeo, secondaryMat, 0, 0, 0);
+    for (const y of [-0.28, -0.58]) part(shoulder, bank.cuff, primaryMat, 0, y, 0, 0.235, 0.42, 0.235);
     const forearm = new THREE.Group();
-    forearm.position.set(0, -0.88, 0);
-    const gauntlet = new THREE.Mesh(bank.wardenGauntletGeo, primaryMat);
-    gauntlet.castShadow = true;
-    const runeKnuckle = new THREE.Mesh(bank.stalkerJointGeo, glowMat);
-    runeKnuckle.position.set(0, -0.42, 0.29);
-    runeKnuckle.scale.set(1.6, 1.6, 0.8);
-    forearm.add(gauntlet, runeKnuckle);
+    forearm.position.set(0, -0.84, 0);
+    part(forearm, bank.stalkerJointGeo, glowMat, 0, 0, 0, 1.72, 1.72, 1.72);
+    const fist = part(forearm, bank.wardenGauntletGeo, primaryMat, 0, -0.13, 0);
+    ink(fist);
+    part(fist, bank.shield, secondaryMat, 0, -0.22, 0.27, 0.87, 0.83, 0.6);
+    part(fist, bank.scroll, primaryMat, 0, -0.18, 0.328, 0.54, 0.54, 0.50);
+    for (let i = -1; i <= 1; i++) {
+      part(fist, bank.shield, primaryMat, i * 0.19, -0.59, 0.24, 0.28, 0.54, 0.68);
+      part(fist, bank.rivet, glowMat, i * 0.19, -0.51, 0.30, 0.053, 0.063, 0.043);
+    }
     shoulder.add(forearm);
     bodyPivot.add(shoulder);
     return { shoulder, forearm };
   };
-
   const armL = buildColossusArm(1);
   const armR = buildColossusArm(-1);
 
-  // Heavy Striding Colossus Legs
-  const leftLeg = new THREE.Group();
-  leftLeg.position.set(0.46, -0.12, 0);
-  const leftLegMesh = new THREE.Mesh(bank.wardenLegGeo, primaryMat);
-  leftLegMesh.castShadow = true;
-  leftLeg.add(leftLegMesh);
-  bodyPivot.add(leftLeg);
-
-  const rightLeg = new THREE.Group();
-  rightLeg.position.set(-0.46, -0.12, 0);
-  const rightLegMesh = new THREE.Mesh(bank.wardenLegGeo, primaryMat);
-  rightLegMesh.castShadow = true;
-  rightLeg.add(rightLegMesh);
-  bodyPivot.add(rightLeg);
-
+  const buildLeg = (side: number) => {
+    const leg = new THREE.Group();
+    leg.position.set(side * 0.48, -0.12, 0);
+    part(leg, bank.wardenLegGeo, primaryMat, 0, 0, 0);
+    part(leg, bank.shield, secondaryMat, 0, -0.30, 0.27, 0.98, 0.95, 0.92);
+    part(leg, bank.shield, primaryMat, 0, -0.30, 0.33, 0.67, 0.64, 0.43);
+    part(leg, bank.rib, primaryMat, 0, -0.75, 0.23, 1.78, 0.61, 0.92).userData.tint = 0xb7c7bd;
+    const boot = part(leg, bank.sabaton, primaryMat, 0, -1.085, 0.10, 1, 0.91, 1.23);
+    ink(boot);
+    part(leg, bank.sabaton, secondaryMat, 0, -1.09, 0.33, 0.97, 0.53, 0.58);
+    bodyPivot.add(leg);
+    return leg;
+  };
+  const leftLeg = buildLeg(1);
+  const rightLeg = buildLeg(-1);
   return {
     kind: 'warden',
     root,
@@ -1084,8 +1377,8 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
       glowMat,
       (chest.children[0] as THREE.Mesh).material as THREE.Material,
     ],
-    basePrimaryHex: 0x9e9784,
-    elitePrimaryHex: 0x9e9784,
+    basePrimaryHex: 0x486269,
+    elitePrimaryHex: 0x586168,
     lastFlash: -1,
     lastElite: false,
   };
@@ -1128,8 +1421,9 @@ export function animateEnemyRig(
       rig.primaryMat.emissive.copy(impactWhite);
       rig.secondaryMat.emissive.copy(impactWhite);
     }
-    rig.primaryMat.emissiveIntensity = (jelly ? 0.30 : 0) + flash * 3.2;
-    rig.secondaryMat.emissiveIntensity = (jelly ? 0.90 : 0) + flash * 2.8;
+    const armored = rig.kind === 'warden' || rig.kind === 'stalker';
+    rig.primaryMat.emissiveIntensity = (jelly ? 0.30 : 0) + flash * (armored ? 0.44 : 3.2);
+    rig.secondaryMat.emissiveIntensity = (jelly ? 0.90 : 0) + flash * (armored ? 0.64 : 2.8);
     rig.lastFlash = flash;
   }
 
@@ -1279,7 +1573,14 @@ export function animateEnemyRig(
     case 'warden': {
       const stride = Math.sin(phase * 1.25) * 0.42 * moveFactor;
       const stomp = Math.abs(Math.cos(phase * 1.25)) * 0.10 * moveFactor;
-      rig.bodyPivot.position.y = 1.32 + stomp;
+      const slam = e.telegraphKind === 'slam' ? tele : 0;
+      const volley = e.telegraphKind === 'volley' ? tele : 0;
+      rig.bodyPivot.position.y = 1.32 + stomp - 0.12 * slam;
+      rig.bodyPivot.rotation.x = -0.12 * slam;
+      if (rig.headPivot) {
+        rig.headPivot.rotation.x = -0.18 * slam + 0.09 * volley;
+        rig.headPivot.rotation.y = Math.sin(elapsed * 1.8) * (1 - tele) * 0.11;
+      }
 
       if (rig.leftLeg && rig.rightLeg) {
         rig.leftLeg.rotation.x = stride;
@@ -1291,6 +1592,8 @@ export function animateEnemyRig(
         const floatY = Math.sin(elapsed * 2.6) * 0.12;
         rig.pauldronL.position.y = 1.58 + floatY + tele * 0.25;
         rig.pauldronR.position.y = 1.58 - floatY + tele * 0.25;
+        rig.pauldronL.rotation.z = -0.18 + tele * 0.40;
+        rig.pauldronR.rotation.z = 0.18 - tele * 0.40;
         rig.pauldronL.rotation.y = Math.sin(elapsed * 1.4) * 0.15;
         rig.pauldronR.rotation.y = -Math.sin(elapsed * 1.4) * 0.15;
       }
@@ -1325,8 +1628,8 @@ export function animateEnemyRig(
           rig.rightForearm.rotation.x = -0.35 * lift;
         } else if (e.telegraphKind === 'volley' && tele > 0.01) {
           // Open arms wide to channel radial rune orb volley!
-          rig.leftArm.rotation.set(-0.65, 0, -0.95 * tele);
-          rig.rightArm.rotation.set(-0.65, 0, 0.95 * tele);
+          rig.leftArm.rotation.set(-0.65, 0, 1.22 * tele);
+          rig.rightArm.rotation.set(-0.65, 0, -1.22 * tele);
           rig.leftForearm.rotation.x = -0.4;
           rig.rightForearm.rotation.x = -0.4;
         } else {

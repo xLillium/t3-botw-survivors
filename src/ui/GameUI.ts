@@ -134,6 +134,15 @@ function choiceKindLabel(choice: UpgradeChoice): string {
   }
 }
 
+/** Relics and blessings both cap at rank 5 today; prefer the live slot's cap when owned. */
+const DEFAULT_MAX_LEVEL = 5;
+
+function choiceMaxLevel(choice: UpgradeChoice, s: WorldSnapshot): number {
+  if (choice.weaponId) return s.weapons.find((w) => w.id === choice.weaponId)?.maxLevel ?? DEFAULT_MAX_LEVEL;
+  if (choice.blessingId) return s.blessings.find((b) => b.id === choice.blessingId)?.maxLevel ?? DEFAULT_MAX_LEVEL;
+  return DEFAULT_MAX_LEVEL;
+}
+
 function bannerTone(text: string): 'danger' | 'shrine' | 'triumph' | 'neutral' {
   const t = text.toLowerCase();
   if (/(awaken|descend|warden|stalker|beware|danger|approach|boss)/.test(t)) return 'danger';
@@ -414,22 +423,24 @@ export class GameUI {
     <p class="ws-title__subtitle">Echoes of the Ruins</p>
   </header>
   <div class="ws-title__actions">
-    <button type="button" class="ws-btn ws-btn--primary" data-action="start">
+    <button type="button" class="ws-btn ws-btn--primary ws-btn--crest" data-action="start">
       <span>Begin Journey</span><kbd>Enter</kbd>
     </button>
-    <div class="ws-title__meta">
-      <button type="button" class="ws-btn ws-btn--ghost ws-btn--meta" data-action="open-shrine" aria-label="Shrine of Blessings">
-        <span class="ws-btn__glyph">${ICONS.shrine}</span><span>Shrine of Blessings</span>
+    <nav class="ws-title__meta" aria-label="Journey menu">
+      <button type="button" class="ws-title__link" data-action="open-shrine" aria-label="Shrine of Blessings" title="Shrine of Blessings">
+        <span class="ws-btn__glyph">${ICONS.shrine}</span><span class="ws-title__link-label">Shrine</span>
         <span class="ws-pill ws-pill--rupee" data-badge="rupees" hidden></span>
       </button>
-      <button type="button" class="ws-btn ws-btn--ghost ws-btn--meta" data-action="open-codex" aria-label="Relic Codex">
-        <span class="ws-btn__glyph">${ICONS.codex}</span><span>Relic Codex</span>
+      <i class="ws-title__sep" aria-hidden="true"></i>
+      <button type="button" class="ws-title__link" data-action="open-codex" aria-label="Relic Codex" title="Relic Codex">
+        <span class="ws-btn__glyph">${ICONS.codex}</span><span class="ws-title__link-label">Codex</span>
         <span class="ws-pill ws-pill--codex" data-badge="codex" hidden></span>
       </button>
-    </div>
-    <button type="button" class="ws-btn ws-btn--ghost" data-action="showcase">
-      <span>Hero Animation Studio</span>
-    </button>
+      <i class="ws-title__sep" aria-hidden="true"></i>
+      <button type="button" class="ws-title__link" data-action="showcase" aria-label="Hero Animation Studio" title="Hero Animation Studio">
+        <span class="ws-btn__glyph">${ICONS.studio}</span><span class="ws-title__link-label">Hero Studio</span>
+      </button>
+    </nav>
   </div>
   <footer class="ws-title__hints">
     <span class="ws-hint"><kbd>WASD</kbd><b>/</b><kbd>Arrows</kbd> Move</span>
@@ -463,12 +474,13 @@ export class GameUI {
       </div>
       <div class="ws-boss" hidden>
         <div class="ws-boss__name"></div>
-        <div class="ws-boss__bar">
+        <div class="ws-boss__bar" role="img" aria-label="Boss vitality">
           <div class="ws-boss__lag"></div>
           <div class="ws-boss__fill"></div>
           <i class="ws-boss__cap ws-boss__cap--l"></i><i class="ws-boss__cap ws-boss__cap--r"></i>
         </div>
       </div>
+      <div class="ws-banner" aria-live="polite"><span class="ws-banner__text"></span></div>
     </div>
     <div class="ws-hud__tr">
       <div class="ws-kills" title="Foes vanquished">${ICONS.swords}<strong>0</strong></div>
@@ -476,7 +488,6 @@ export class GameUI {
       <button type="button" class="ws-icon-btn" data-action="pause" aria-label="Pause" title="Pause (Esc / P)">${ICONS.pause}</button>
     </div>
   </div>
-  <div class="ws-banner" aria-live="polite"><span class="ws-banner__text"></span></div>
   <div class="ws-hud__bottom">
     <div class="ws-xp" role="progressbar" aria-label="Spirit experience" aria-valuemin="0" aria-valuemax="100">
       <div class="ws-xp__fill"></div>
@@ -497,7 +508,10 @@ export class GameUI {
       <p class="ws-levelup__sub">Choose a relic</p>
     </header>
     <div class="ws-cards"></div>
-    <p class="ws-modal__foot">Press <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> or tap a tablet</p>
+    <p class="ws-modal__foot ws-levelup__foot">
+      <span class="ws-foot--keys">Press <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> or click a relic</span>
+      <span class="ws-foot--touch">Tap a relic to claim it</span>
+    </p>
   </div>
 </section>
 
@@ -522,7 +536,7 @@ export class GameUI {
       <dl>
         <dt><kbd>WASD</kbd> <kbd>Arrows</kbd></dt><dd>Move &amp; weave</dd>
         <dt><kbd>Space</kbd> <kbd>Shift</kbd></dt><dd>Wind-Dash (stamina)</dd>
-        <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Choose blessing</dd>
+        <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Claim a relic</dd>
         <dt><kbd>Esc</kbd> <kbd>P</kbd></dt><dd>Pause / resume</dd>
         <dt><kbd>M</kbd></dt><dd>Toggle audio</dd>
       </dl>
@@ -814,31 +828,43 @@ export class GameUI {
     this.choiceLocked = false;
     this.phaseEnteredAt = performance.now();
     this.levelupSubEl.textContent = `Level ${s.player.level} reached · choose a relic`;
-    this.cardsEl.innerHTML = this.choices.map((c, i) => this.cardHtml(c, i)).join('');
+    this.cardsEl.innerHTML = this.choices.map((c, i) => this.cardHtml(c, i, choiceMaxLevel(c, s))).join('');
   }
 
-  private cardHtml(c: UpgradeChoice, index: number): string {
-    const classes = ['ws-card'];
-    if (c.isEvolution || c.kind === 'evolution') classes.push('ws-card--evolution');
-    else if (c.isNew) classes.push('ws-card--new');
-    if (c.kind === 'heal') classes.push('ws-card--heal');
+  private cardHtml(c: UpgradeChoice, index: number, maxLevel: number): string {
+    const evolution = c.isEvolution || c.kind === 'evolution';
+    const tone = evolution ? 'evolution' : c.kind === 'heal' ? 'heal' : c.kind === 'blessing' ? 'blessing' : 'weapon';
+    const classes = ['ws-card', `ws-card--${tone}`];
+    if (c.isNew && !evolution) classes.push('ws-card--new');
     let badge: string;
-    if (c.isEvolution || c.kind === 'evolution') badge = '<span class="ws-card__ribbon">Evolution</span>';
+    if (evolution) badge = '<span class="ws-card__ribbon">Evolved</span>';
     else if (c.kind === 'heal') badge = '<span class="ws-card__badge ws-card__badge--heal">Restore</span>';
     else if (c.isNew) badge = '<span class="ws-card__badge ws-card__badge--new">New</span>';
-    else badge = `<span class="ws-card__badge">LV ${c.currentLevel} <b>→</b> ${c.nextLevel}</span>`;
-    const subtitle = c.subtitle || choiceKindLabel(c);
+    else badge = `<span class="ws-card__badge">LV ${c.currentLevel}<b aria-hidden="true">›</b>${c.nextLevel}</span>`;
+    // Rank track: owned ranks lit, the rank this choice grants glows; evolutions show a full gilded track.
+    let track = '';
+    if (c.kind !== 'heal') {
+      const max = Math.max(1, Math.min(10, maxLevel));
+      const owned = evolution ? max : Math.min(max, c.currentLevel);
+      const next = evolution ? -1 : Math.min(max, c.nextLevel) - 1;
+      let marks = '';
+      for (let i = 0; i < max; i++) marks += `<i class="${i < owned ? 'on' : i === next ? 'next' : ''}"></i>`;
+      const label = evolution ? 'Awakened' : `Rank ${Math.min(max, c.nextLevel)} / ${max}`;
+      track = `<span class="ws-card__track"><span class="ws-card__pips" aria-hidden="true">${marks}</span><small>${label}</small></span>`;
+    }
     const synergy = c.synergyHint
       ? `<span class="ws-card__synergy">${ICONS.spark}<span>${escapeHtml(c.synergyHint)}</span></span>`
       : '';
     return `<button type="button" class="${classes.join(' ')}" data-choice-index="${index}" style="--i:${index}"
-  aria-label="${escapeHtml(`${index + 1}: ${c.title}. ${c.description}`)}">
+  aria-label="${escapeHtml(`${index + 1}: ${c.title}. ${choiceKindLabel(c)}. ${c.description}`)}">
+  <span class="ws-card__corners" aria-hidden="true"></span>
   <kbd class="ws-card__key">${index + 1}</kbd>
   ${badge}
   <span class="ws-card__emblem">${choiceIcon(c)}</span>
   <span class="ws-card__body">
-    <span class="ws-card__kind">${escapeHtml(subtitle)}</span>
+    <span class="ws-card__kind">${choiceKindLabel(c)}</span>
     <span class="ws-card__title">${escapeHtml(c.title)}</span>
+    ${track}
     <span class="ws-card__desc">${escapeHtml(c.description)}</span>
     ${synergy}
   </span>
@@ -921,7 +947,7 @@ export class GameUI {
   </header>
   <dl class="ws-stats">
     <div class="ws-stat">${ICONS.hourglass}<dt>Time Survived</dt><dd>${formatTime(elapsed)}</dd></div>
-    <div class="ws-stat">${ICONS.swords}<dt>Foes Felled</dt><dd>${formatCompact(s.player.kills)}</dd></div>
+    <div class="ws-stat">${ICONS.swords}<dt>Foes Felled</dt><dd>${s.player.kills < 100_000 ? formatNumber(s.player.kills) : formatCompact(s.player.kills)}</dd></div>
     <div class="ws-stat">${ICONS.spark}<dt>Level Reached</dt><dd>${s.player.level}</dd></div>
     <div class="ws-stat">${ICONS.shrine}<dt>Shrines · Bosses</dt><dd>${shrines}<i>·</i>${bosses}</dd></div>
   </dl>

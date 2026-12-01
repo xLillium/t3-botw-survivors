@@ -6,6 +6,7 @@ import {
 } from '../types/contracts';
 import {
   animateEnemyRig,
+  cloneWardenRig,
   createEnemyRig,
   EnemyGeometryBank,
   type EnemyRigInstance,
@@ -13,9 +14,9 @@ import {
 import { InstancedEnemies, SWARM_CAPACITY, type SwarmKind } from './InstancedEnemies';
 import { getSharedContactShadowTexture } from './WorldTextures';
 
-interface SlamTelegraphSlot {
-  mesh: THREE.Mesh;
-  mat: THREE.ShaderMaterial;
+interface DiscBatch {
+  mesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  state: THREE.InstancedBufferAttribute;
 }
 
 interface LaserTelegraphSlot {
@@ -26,13 +27,52 @@ interface LaserTelegraphSlot {
   reticleMat: THREE.ShaderMaterial;
 }
 
-interface VolleyTelegraphSlot {
-  mesh: THREE.Mesh;
-  mat: THREE.ShaderMaterial;
-}
-
 const SWARM_KINDS: readonly SwarmKind[] = ['chuchu', 'boko', 'keese', 'lizal'];
 const BOSSES = ['stalker', 'warden'] as const;
+
+// Conform long warnings to the same meadow and raised arena rim as getTerrainHeight().
+const groundProjection = /* glsl */ `
+  vec4 projectWarning(vec4 world) {
+    float r = length(world.xz);
+    float blend = smoothstep(9.5, 17.5, r);
+    float hills = sin(world.x*0.085)*cos(world.z*0.075)*0.65 + sin((world.x+world.z)*0.045)*0.35;
+    float rim = max(0.0, (r-42.0)/10.0);
+    world.y = hills*blend + rim*rim*1.4 + 0.085;
+    return projectionMatrix * viewMatrix * world;
+  }
+`;
+
+const discVertex = /* glsl */ `
+  varying vec2 vXZ;
+  #ifdef USE_INSTANCING
+    attribute vec2 charge;
+    varying float uProgress, uFan;
+  #endif
+  ${groundProjection}
+  void main() {
+    vXZ = position.xz;
+    #ifdef USE_INSTANCING
+      uProgress = charge.x;
+      uFan = charge.y;
+      gl_Position = projectWarning(modelMatrix * instanceMatrix * vec4(position, 1.0));
+    #else
+      gl_Position = projectWarning(modelMatrix * vec4(position, 1.0));
+    #endif
+  }
+`;
+
+const engravings = /* glsl */ `
+  const vec3 ink = vec3(0.045,0.023,0.035);
+  const vec3 ember = vec3(0.98,0.29,0.055);
+  const vec3 amber = vec3(1.48,0.89,0.32);
+  float inside(float d) {
+    float aa = max(fwidth(d)*0.65, 0.0008);
+    return 1.0-smoothstep(-aa,aa,d);
+  }
+  float polarAngle(vec2 p) {
+    return atan(p.x, abs(p.y)<0.00001 ? 0.00001 : p.y);
+  }
+`;
 
 const MAX_SHADOW_INSTANCES = 240;
 const MAX_ELITE_RINGS = 40;
@@ -58,11 +98,11 @@ export class EnemyVisualPool {
   private readonly slamGeo: THREE.BufferGeometry;
   private readonly laserBeamGeo: THREE.BufferGeometry;
   private readonly lungeLaneGeo: THREE.BufferGeometry;
-  private readonly slamPool: SlamTelegraphSlot[] = [];
+  private readonly slams: DiscBatch;
   private readonly laserPool: LaserTelegraphSlot[] = [];
   private readonly lungeMesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private readonly lungeProgress = new THREE.InstancedBufferAttribute(new Float32Array(SWARM_CAPACITY), 1).setUsage(THREE.DynamicDrawUsage);
-  private readonly volleyPool: VolleyTelegraphSlot[] = [];
+  private readonly volleys: DiscBatch;
 
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly ownedMaterials: THREE.Material[] = [];
@@ -87,8 +127,8 @@ export class EnemyVisualPool {
       keese: new InstancedEnemies('keese', this.geomBank, this.root),
       lizal: new InstancedEnemies('lizal', this.geomBank, this.root),
     };
-    for (let i = 0; i < 4; i++) this.allocateRig('stalker');
-    for (let i = 0; i < 2; i++) this.allocateRig('warden');
+    for (let i = 0; i < 2; i++) this.allocateRig('stalker');
+    this.allocateRig('warden');
 
     // 1. Contact Ground Shadows (1 draw call for up to 240 enemies)
     const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(1.0, 1.0));
@@ -137,7 +177,7 @@ export class EnemyVisualPool {
             float r = length(vLocalXZ);
             if (r > 1.0 || r < 0.55) discard;
             float ang = atan(vLocalXZ.x, vLocalXZ.y);
-            float outer = smoothstep(0.055, 0.01, abs(r - 0.92));
+            float outer = 1.0 - smoothstep(0.01, 0.055, abs(r - 0.92));
             float runes = smoothstep(0.55, 0.9, abs(sin(ang * 6.0 + uTime * 2.8)))
                         * step(0.74, r) * step(r, 0.89);
             float alpha = outer * 0.85 + runes * 0.65;
@@ -193,10 +233,10 @@ export class EnemyVisualPool {
     this.lungeLaneGeo.rotateX(-Math.PI * 0.5);
     this.lungeLaneGeo.translate(0, 0.04, 0.5);
 
-    for (let i = 0; i < 6; i++) this.allocateSlamSlot();
+    this.slams = this.buildSlamBatch();
     for (let i = 0; i < 4; i++) this.allocateLaserSlot();
     this.lungeMesh = this.buildLungeBatch();
-    for (let i = 0; i < 6; i++) this.allocateVolleySlot();
+    this.volleys = this.buildVolleyBatch();
   }
 
   public update(elapsed: number, enemies: EnemySnapshot[], events: GameplayEvent[], climax: number): void {
@@ -230,10 +270,22 @@ export class EnemyVisualPool {
         }
       }
       if (e.kind === 'stalker' || e.kind === 'warden') {
-        const rigIdx = this.usedCounts[e.kind]++;
-        const rig = this.pools[e.kind][rigIdx] ?? this.allocateRig(e.kind);
-        rig.root.visible = true;
-        animateEnemyRig(rig, e, elapsed, groundY, climax, crit);
+        const idx = this.usedCounts[e.kind];
+        let rig = this.pools[e.kind][idx];
+        if (!rig && idx < SWARM_CAPACITY) {
+          rig = e.kind === 'warden' && this.pools.warden[0]
+            ? cloneWardenRig(this.pools.warden[0])
+            : this.allocateRig(e.kind);
+          if (e.kind === 'warden' && !this.pools.warden.includes(rig)) {
+            this.pools.warden.push(rig);
+          }
+        }
+        if (rig) {
+          this.usedCounts[e.kind]++;
+          if (!rig.root.parent) this.root.add(rig.root);
+          rig.root.visible = true;
+          animateEnemyRig(rig, e, elapsed, groundY, climax, crit);
+        }
       } else {
         this.swarm[e.kind].add(e, elapsed, groundY, crit);
       }
@@ -302,19 +354,12 @@ export class EnemyVisualPool {
       if (e.telegraphKind !== 'none' && e.telegraphProgress > 0.01) {
         const prog = THREE.MathUtils.clamp(e.telegraphProgress, 0, 1);
         if (e.telegraphKind === 'slam') {
-          const slot = this.slamPool[slamIdx++] ?? this.allocateSlamSlot();
-          const tx = e.telegraphTargetX;
-          const tz = e.telegraphTargetZ;
-          const ty = getTerrainHeight(tx, tz);
-          const rad = Math.max(1.5, e.telegraphRadius || 3.5);
-
-          slot.mesh.visible = true;
-          slot.mesh.position.set(tx, ty + 0.045, tz);
-          slot.mesh.scale.set(rad, 1, rad);
-          slot.mat.uniforms.uProgress.value = prog;
-          slot.mat.uniforms.uTime.value = elapsed;
+          if (slamIdx >= SWARM_CAPACITY) continue;
+          const radius = Math.max(1.5, e.telegraphRadius || 3.5);
+          this.writeDisc(this.slams, slamIdx++, e.telegraphTargetX, e.telegraphTargetZ, radius, 0, prog, 0);
         } else if (e.telegraphKind === 'laser') {
-          const slot = this.laserPool[laserIdx++] ?? this.allocateLaserSlot();
+          if (laserIdx >= this.laserPool.length) continue;
+          const slot = this.laserPool[laserIdx++];
           slot.group.visible = true;
 
           const eyeHeight = e.kind === 'stalker' ? 1.88 : 1.65;
@@ -322,8 +367,8 @@ export class EnemyVisualPool {
           const tz = e.telegraphTargetZ;
           const ty = getTerrainHeight(tx, tz);
 
-          this.tmpStart.set(e.x, groundY + eyeHeight, e.z);
-          this.tmpEnd.set(tx, ty + 0.55, tz);
+          this.tmpStart.set(e.x + Math.sin(e.facingAngle) * 0.49, groundY + eyeHeight + Math.sin(elapsed * 3.8 + e.id) * 0.05, e.z + Math.cos(e.facingAngle) * 0.49);
+          this.tmpEnd.set(tx, ty + 0.12, tz);
           this.tmpDir.subVectors(this.tmpEnd, this.tmpStart);
           const len = Math.max(0.25, this.tmpDir.length());
           this.tmpDir.divideScalar(len);
@@ -356,14 +401,10 @@ export class EnemyVisualPool {
           this.lungeProgress.setX(lungeIdx, prog);
           this.lungeMesh.setMatrixAt(lungeIdx++, this.dummyObj.matrix);
         } else if (e.telegraphKind === 'volley') {
-          const slot = this.volleyPool[volleyIdx++] ?? this.allocateVolleySlot();
-          slot.mesh.visible = true;
-
-          const rad = Math.max(3.6, e.telegraphRadius || 5.5);
-          slot.mesh.position.set(e.x, groundY + 0.05, e.z);
-          slot.mesh.scale.set(rad, 1, rad);
-          slot.mat.uniforms.uProgress.value = prog;
-          slot.mat.uniforms.uTime.value = elapsed;
+          if (volleyIdx >= SWARM_CAPACITY) continue;
+          const fan = e.kind === 'stalker';
+          const radius = Math.max(fan ? 6.2 : 5.5, e.telegraphRadius);
+          this.writeDisc(this.volleys, volleyIdx++, e.x, e.z, radius, e.facingAngle, prog, Number(fan));
         }
       }
     }
@@ -375,7 +416,8 @@ export class EnemyVisualPool {
       const kind = BOSSES[k];
       const pool = this.pools[kind];
       for (let i = this.usedCounts[kind]; i < pool.length; i++) {
-        if (pool[i].root.visible) pool[i].root.visible = false;
+        if (!pool[i].root.visible) break;
+        pool[i].root.visible = false;
       }
     }
 
@@ -390,12 +432,12 @@ export class EnemyVisualPool {
     if (this.hpFillMesh.instanceColor) this.hpFillMesh.instanceColor.needsUpdate = hpIdx > 0;
 
     // Hide unused telegraph meshes
-    for (let i = slamIdx; i < this.slamPool.length; i++) this.slamPool[i].mesh.visible = false;
+    this.submitDiscs(this.slams, slamIdx, elapsed);
     for (let i = laserIdx; i < this.laserPool.length; i++) this.laserPool[i].group.visible = false;
     this.lungeMesh.count = lungeIdx;
     this.lungeMesh.material.uniforms.uTime.value = elapsed;
     this.lungeMesh.instanceMatrix.needsUpdate = this.lungeProgress.needsUpdate = lungeIdx > 0;
-    for (let i = volleyIdx; i < this.volleyPool.length; i++) this.volleyPool[i].mesh.visible = false;
+    this.submitDiscs(this.volleys, volleyIdx, elapsed);
   }
 
   public dispose(): void {
@@ -449,7 +491,6 @@ export class EnemyVisualPool {
   private allocateRig(kind: 'stalker' | 'warden'): EnemyRigInstance {
     const rig = createEnemyRig(kind, this.geomBank);
     rig.root.visible = false;
-    this.root.add(rig.root);
     this.pools[kind].push(rig);
     return rig;
   }
@@ -491,66 +532,77 @@ export class EnemyVisualPool {
     return geo;
   }
 
-  private allocateSlamSlot(): SlamTelegraphSlot {
+  private writeDisc(batch: DiscBatch, index: number, x: number, z: number, radius: number, yaw: number, progress: number, fan: number) {
+    this.dummyObj.position.set(x, 0, z);
+    this.dummyObj.rotation.set(0, yaw, 0);
+    this.dummyObj.scale.set(radius, 1, radius);
+    this.dummyObj.updateMatrix();
+    batch.mesh.setMatrixAt(index, this.dummyObj.matrix);
+    batch.state.setXY(index, progress, fan);
+  }
+
+  private submitDiscs(batch: DiscBatch, count: number, elapsed: number) {
+    batch.mesh.count = count;
+    batch.mesh.visible = count > 0;
+    batch.mesh.material.uniforms.uTime.value = elapsed;
+    batch.mesh.instanceMatrix.needsUpdate = batch.state.needsUpdate = count > 0;
+  }
+
+  private discBatch(material: THREE.ShaderMaterial): DiscBatch {
+    const state = new THREE.InstancedBufferAttribute(new Float32Array(SWARM_CAPACITY * 2), 2).setUsage(THREE.DynamicDrawUsage);
+    const geometry = this.trackGeo(this.slamGeo.clone());
+    geometry.setAttribute('charge', state);
+    const mesh = new THREE.InstancedMesh(geometry, material, SWARM_CAPACITY);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+    mesh.renderOrder = 5;
+    this.telegraphGroup.add(mesh);
+    return { mesh, state };
+  }
+
+  private buildSlamBatch(): DiscBatch {
     const mat = this.trackMat(
       new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
-          uProgress: { value: 0 },
           uTime: { value: 0 },
         },
-        vertexShader: /* glsl */ `
-          varying vec2 vXZ;
-          void main() {
-            vXZ = position.xz;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
+        vertexShader: discVertex,
         fragmentShader: /* glsl */ `
+          ${engravings}
           varying vec2 vXZ;
-          uniform float uProgress;
+          varying float uProgress, uFan;
           uniform float uTime;
           void main() {
             float r = length(vXZ);
-            if (r > 1.0) discard;
-            float prog = clamp(uProgress, 0.0, 1.0);
-
-            // Saturated warm orange-crimson danger perimeter + expanding charge wave
-            float outerHalo = 1.0 - smoothstep(0.02, 0.09, abs(r - 0.95));
-            float outerBorder = 1.0 - smoothstep(0.014, 0.055, abs(r - 0.95));
-            float chargeEdge = 1.0 - smoothstep(0.012, 0.065, abs(r - prog * 0.95));
-            float innerWash = step(r, prog * 0.95) * (0.24 + prog * 0.28);
-            float baseWash = 0.14 * (1.0 - smoothstep(0.92, 1.0, r));
-
-            float ang = atan(vXZ.x, vXZ.y);
-            float ticks = smoothstep(0.65, 0.92, abs(sin(ang * 12.0 - uTime * 3.5)))
-                        * step(0.84, r) * step(r, 0.94) * 0.55;
-
-            float pulse = 0.88 + 0.12 * sin(uTime * (10.0 + prog * 18.0));
-            vec3 deepRed = vec3(0.48, 0.016, 0.011);
-            vec3 dangerOrange = vec3(0.96, 0.085, 0.016);
-            vec3 hotAmber = vec3(1.0, 0.31, 0.035);
-            vec3 col = mix(deepRed, dangerOrange, clamp(innerWash * 2.2 + outerHalo * 0.7, 0.0, 1.0));
-            col = mix(col, hotAmber, clamp(outerBorder * 0.6 + chargeEdge * 0.9 + ticks * 0.6, 0.0, 1.0));
-            float alpha = (baseWash + outerHalo * 0.45 + outerBorder * 0.95 + chargeEdge * 0.88 + innerWash + ticks) * pulse;
-            gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+            float a = polarAngle(vXZ);
+            float border = inside(abs(r-0.916)-0.081);
+            float edge = inside(abs(r-0.964)-0.014);
+            float front = 0.10 + 0.74*uProgress;
+            float charged = inside(r-front);
+            float seam = inside(abs(r-front)-0.010);
+            // Repeating stepped hooks are cut into a broad dark rim.
+            float cell = fract(a*2.54648-uTime*0.19)-0.5;
+            float stepHeight = cell < -0.02 ? 0.886 : 0.920;
+            float glyph = inside(max(abs(r-stepHeight)-0.009,abs(cell)-0.31));
+            glyph = max(glyph,inside(max(abs(cell+0.02)-0.041,abs(r-0.903)-0.021)));
+            float ticks = inside(max(abs(cell-0.40)-0.027,abs(r-0.900)-0.024));
+            vec3 col = mix(vec3(0.50,0.16,0.06),ink,border);
+            col = mix(col,ember,max(glyph,ticks));
+            col = mix(col,amber,max(edge,seam)*mix(0.75,1.0,uProgress));
+            float alpha = max(max(border*0.95, seam*0.88),0.075+charged*0.16);
+            gl_FragColor = vec4(col,alpha*inside(r-0.998));
           }
         `,
       }),
     );
-    const mesh = new THREE.Mesh(this.slamGeo, mat);
-    mesh.visible = false;
-    mesh.renderOrder = 5;
-    this.telegraphGroup.add(mesh);
-
-    const slot = { mesh, mat };
-    this.slamPool.push(slot);
-    return slot;
+    return this.discBatch(mat);
   }
-
   private allocateLaserSlot(): LaserTelegraphSlot {
     const group = new THREE.Group();
     group.visible = false;
@@ -559,35 +611,37 @@ export class EnemyVisualPool {
       new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
+        side: THREE.FrontSide,
+        blending: THREE.NormalBlending,
         uniforms: {
           uProgress: { value: 0 },
           uTime: { value: 0 },
         },
         vertexShader: /* glsl */ `
           varying vec2 vUv;
+          varying vec3 vNormalV, vView;
           void main() {
             vUv = uv;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            vec4 mv = modelViewMatrix * vec4(position,1.0);
+            vNormalV = normalMatrix * normal;
+            vView = -mv.xyz;
+            gl_Position = projectionMatrix * mv;
           }
         `,
         fragmentShader: /* glsl */ `
+          ${engravings}
           varying vec2 vUv;
+          varying vec3 vNormalV, vView;
           uniform float uProgress;
           uniform float uTime;
           void main() {
-            float prog = clamp(uProgress, 0.0, 1.0);
-            float strobe = prog > 0.78
-              ? (sin(uTime * 48.0) * 0.25 + 0.85)
-              : (sin(uTime * 22.0 - vUv.y * 18.0) * 0.2 + 0.8);
-            vec3 warnAmber = vec3(1.0, 0.62, 0.12);
-            vec3 dangerRed = vec3(1.0, 0.18, 0.08);
-            vec3 hotWhite = vec3(1.0, 0.94, 0.85);
-            vec3 col = mix(warnAmber, dangerRed, smoothstep(0.15, 0.65, prog));
-            col = mix(col, hotWhite, smoothstep(0.82, 0.98, prog));
-            float alpha = (0.62 + prog * 0.38) * strobe;
-            gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+            float face = max(0.0,dot(normalize(vNormalV+vec3(1e-5)),normalize(vView+vec3(1e-5))));
+            float pulse = 0.5+0.5*cos(vUv.y*38.0-uTime*16.0);
+            float core = smoothstep(0.60,0.88,face);
+            float lock = smoothstep(0.65,0.98,uProgress);
+            vec3 shell = mix(ink,ember,smoothstep(0.14,0.52,face));
+            vec3 filament = mix(amber,vec3(3.4,2.4,1.2),lock);
+            gl_FragColor = vec4(mix(shell,filament,core*(0.78+0.22*pulse)),0.85+0.15*lock);
           }
         `,
       }),
@@ -602,32 +656,29 @@ export class EnemyVisualPool {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
+        forceSinglePass: true,
+        blending: THREE.NormalBlending,
         uniforms: {
           uProgress: { value: 0 },
           uTime: { value: 0 },
         },
-        vertexShader: /* glsl */ `
-          varying vec2 vXZ;
-          void main() {
-            vXZ = position.xz;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
+        vertexShader: discVertex,
         fragmentShader: /* glsl */ `
+          ${engravings}
           varying vec2 vXZ;
           uniform float uProgress;
           uniform float uTime;
           void main() {
             float r = length(vXZ);
             if (r > 1.0) discard;
-            float shrinkR = mix(0.95, 0.22, clamp(uProgress, 0.0, 1.0));
-            float ringA = 1.0 - smoothstep(0.015, 0.07, abs(r - 0.92));
-            float ringB = 1.0 - smoothstep(0.015, 0.07, abs(r - shrinkR));
-            float crossH = (1.0 - smoothstep(0.01, 0.06, min(abs(vXZ.x), abs(vXZ.y)))) * step(r, 0.92);
-            vec3 col = mix(vec3(1.0, 0.58, 0.14), vec3(1.0, 0.18, 0.08), uProgress);
-            float alpha = ringA * 0.8 + ringB * 0.95 + crossH * 0.6;
-            gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+            float a = uTime*0.68 + uProgress*0.45;
+            vec2 p = abs(mat2(cos(a),sin(a),-sin(a),cos(a))*vXZ);
+            float size = mix(0.67,0.39,uProgress);
+            float bracket = max(abs(max(p.x,p.y)-size),size*0.58-min(p.x,p.y));
+            float center = abs(vXZ.x)+abs(vXZ.y);
+            float backing = max(inside(bracket-0.084),inside(center-0.15));
+            float face = max(inside(bracket-0.033),inside(center-0.068));
+            gl_FragColor = vec4(mix(ink,mix(ember,amber,uProgress),face),backing);
           }
         `,
       }),
@@ -648,40 +699,39 @@ export class EnemyVisualPool {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
           uTime: { value: 0 },
         },
         vertexShader: /* glsl */ `
+          ${groundProjection}
           attribute float progress;
           varying float vProgress;
           varying vec2 vUv;
           void main() {
             vProgress = progress;
             vUv = uv;
-            gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+            gl_Position = projectWarning(modelMatrix * instanceMatrix * vec4(position, 1.0));
           }
         `,
         fragmentShader: /* glsl */ `
+          ${engravings}
           varying float vProgress;
           varying vec2 vUv;
           uniform float uTime;
           void main() {
-            // vUv.x across width [0..1], vUv.y along forward length [0..1]
-            float edge = 1.0 - smoothstep(0.02, 0.11, min(vUv.x, 1.0 - vUv.x));
-            float tipFade = 1.0 - smoothstep(0.88, 1.0, vUv.y);
-            // Saturated warm danger chevron stripes racing down the lane
-            float chevron = fract(vUv.y * 5.0 - abs(vUv.x - 0.5) * 2.2 - uTime * 3.8);
-            float chevBand = smoothstep(0.32, 0.5, chevron) * (1.0 - smoothstep(0.5, 0.68, chevron));
-            float fillMask = step(1.0 - vUv.y, clamp(vProgress, 0.0, 1.0));
-
-            vec3 darkDanger = vec3(0.58, 0.09, 0.06);
-            vec3 warmOrange = vec3(1.0, 0.34, 0.09);
-            vec3 brightAmber = vec3(1.0, 0.76, 0.18);
-            vec3 col = mix(darkDanger, warmOrange, clamp(0.35 + fillMask * 0.45 + edge * 0.5, 0.0, 1.0));
-            col = mix(col, brightAmber, clamp(chevBand * 0.85 + edge * 0.4, 0.0, 1.0));
-            float alpha = (0.24 + edge * 0.82 + chevBand * 0.62 + fillMask * 0.34) * tipFade;
-            gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+            float along = 1.0-vUv.y;
+            float x = abs(vUv.x-0.5);
+            float width = mix(0.34,0.47,along)*(1.0-smoothstep(0.78,1.0,along));
+            float d = x-width;
+            float outline = inside(d);
+            float rail = inside(abs(d+0.079)-0.027);
+            float wave = abs(fract(along*4.6+x*1.30-uTime*(1.9+vProgress))-0.5);
+            float arrows = inside(wave-0.095)*inside(d+0.14);
+            vec3 col = mix(ink,ember,rail);
+            col = mix(col,amber,arrows);
+            gl_FragColor = vec4(col,outline*max(0.28+vProgress*0.15,max(inside(-d-0.105),arrows)*0.95));
           }
         `,
       }),
@@ -695,52 +745,50 @@ export class EnemyVisualPool {
     return mesh;
   }
 
-  private allocateVolleySlot(): VolleyTelegraphSlot {
+  private buildVolleyBatch(): DiscBatch {
     const mat = this.trackMat(
       new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
-          uProgress: { value: 0 },
           uTime: { value: 0 },
         },
-        vertexShader: /* glsl */ `
-          varying vec2 vXZ;
-          void main() {
-            vXZ = position.xz;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
+        vertexShader: discVertex,
         fragmentShader: /* glsl */ `
+          ${engravings}
           varying vec2 vXZ;
-          uniform float uProgress;
+          varying float uProgress, uFan;
           uniform float uTime;
           void main() {
             float r = length(vXZ);
-            if (r > 1.0 || r < 0.15) discard;
-            float ang = atan(vXZ.x, vXZ.y);
-            // 8 radial warm saturated projectile warning lanes + inner sigil ring
-            float spoke = pow(max(0.0001, abs(cos(ang * 4.0))), 22.0);
-            float travel = (1.0 - smoothstep(0.0, 0.08, abs(r - clamp(uProgress, 0.0, 1.0)))) * spoke;
-            float innerRing = 1.0 - smoothstep(0.012, 0.045, abs(r - 0.26));
-            float outerDots = spoke * (1.0 - smoothstep(0.015, 0.065, abs(r - 0.92)));
-
-            vec3 col = mix(vec3(0.96, 0.26, 0.08), vec3(1.0, 0.74, 0.16), travel + outerDots);
-            float alpha = spoke * (1.0 - r * 0.42) * 0.56 + travel * 0.95 + innerRing * 0.78 + outerDots * 0.9;
-            gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+            float angle = polarAngle(vXZ);
+            float interval = mix(0.78539816,0.19,uFan);
+            float spoke = floor(angle/interval+0.5);
+            float offset = angle-spoke*interval;
+            float across = abs(sin(offset))*r;
+            float along = cos(offset)*r;
+            float span = mix(0.052,0.034,uFan);
+            float width = span*mix(0.74,1.0,smoothstep(0.22,0.78,along))*(1.0-smoothstep(0.80,0.985,along));
+            float d = across-width;
+            float gate = inside(0.22-along)*inside(along-0.985)*(uFan<0.5 ? 1.0 : step(abs(spoke),3.0));
+            float lane = inside(d)*gate;
+            float rail = inside(abs(d+0.012)-0.005)*gate;
+            float wave = abs(fract(along*4.8 + across*6.8-uTime*1.42)-0.5);
+            float ticks = inside(wave-0.11)*inside(d+0.015)*gate;
+            float diamond = abs(vXZ.x)+abs(vXZ.y);
+            float base = inside(abs(diamond-0.24)-0.042);
+            float sigil = inside(abs(diamond-0.24)-0.011);
+            vec3 color = mix(ink,ember,max(rail,sigil));
+            color = mix(color,amber,ticks*(0.72+0.28*uProgress));
+            gl_FragColor = vec4(color,max(base*0.93,lane*(0.68+0.30*max(rail,ticks))));
           }
         `,
       }),
     );
-    const mesh = new THREE.Mesh(this.slamGeo, mat);
-    mesh.visible = false;
-    mesh.renderOrder = 5;
-    this.telegraphGroup.add(mesh);
-
-    const slot = { mesh, mat };
-    this.volleyPool.push(slot);
-    return slot;
+    return this.discBatch(mat);
   }
+
 }

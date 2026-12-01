@@ -59,6 +59,12 @@ test('renders a nonblank interactive game canvas', async ({ page }, testInfo) =>
   const sample = await sampleCanvas(page);
   expect(sample, JSON.stringify(sample)).toMatchObject({ ok: true });
 
+  // Begin an active run from the title screen via real user interaction
+  const startButton = page.locator('button[data-action="start"]');
+  await expect(startButton).toBeVisible();
+  await startButton.click();
+  await page.waitForFunction(() => document.body.getAttribute('data-ws-phase') === 'playing');
+
   const before = await page.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__?.player.position.z ?? 0);
 
   if (testInfo.project.name.includes('mobile')) {

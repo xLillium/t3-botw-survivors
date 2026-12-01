@@ -255,18 +255,28 @@ const META_ICONS: Record<MetaUpgradeId, string> = {
 const HEART_PATH =
   'M24 42 C10 32 4 24 4 16 C4 9.5 9 5 15 5 C19 5 22.4 7.2 24 10.5 C25.6 7.2 29 5 33 5 C39 5 44 9.5 44 16 C44 24 38 32 24 42 Z';
 const HEART_LEFT_HALF = 'M24 42 C10 32 4 24 4 16 C4 9.5 9 5 15 5 C19 5 22.4 7.2 24 10.5 Z';
-const HEART_SHINE = 'M10.5 15.5 C10.5 12 12.6 9.8 15.6 9.6';
+/** Inner crimson shade hugging the right lobe and the point (kept inside the outline). */
+const HEART_SHADE = 'M38.6 13.4 C40 19.6 36.6 27 24 37.4';
+const HEART_SHADE_HALF = 'M23.2 36.6 C16 31 11.6 26.6 9.4 22.4';
+const RUBY_DEEP = '#A3202F';
+const OBSIDIAN_RIM = '#2A1215';
 
 export type HeartFill = 'full' | 'half' | 'empty';
 
+/** Glossy ruby Heart Container: dark rim, crimson body, inner shade and a crisp specular. */
 export function heartIcon(fill: HeartFill): string {
-  const base = `<path d="${HEART_PATH}" fill="rgba(24,14,16,0.62)" stroke="${IVORY}" stroke-opacity="${fill === 'empty' ? 0.55 : 0.95}" stroke-width="2.6" stroke-linejoin="round"/>`;
-  if (fill === 'empty') return svg(base, 'ws-ic ws-heart-svg');
-  const red =
+  const vessel = `<path d="${HEART_PATH}" fill="rgba(20,12,14,0.66)" stroke="${OBSIDIAN_RIM}" stroke-width="4.6" stroke-linejoin="round"/>`;
+  const rim = (opacity: number): string =>
+    `<path d="${HEART_PATH}" fill="none" stroke="${IVORY}" stroke-opacity="${opacity}" stroke-width="1.9" stroke-linejoin="round"/>`;
+  if (fill === 'empty') return svg(vessel + rim(0.5), 'ws-ic ws-heart-svg');
+  const specular =
+    `<ellipse cx="13.6" cy="13.2" rx="4.6" ry="2.7" transform="rotate(-38 13.6 13.2)" fill="#FFFFFF" opacity=".82"/>` +
+    `<circle cx="19.4" cy="9.6" r="1.25" fill="#FFFFFF" opacity=".7"/>`;
+  const body =
     fill === 'full'
-      ? `<path d="${HEART_PATH}" fill="${RED}" stroke="${IVORY}" stroke-width="2.6" stroke-linejoin="round"/>`
-      : `${base}<path d="${HEART_LEFT_HALF}" fill="${RED}"/><path d="${HEART_PATH}" fill="none" stroke="${IVORY}" stroke-width="2.6" stroke-linejoin="round"/>`;
-  return svg(red + line(HEART_SHINE, '#FFFFFF', 2.6, ' opacity=".55"'), 'ws-ic ws-heart-svg');
+      ? `<path d="${HEART_PATH}" fill="${RED}"/>` + line(HEART_SHADE, RUBY_DEEP, 5.2, ' opacity=".7"')
+      : `<path d="${HEART_LEFT_HALF}" fill="${RED}"/>` + line(HEART_SHADE_HALF, RUBY_DEEP, 4.4, ' opacity=".6"');
+  return svg(vessel + body + specular + rim(0.92), 'ws-ic ws-heart-svg');
 }
 
 /* ------------------------------------------------------------------ */
@@ -352,6 +362,16 @@ export const ICONS = {
       `<path d="M24 33.5 L21.6 41 H26.4 Z" fill="${CYAN}" opacity=".55"/>`,
   ),
   close: svg(line('M13 13 L35 35 M35 13 L13 35', IVORY, 3.2)),
+  /** Hero Animation Studio: Aelion bust on a turntable plinth with motion arcs. */
+  studio: svg(
+    `<circle cx="24" cy="13.5" r="6" fill="${IVORY}"/>` +
+      `<path d="M13 33.5 C13 25.6 18 21.5 24 21.5 C30 21.5 35 25.6 35 33.5 Z" fill="#3E7FB8" stroke="${IVORY}" stroke-width="1.6" stroke-linejoin="round"/>` +
+      `<path d="M20.4 22.4 L24 27.4 L27.6 22.4" fill="none" stroke="${RED}" stroke-width="2.2" stroke-linejoin="round"/>` +
+      `<ellipse cx="24" cy="38" rx="15" ry="4.2" fill="none" stroke="${GOLD}" stroke-width="2"/>` +
+      line('M5.5 26 C4.4 20.6 6 15.6 9.4 12.2', CYAN, 2) +
+      line('M42.5 26 C43.6 20.6 42 15.6 38.6 12.2', CYAN, 2) +
+      `<path d="M38.6 12.2 L39.6 16.6 L35 15.6 Z" fill="${CYAN}"/>`,
+  ),
 } as const;
 
 export function weaponIcon(id: WeaponId): string {
@@ -361,7 +381,6 @@ export function weaponIcon(id: WeaponId): string {
 export function blessingIcon(id: BlessingId): string {
   return svg(BLESSING_ICONS[id] ?? BLESSING_ICONS.swiftleaf_feather, `ws-ic ws-ic--${id}`);
 }
-
 
 export function enemyIcon(kind: EnemyKind): string {
   return svg(ENEMY_ICONS[kind] ?? ENEMY_ICONS.chuchu, `ws-ic ws-ic--${kind}`);

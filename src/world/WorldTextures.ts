@@ -6,8 +6,14 @@ import { createSeededRandom } from '../utils/random';
  * weathered limestone ruins, ancient clay amphorae, and soft contact shadows.
  */
 
+export const MEADOW_TRAILS = [-Math.PI * 0.75, -Math.PI * 0.25, Math.PI * 0.5];
+
+export function meadowTrailAngle(direction: number, radius: number): number {
+  return direction + Math.sin((radius - 10) * 0.17) * Math.sin((radius - 22) * 0.12) * 0.11;
+}
+
 export function createMeadowTerrainTexture(): THREE.CanvasTexture {
-  const size = 1024;
+  const size = 2048;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -19,7 +25,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   const rng = createSeededRandom(42077);
   const cx = size * 0.5;
   const cy = size * 0.5;
-  // UV maps [-64..64] meters across [0..1024] pixels -> 8 px per meter
+  // Paint in world metres with positive Z pointing down the canvas.
   const pxPerMeter = size / 128;
 
   // 1. Base BotW Ranch Ruins meadow gradient (warm yellow-green + ochre, mid-low saturation)
@@ -91,38 +97,43 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // 4. Warm ochre dirt & ancient flagstone trails toward the 3 Shrine directions
-  // Typical cardinal shrine directions: NW (-2.35 rad), NE (-0.78 rad), South (1.57 rad)
-  const pathAngles = [-Math.PI * 0.75, -Math.PI * 0.25, Math.PI * 0.5];
-  for (const baseAng of pathAngles) {
-    for (let step = 0; step < 38; step++) {
-      const t = step / 37;
-      const distM = 10.2 + t * 28.0;
-      const meander = Math.sin(t * Math.PI * 2.2 + baseAng) * 0.09;
-      const ang = baseAng + meander;
-      const px = cx + Math.cos(ang) * distM * pxPerMeter;
-      const py = cy + Math.sin(ang) * distM * pxPerMeter;
-      const widthPx = (3.1 - t * 0.7 + Math.sin(step * 1.3) * 0.28) * pxPerMeter;
-
-      const dirtGrad = ctx.createRadialGradient(px, py, widthPx * 0.15, px, py, widthPx);
-      dirtGrad.addColorStop(0.0, 'rgba(156, 122, 74, 0.64)');
-      dirtGrad.addColorStop(0.55, 'rgba(146, 116, 72, 0.36)');
-      dirtGrad.addColorStop(1.0, 'rgba(138, 114, 70, 0)');
-      ctx.fillStyle = dirtGrad;
-      ctx.beginPath();
-      ctx.arc(px, py, widthPx, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Scattered weathered path cobblestones
-      if (step % 2 === 0) {
-        const sx = px + (rng() - 0.5) * widthPx * 0.65;
-        const sy = py + (rng() - 0.5) * widthPx * 0.65;
-        ctx.fillStyle = 'rgba(176, 162, 132, 0.40)';
-        ctx.beginPath();
-        ctx.ellipse(sx, sy, 4.2 + rng() * 3.5, 2.8 + rng() * 2.4, rng() * Math.PI, 0, Math.PI * 2);
-        ctx.fill();
+  // A continuous broken-edged ribbon with dry wheel tracks and exposed aggregate.
+  for (const direction of MEADOW_TRAILS) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(pxPerMeter, pxPerMeter);
+    const trail = new Path2D();
+    for (const side of [-1, 1]) {
+      for (let i = 0; i <= 88; i++) {
+        const r = 9 + (side < 0 ? i : 88 - i) * 0.42;
+        const a = meadowTrailAngle(direction, r);
+        const w = side * (1.72 + 0.38 * Math.sin(r * 0.53 + direction) + rng() * 0.44);
+        const x = Math.cos(a) * r - Math.sin(a) * w;
+        const z = Math.sin(a) * r + Math.cos(a) * w;
+        if (side < 0 && i === 0) trail.moveTo(x, z);
+        else trail.lineTo(x, z);
       }
     }
+    trail.closePath();
+    ctx.fillStyle = 'rgba(161,133,89,0.51)';
+    ctx.fill(trail);
+    ctx.clip(trail);
+    for (let i = 0; i < 1450; i++) {
+      const r = 9 + rng() * 38;
+      const a = meadowTrailAngle(direction, r);
+      const offset = (rng() - 0.5) * 5;
+      const x = r * Math.cos(a) - offset * Math.sin(a);
+      const z = r * Math.sin(a) + offset * Math.cos(a);
+      const rut = Math.abs(Math.abs(offset) - 0.72) < 0.28;
+      ctx.strokeStyle = rut ? 'rgba(196,162,112,.40)' : i % 3 ? 'rgba(113,94,63,.19)' : 'rgba(193,175,134,.40)';
+      const len = 0.08 + rng() * (rut ? 1.15 : 0.48);
+      ctx.lineWidth = 0.024 + rng() * 0.105;
+      ctx.beginPath();
+      ctx.moveTo(x, z);
+      ctx.lineTo(x + Math.cos(a + 0.19) * len, z + Math.sin(a + 0.19) * len);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // 5. Outer Cliff Rim Limestone & Moss Border (radius 44..64m)
@@ -149,8 +160,19 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
     ctx.fillStyle =
       i % 3 === 0 ? 'rgba(106, 146, 68, 0.42)' : 'rgba(182, 174, 152, 0.34)';
     ctx.beginPath();
-    ctx.ellipse(rx, ry, 8 + rng() * 12, 4 + rng() * 7, ang + Math.PI * 0.5, 0, Math.PI * 2);
+    const w = 9 + rng() * 19;
+    const h = 2 + rng() * 4;
+    ctx.save();
+    ctx.translate(rx, ry);
+    ctx.rotate(ang + Math.PI * 0.5);
+    ctx.moveTo(-w, h);
+    ctx.lineTo(-w * .64, -h * .32);
+    ctx.lineTo(w * .29, -h);
+    ctx.lineTo(w, -h * .44);
+    ctx.lineTo(w * .40, h * .19);
+    ctx.closePath();
     ctx.fill();
+    ctx.restore();
   }
 
   // 6. Central Ancient Sun Dial Mosaic Plaza (radius ~10.6m at origin)
@@ -166,100 +188,106 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   ctx.arc(cx, cy, plazaR * 1.18, 0, Math.PI * 2);
   ctx.fill();
 
-  // Main warm weathered limestone disc (calmer mid-value so combat VFX & telegraphs pop)
-  const stoneGrad = ctx.createRadialGradient(cx - 10, cy - 10, 4, cx, cy, plazaR);
-  stoneGrad.addColorStop(0.0, '#c8ba98');
-  stoneGrad.addColorStop(0.58, '#b6a786');
-  stoneGrad.addColorStop(0.88, '#a49678');
-  stoneGrad.addColorStop(1.0, '#8d7f63');
-  ctx.fillStyle = stoneGrad;
-  ctx.beginPath();
-  ctx.arc(cx, cy, plazaR * 0.96, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Radial masonry joint seams
-  ctx.strokeStyle = 'rgba(116, 106, 86, 0.42)';
-  ctx.lineWidth = 1.5;
-  const ringRadii = [0.24, 0.46, 0.68, 0.86, 0.95];
-  for (const rr of ringRadii) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, plazaR * rr, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  for (let s = 0; s < 24; s++) {
-    const a = (s / 24) * Math.PI * 2;
-    const inner = s % 2 === 0 ? plazaR * 0.24 : plazaR * 0.46;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
-    ctx.lineTo(cx + Math.cos(a) * plazaR * 0.95, cy + Math.sin(a) * plazaR * 0.95);
-    ctx.stroke();
-  }
-
-  // Burnished Gold Inlay Sun-Dial Compass Star (8-pointed Hylian sun motif)
   ctx.save();
   ctx.translate(cx, cy);
+  ctx.scale(pxPerMeter, pxPerMeter);
+  ctx.fillStyle = '#7d7962';
+  ctx.beginPath();
+  ctx.arc(0, 0, 10.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Stagger the joints by course. Each stone gets a shallow sunward bevel,
+  // mineral strokes, occasional hairline fissures and lichen following its edge.
+  const courses = [0.02, 1.92, 3.08, 4.55, 6.05, 7.68, 9.24, 10.12];
+  const blocks = [6, 12, 16, 20, 24, 28, 32];
+  const stone = ['#b2a689', '#b9ab8e', '#afa385', '#b6a98a', '#bcb095', '#b4aa90'];
+  for (let row = 0; row < blocks.length; row++) {
+    const n = blocks[row];
+    const step = Math.PI * 2 / n;
+    for (let i = 0; i < n; i++) {
+      const a = (i + (row % 2) * 0.48) * step + 0.073 * row;
+      const mid = a + step * 0.5;
+      const r0 = courses[row] + 0.022;
+      const r1 = courses[row + 1] - 0.023 - (row === 6 ? rng() * 0.13 : 0);
+      const gap = 0.022 / ((r0 + r1) * 0.5);
+      const slab = new Path2D();
+      slab.arc(0, 0, r1, a + gap, a + step - gap);
+      slab.arc(0, 0, r0, a + step - gap, a + gap, true);
+      slab.closePath();
+      ctx.save();
+      ctx.clip(slab);
+      ctx.fillStyle = stone[Math.floor(rng() * stone.length)];
+      ctx.fill(slab);
+      ctx.save();
+      ctx.translate(0.048, 0.065);
+      ctx.strokeStyle = 'rgba(236,221,186,.8)';
+      ctx.lineWidth = 0.09;
+      ctx.stroke(slab);
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(96,85,65,.48)';
+      ctx.lineWidth = 0.055;
+      ctx.stroke(slab);
+      for (let j = 0; j < 46; j++) {
+        const rad = r0 + rng() * (r1 - r0);
+        const ang = a + rng() * step;
+        const x = rad * Math.cos(ang), z = rad * Math.sin(ang);
+        ctx.strokeStyle = j % 3 ? 'rgba(233,219,182,.24)' : 'rgba(120,115,91,.31)';
+        ctx.lineWidth = 0.015 + rng() * 0.05;
+        ctx.beginPath();
+        ctx.moveTo(x, z);
+        ctx.lineTo(x + 0.04 + rng() * 0.45, z - rng() * 0.10);
+        ctx.stroke();
+      }
+      if (rng() < 0.2) {
+        ctx.save();
+        ctx.rotate(mid);
+        ctx.beginPath();
+        ctx.moveTo(r1, 0);
+        ctx.lineTo(r1 - 0.22, -0.07);
+        ctx.lineTo(r1 - 0.36, -0.05);
+        ctx.lineTo(r1 - 0.49, -0.19);
+        ctx.lineWidth = 0.026;
+        ctx.strokeStyle = '#8e8974';
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (row > 2 && rng() < (row === 6 ? 0.72 : 0.20)) {
+        const start = mid - rng() * step * 0.4;
+        for (let j = 0; j < 38; j++) {
+          const ang = start + rng() * step * 0.36;
+          const rad = r1 - rng() * rng() * 0.21;
+          ctx.fillStyle = j % 4 ? 'rgba(111,118,74,.68)' : 'rgba(152,149,91,.65)';
+          ctx.fillRect(Math.cos(ang) * rad, Math.sin(ang) * rad, 0.045 + rng() * 0.12, 0.045);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  // Worn brass surveying points inlaid flush with the stone.
   for (let i = 0; i < 8; i++) {
     ctx.save();
-    ctx.rotate((i * Math.PI) / 4);
-    const isCardinal = i % 2 === 0;
-    const tipLen = plazaR * (isCardinal ? 0.84 : 0.64);
-    const halfW = plazaR * (isCardinal ? 0.095 : 0.065);
-    ctx.fillStyle = isCardinal ? '#ddb04a' : '#c99b3b';
-    ctx.beginPath();
-    ctx.moveTo(0, -plazaR * 0.16);
-    ctx.lineTo(halfW, -plazaR * 0.34);
-    ctx.lineTo(0, -tipLen);
-    ctx.lineTo(-halfW, -plazaR * 0.34);
-    ctx.closePath();
-    ctx.fill();
+    ctx.rotate(i * Math.PI / 4);
+    const tip = i % 2 ? 5.85 : 8.86;
+    const w = i % 2 ? 0.26 : 0.41;
+    for (const side of [-1, 1]) {
+      ctx.fillStyle = side < 0 ? '#b49a65' : '#cdb785';
+      ctx.beginPath();
+      ctx.moveTo(0, -2.02);
+      ctx.lineTo(w * side, -3.64);
+      ctx.lineTo(0, -tip);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.restore();
   }
-
-  // Gold concentric inlay bands
-  ctx.strokeStyle = '#e2b64e';
-  ctx.lineWidth = 3.2;
-  ctx.beginPath();
-  ctx.arc(0, 0, plazaR * 0.69, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.arc(0, 0, plazaR * 0.33, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Subtle glowing Turquoise Sheikah/Zonai rune channels inside the mosaic
-  ctx.strokeStyle = 'rgba(72, 232, 214, 0.82)';
-  ctx.lineWidth = 2.0;
-  ctx.beginPath();
-  ctx.arc(0, 0, plazaR * 0.51, 0, Math.PI * 2);
-  ctx.stroke();
-
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * Math.PI * 2;
-    ctx.fillStyle = 'rgba(84, 244, 226, 0.85)';
-    ctx.beginPath();
-    ctx.arc(Math.cos(a) * plazaR * 0.51, Math.sin(a) * plazaR * 0.51, 2.5, 0, Math.PI * 2);
-    ctx.fill();
-  }
   ctx.restore();
-
-  // Creeping emerald moss tufts nibbling over outer plaza stones for organic age
-  for (let i = 0; i < 28; i++) {
-    const a = rng() * Math.PI * 2;
-    const r = plazaR * (0.76 + rng() * 0.22);
-    const mx = cx + Math.cos(a) * r;
-    const my = cy + Math.sin(a) * r;
-    ctx.fillStyle = 'rgba(104, 158, 62, 0.55)';
-    ctx.beginPath();
-    ctx.ellipse(mx, my, 3 + rng() * 6, 2.5 + rng() * 4.5, rng() * Math.PI, 0, Math.PI * 2);
-    ctx.fill();
-  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
   tex.needsUpdate = true;
   return tex;
 }
@@ -291,7 +319,11 @@ export function createRuinsStoneTexture(): THREE.CanvasTexture {
           ? 'rgba(156, 148, 128, 0.32)'
           : 'rgba(130, 148, 100, 0.22)';
     ctx.beginPath();
-    ctx.ellipse(x, y, w, h, rng() * 0.6, 0, Math.PI * 2);
+    ctx.moveTo(x - w, y);
+    ctx.bezierCurveTo(x - w * 0.4, y - h * 0.45, x + w * 0.45, y - h, x + w, y - h * 0.62);
+    ctx.lineTo(x + w * 0.54, y - h * 0.14);
+    ctx.lineTo(x - w * 0.62, y + h * 0.27);
+    ctx.closePath();
     ctx.fill();
   }
 
@@ -315,7 +347,7 @@ export function createRuinsStoneTexture(): THREE.CanvasTexture {
 
   // Mossy base & crown tinting
   const mossTop = ctx.createLinearGradient(0, 0, 0, 58);
-  mossTop.addColorStop(0, 'rgba(98, 152, 62, 0.62)');
+  mossTop.addColorStop(0, 'rgba(105, 121, 82, 0.24)');
   mossTop.addColorStop(1, 'rgba(98, 152, 62, 0)');
   ctx.fillStyle = mossTop;
   ctx.fillRect(0, 0, size, 58);

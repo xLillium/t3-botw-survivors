@@ -18,8 +18,15 @@
   --ws-cyan: #4ce8d6;
   --ws-cyan-glow: rgba(76, 232, 214, 0.5);
   --ws-red: #e94b4b;
+  --ws-ruby-deep: #7d1622;
   --ws-green: #69e065;
+  --ws-emerald: #79e0a0;
   --ws-amber: #f2b33d;
+  /* Obsidian-slate surfaces: opaque enough to read over sunlit WebGL without backdrop blur */
+  --ws-obsidian: linear-gradient(180deg, rgba(27, 35, 41, 0.9), rgba(12, 17, 21, 0.92));
+  --ws-obsidian-round: radial-gradient(circle at 50% 30%, rgba(40, 51, 59, 0.94), rgba(12, 17, 21, 0.94) 72%);
+  --ws-strip: linear-gradient(90deg, transparent, rgba(12, 17, 21, 0.68) 20%, rgba(12, 17, 21, 0.68) 80%, transparent);
+  --ws-hairline: linear-gradient(90deg, transparent, rgba(229, 188, 94, 0.6) 25%, rgba(229, 188, 94, 0.6) 75%, transparent);
   --ws-display: 'Cinzel', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif;
   --ws-body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --ws-diamond: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M4 0L8 4L4 8L0 4Z' fill='%23E5BC5E'/%3E%3C/svg%3E");
@@ -59,6 +66,19 @@
   display: none !important;
 }
 
+[data-ws-reduced-motion='true'] .ws-ui,
+[data-ws-reduced-motion='true'] .ws-ui *,
+[data-ws-reduced-motion='true'] #touch-controls,
+[data-ws-reduced-motion='true'] #touch-controls * {
+  transition: none !important;
+  animation: none !important;
+}
+
+[data-ws-reduced-motion='true'] .ws-banner.is-shown {
+  opacity: 1;
+  transform: translateY(0);
+}
+
 .ws-ui h1,
 .ws-ui h2,
 .ws-ui h3,
@@ -95,11 +115,6 @@
   letter-spacing: 0.04em;
   line-height: 1;
   white-space: nowrap;
-}
-
-/* Legacy scaffold HUD is superseded once WILDSONG UI mounts. */
-body[data-ws-ui] #hud {
-  display: none !important;
 }
 
 /* Touch controls only during live play. */
@@ -141,7 +156,8 @@ body[data-ws-ui-hidden='true'] #touch-controls {
     visibility 0s linear 0s;
 }
 
-.ws-ui[data-phase='title'] .ws-title,
+/* Title and HUD wrappers stay click-through (their controls opt in); true dialogs
+   capture the pointer so taps never fall through to the canvas. */
 .ws-ui[data-phase='levelup'] .ws-levelup,
 .ws-ui[data-phase='paused'] .ws-pause,
 .ws-ui[data-phase='victory'] .ws-end,
@@ -192,12 +208,10 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   border-radius: 6px;
   background:
     radial-gradient(120% 70% at 50% 0%, rgba(76, 232, 214, 0.07), transparent 60%),
-    linear-gradient(180deg, rgba(26, 34, 40, 0.92), rgba(13, 18, 22, 0.94));
+    linear-gradient(180deg, rgba(26, 34, 40, 0.97), rgba(13, 18, 22, 0.97));
   box-shadow:
     0 24px 70px rgba(0, 0, 0, 0.45),
     inset 0 1px 0 rgba(245, 238, 219, 0.08);
-  -webkit-backdrop-filter: blur(10px) saturate(1.1);
-  backdrop-filter: blur(10px) saturate(1.1);
 }
 
 /* Diamond filigree corners */
@@ -235,7 +249,7 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   border: 1px solid var(--ws-gold-line);
   border-radius: 3px;
   color: var(--ws-ivory);
-  background: rgba(17, 23, 28, 0.62);
+  background: var(--ws-obsidian);
   font-family: var(--ws-display);
   font-size: 0.98rem;
   font-weight: 600;
@@ -246,8 +260,6 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   cursor: pointer;
   pointer-events: auto;
   touch-action: manipulation;
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
   transition:
     transform 0.18s ease,
     box-shadow 0.22s ease,
@@ -308,6 +320,7 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 
 .ws-btn:focus-visible,
 .ws-icon-btn:focus-visible,
+.ws-title__link:focus-visible,
 .ws-card:focus-visible {
   outline: 2px solid var(--ws-cyan);
   outline-offset: 3px;
@@ -345,7 +358,56 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 }
 
 .ws-btn--ghost:hover {
-  background: rgba(23, 32, 38, 0.78);
+  background: linear-gradient(180deg, rgba(36, 46, 53, 0.94), rgba(16, 22, 27, 0.94));
+}
+
+/* Gilded crest CTA: gold plate inside a dark gap and an outer gold hairline,
+   with the diamond finials riding on that outer line. */
+.ws-btn--crest {
+  min-width: 288px;
+  min-height: 54px;
+  padding: 12px 34px;
+  font-size: 1.02rem;
+  letter-spacing: 0.18em;
+  box-shadow:
+    0 0 0 3px rgba(12, 16, 20, 0.62),
+    0 0 0 4px rgba(246, 220, 150, 0.62),
+    0 12px 30px rgba(0, 0, 0, 0.32),
+    0 0 26px rgba(229, 188, 94, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    inset 0 -2px 0 rgba(120, 82, 22, 0.4);
+}
+
+.ws-btn--crest::before {
+  left: -9px;
+}
+
+.ws-btn--crest::after {
+  right: -9px;
+}
+
+.ws-btn--crest:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 3px rgba(12, 16, 20, 0.62),
+    0 0 0 4px rgba(255, 243, 207, 0.9),
+    0 14px 34px rgba(0, 0, 0, 0.34),
+    0 0 34px rgba(246, 220, 150, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    inset 0 -2px 0 rgba(120, 82, 22, 0.4);
+}
+
+.ws-btn--crest:active {
+  transform: translateY(1px) scale(0.985);
+  box-shadow:
+    0 0 0 3px rgba(12, 16, 20, 0.62),
+    0 0 0 4px rgba(246, 220, 150, 0.7),
+    0 4px 14px rgba(0, 0, 0, 0.3),
+    inset 0 2px 6px rgba(120, 82, 22, 0.45);
+}
+
+.ws-btn--crest:focus-visible {
+  outline-offset: 7px;
 }
 
 /* ---------------------------------------------------------------------
@@ -358,7 +420,7 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: calc(var(--sa-t) + 3vh) var(--sa-r) calc(var(--sa-b) + 4px) var(--sa-l);
+  padding: calc(var(--sa-t) + 1.5vh) var(--sa-r) calc(var(--sa-b) + 2px) var(--sa-l);
   text-align: center;
 }
 
@@ -389,61 +451,176 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 }
 
 .ws-title__crest {
-  width: 62px;
-  height: 62px;
-  margin: 0 auto 10px;
-  filter: drop-shadow(0 0 12px rgba(76, 232, 214, 0.45)) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.4));
-  animation: ws-crest-breathe 5.5s ease-in-out infinite;
+  position: relative;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 6px;
+  filter: drop-shadow(0 0 10px rgba(246, 220, 150, 0.55)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.45));
+  animation: ws-crest-breathe 6s ease-in-out infinite;
 }
 
 .ws-title__kicker {
   color: var(--ws-ivory-dim);
   font-family: var(--ws-display);
-  font-size: clamp(0.66rem, 1.3vw, 0.82rem);
+  font-size: clamp(0.64rem, 1.1vw, 0.76rem);
   font-style: italic;
-  letter-spacing: 0.22em;
+  letter-spacing: 0.24em;
   text-transform: uppercase;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
 }
 
+/* Luminous carved-ivory wordmark: ivory-to-gold fill, dark bevel, warm glow (all static). */
 .ws-title__name {
-  margin-top: 6px;
-  padding-left: 0.18em;
+  margin-top: 4px;
+  padding-left: 0.2em;
   color: var(--ws-ivory);
+  background: linear-gradient(180deg, #fffbef 0%, #f8edcf 46%, #e9c77a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
   font-family: var(--ws-display);
-  font-size: clamp(2.5rem, 10.5vw, 5.6rem);
+  font-size: clamp(2.5rem, 8vw, 4.3rem);
   font-weight: 600;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.2em;
   line-height: 1;
-  text-shadow:
-    0 2px 0 rgba(60, 44, 16, 0.45),
-    0 0 34px rgba(229, 188, 94, 0.42),
-    0 4px 22px rgba(0, 0, 0, 0.45);
+  filter: drop-shadow(0 2px 0 rgba(52, 37, 12, 0.55)) drop-shadow(0 0 18px rgba(229, 188, 94, 0.38))
+    drop-shadow(0 4px 14px rgba(0, 0, 0, 0.4));
+}
+
+.ws-title__head .ws-rule {
+  width: min(300px, 64vw);
+  margin: 9px auto 7px;
 }
 
 .ws-title__subtitle {
   padding-left: 0.2em;
-  color: var(--ws-gold);
+  color: var(--ws-gold-bright);
   font-family: var(--ws-display);
-  font-size: clamp(0.98rem, 2.5vw, 1.45rem);
+  font-size: clamp(0.92rem, 2vw, 1.22rem);
   font-style: italic;
-  letter-spacing: 0.2em;
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.65);
+  letter-spacing: 0.22em;
+  text-shadow:
+    0 0 14px rgba(229, 188, 94, 0.35),
+    0 1px 8px rgba(0, 0, 0, 0.75);
 }
 
 .ws-title__actions {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 16px;
   margin-top: auto;
-  margin-bottom: 18px;
+  margin-bottom: 12px;
   animation: ws-rise 1.1s 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
-.ws-title__actions .ws-btn--ghost {
-  min-height: 42px;
-  font-size: 0.8rem;
+/* Secondary bar: one sleek strip of text links between fading gold hairlines. */
+.ws-title__meta {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px 22px;
+  background: var(--ws-strip);
+}
+
+.ws-title__meta::before,
+.ws-title__meta::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--ws-hairline);
+  opacity: 0.7;
+}
+
+.ws-title__meta::before {
+  top: 0;
+}
+
+.ws-title__meta::after {
+  bottom: 0;
+}
+
+.ws-title__link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 2px;
+  color: var(--ws-ivory-dim);
+  background: transparent;
+  font-family: var(--ws-display);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  transition:
+    color 0.2s ease,
+    text-shadow 0.2s ease;
+}
+
+.ws-title__link .ws-btn__glyph {
+  width: 20px;
+  height: 20px;
+  opacity: 0.85;
+  transition:
+    opacity 0.2s ease,
+    filter 0.2s ease,
+    transform 0.2s ease;
+}
+
+.ws-title__link:hover {
+  color: var(--ws-gold-bright);
+  text-shadow: 0 0 12px rgba(229, 188, 94, 0.45);
+}
+
+.ws-title__link:hover .ws-btn__glyph {
+  opacity: 1;
+  filter: drop-shadow(0 0 6px var(--ws-cyan-glow));
+  transform: translateY(-1px);
+}
+
+.ws-title__link:active {
+  color: var(--ws-cyan);
+}
+
+.ws-title__link .ws-pill {
+  position: absolute;
+  top: -7px;
+  right: 0;
+  min-height: 17px;
+  padding: 1px 6px 1px 4px;
+  font-size: 0.6rem;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.ws-title__link .ws-pill svg.ws-ic {
+  width: 11px;
+  height: 11px;
+}
+
+.ws-title__link .ws-pill--codex {
+  padding-left: 6px;
+}
+
+.ws-title__sep {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  background: var(--ws-gold);
+  transform: rotate(45deg);
+  opacity: 0.75;
 }
 
 .ws-title__hints {
@@ -453,12 +630,10 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   justify-content: center;
   gap: 6px 12px;
   max-width: 100%;
-  padding: 7px 18px;
-  border-radius: 999px;
-  color: var(--ws-ivory-dim);
-  background: linear-gradient(90deg, transparent, rgba(17, 23, 28, 0.55) 15%, rgba(17, 23, 28, 0.55) 85%, transparent);
-  font-size: 0.78rem;
-  letter-spacing: 0.04em;
+  color: var(--ws-ivory-faint);
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
   animation: ws-fade 1.2s 0.5s ease both;
 }
 
@@ -619,7 +794,7 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 
 .ws-hearts.is-low .ws-heart[data-fill='full'],
 .ws-hearts.is-low .ws-heart[data-fill='half'] {
-  animation: ws-heart-low 0.9s ease-in-out infinite;
+  animation: ws-heart-low 1.1s ease-in-out infinite;
   animation-delay: calc(var(--i, 0) * 40ms);
 }
 
@@ -631,31 +806,60 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   animation: ws-heart-heal 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 
+/* Level crest: beveled obsidian plaque with gold rim and diamond finials. */
 .ws-level {
+  position: relative;
   display: inline-flex;
   align-items: baseline;
+  justify-content: center;
   gap: 5px;
-  padding: 2px 11px 3px;
+  min-width: 62px;
+  margin-left: 6px;
+  padding: 2px 12px 3px;
   border: 1px solid var(--ws-gold-line);
-  border-radius: 999px;
-  background: var(--ws-slate-soft);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  border-radius: 3px;
+  background: var(--ws-obsidian);
+  box-shadow:
+    inset 0 1px 0 rgba(245, 238, 219, 0.1),
+    0 2px 8px rgba(0, 0, 0, 0.35);
   white-space: nowrap;
+}
+
+.ws-level::before,
+.ws-level::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--ws-gold);
+  background: #141b20;
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.ws-level::before {
+  left: -4px;
+}
+
+.ws-level::after {
+  right: -4px;
 }
 
 .ws-level span {
   color: var(--ws-gold);
   font-family: var(--ws-display);
-  font-size: 0.66rem;
+  font-size: 0.64rem;
   font-weight: 700;
   letter-spacing: 0.14em;
 }
 
 .ws-level strong {
+  min-width: 2ch;
+  color: var(--ws-gold-bright);
   font-family: var(--ws-display);
-  font-size: 0.95rem;
-  font-variant-numeric: tabular-nums;
+  font-size: 0.96rem;
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: left;
 }
 
 .ws-level.is-bump {
@@ -664,32 +868,49 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 
 /* Clock & wave */
 .ws-clock {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 3px 38px 5px;
-  background: linear-gradient(90deg, transparent, rgba(17, 23, 28, 0.6) 22%, rgba(17, 23, 28, 0.6) 78%, transparent);
+  min-width: 220px;
+  padding: 2px 40px 6px;
+  background: var(--ws-strip);
   text-align: center;
 }
 
+.ws-clock::after {
+  content: '';
+  position: absolute;
+  right: 18%;
+  bottom: 0;
+  left: 18%;
+  height: 1px;
+  background: var(--ws-hairline);
+}
+
+/* Fixed-width numerals: the strip never jitters as seconds tick (fits 99:59 and 100:00). */
 .ws-clock__time {
+  display: inline-block;
+  min-width: 5.6ch;
   font-family: var(--ws-display);
-  font-size: 1.55rem;
+  font-size: 1.5rem;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
   letter-spacing: 0.08em;
   line-height: 1.1;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
 }
 
 .ws-clock__wave {
-  max-width: min(46vw, 440px);
+  max-width: min(42vw, 420px);
+  overflow: hidden;
   color: var(--ws-ivory-dim);
-  font-size: 0.7rem;
+  font-size: 0.66rem;
   font-weight: 600;
   letter-spacing: 0.16em;
+  text-overflow: ellipsis;
   text-transform: uppercase;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .ws-clock__wave.is-endless {
@@ -697,8 +918,11 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 }
 
 /* Boss bar */
+/* Boss vitality: slim obsidian rail, ruby-to-amber fill, warm damage-lag bar,
+   quarter ticks and gold diamond endcaps. Sits under the timer strip, never over the hero. */
 .ws-boss {
-  width: min(520px, 46vw);
+  width: min(480px, 40vw);
+  padding: 0 12px;
   text-align: center;
 }
 
@@ -710,64 +934,85 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 5px;
-  color: #ffe2d6;
+  max-width: 100%;
+  margin-bottom: 4px;
+  color: #fff0e6;
   font-family: var(--ws-display);
-  font-size: 0.86rem;
+  font-size: 0.8rem;
   font-weight: 700;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.22em;
   text-transform: uppercase;
+  white-space: nowrap;
   text-shadow:
-    0 0 12px rgba(233, 75, 75, 0.55),
-    0 2px 6px rgba(0, 0, 0, 0.7);
+    0 0 12px rgba(233, 75, 75, 0.6),
+    0 2px 6px rgba(0, 0, 0, 0.8);
 }
 
 .ws-boss__name::before,
 .ws-boss__name::after {
   content: '';
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   flex: none;
-  transform: rotate(45deg);
+  border: 1px solid var(--ws-gold-bright);
   background: var(--ws-red);
-  box-shadow: 0 0 8px rgba(233, 75, 75, 0.8);
+  transform: rotate(45deg);
+  box-shadow: 0 0 8px rgba(233, 75, 75, 0.85);
 }
 
 .ws-boss__bar {
   position: relative;
-  height: 12px;
-  border: 1px solid rgba(245, 238, 219, 0.6);
-  border-radius: 2px;
-  background: rgba(10, 14, 18, 0.78);
+  height: 10px;
+  border: 1px solid rgba(229, 188, 94, 0.75);
+  border-radius: 1px;
+  background: linear-gradient(180deg, rgba(8, 10, 13, 0.92), rgba(24, 14, 16, 0.92));
   box-shadow:
-    0 0 0 1px rgba(10, 14, 18, 0.6),
-    0 4px 16px rgba(0, 0, 0, 0.4);
+    0 0 0 1px rgba(8, 10, 13, 0.7),
+    0 4px 16px rgba(0, 0, 0, 0.45),
+    0 0 18px rgba(233, 75, 75, 0.18);
+}
+
+/* Quarter ticks etched over the fill */
+.ws-boss__bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, transparent calc(25% - 0.5px), rgba(8, 10, 13, 0.7) calc(25% - 0.5px), rgba(8, 10, 13, 0.7) calc(25% + 0.5px), transparent calc(25% + 0.5px)),
+    linear-gradient(90deg, transparent calc(50% - 0.5px), rgba(8, 10, 13, 0.7) calc(50% - 0.5px), rgba(8, 10, 13, 0.7) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+    linear-gradient(90deg, transparent calc(75% - 0.5px), rgba(8, 10, 13, 0.7) calc(75% - 0.5px), rgba(8, 10, 13, 0.7) calc(75% + 0.5px), transparent calc(75% + 0.5px)),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0 1px, transparent 1px);
 }
 
 .ws-boss__lag,
 .ws-boss__fill {
   position: absolute;
-  inset: 2px;
+  inset: 1px;
   transform-origin: left center;
 }
 
 .ws-boss__lag {
-  background: rgba(255, 236, 200, 0.85);
+  background: linear-gradient(180deg, #fff1c9, #f2b33d);
+  opacity: 0.85;
 }
 
 .ws-boss__fill {
-  background: linear-gradient(180deg, #ff8f84 0%, #e94b4b 50%, #a72b2f 100%);
-  box-shadow: 0 0 10px rgba(233, 75, 75, 0.6);
+  background: linear-gradient(90deg, var(--ws-ruby-deep) 0%, #c8283a 45%, #e94b4b 78%, #f2913d 100%);
+  box-shadow: 0 0 10px rgba(233, 75, 75, 0.55);
   transition: transform 0.08s linear;
 }
 
 .ws-boss__cap {
   position: absolute;
   top: 50%;
-  width: 10px;
-  height: 10px;
-  border: 1px solid var(--ws-ivory);
-  background: var(--ws-red);
+  z-index: 2;
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--ws-gold-bright);
+  background: radial-gradient(circle, #f2913d 0 28%, var(--ws-ruby-deep) 30%);
+  box-shadow: 0 0 8px rgba(229, 188, 94, 0.55);
   transform: translateY(-50%) rotate(45deg);
 }
 
@@ -786,11 +1031,12 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   gap: 7px;
   height: 40px;
   padding: 0 14px 0 11px;
-  border: 1px solid var(--ws-gold-hair);
+  border: 1px solid var(--ws-gold-line);
   border-radius: 999px;
-  background: var(--ws-slate-soft);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  background: var(--ws-obsidian);
+  box-shadow:
+    inset 0 1px 0 rgba(245, 238, 219, 0.08),
+    0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
 .ws-kills svg.ws-ic {
@@ -798,29 +1044,34 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   height: 18px;
 }
 
+/* formatCompact caps at 4 glyphs ("999k", "1.2M"): reserve them so the cluster never shifts. */
 .ws-kills strong {
-  min-width: 2ch;
+  min-width: 4ch;
   font-family: var(--ws-display);
-  font-size: 1.02rem;
-  font-variant-numeric: tabular-nums;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: right;
 }
 
+/* Round obsidian-gold controls: gold rim, inner hairline, cyan hover, pressed inset. */
 .ws-icon-btn {
   display: grid;
   place-items: center;
   flex: none;
   width: 40px;
   height: 40px;
-  padding: 9px;
+  padding: 10px;
   border: 1px solid var(--ws-gold-line);
   border-radius: 50%;
-  background: var(--ws-slate-soft);
+  background: var(--ws-obsidian-round);
   color: var(--ws-ivory);
+  box-shadow:
+    inset 0 0 0 3px rgba(10, 14, 18, 0.55),
+    inset 0 0 0 4px rgba(229, 188, 94, 0.16),
+    0 2px 8px rgba(0, 0, 0, 0.35);
   cursor: pointer;
   pointer-events: auto;
   touch-action: manipulation;
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
   transition:
     border-color 0.2s ease,
     box-shadow 0.2s ease,
@@ -828,37 +1079,40 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 }
 
 .ws-icon-btn:hover {
-  border-color: var(--ws-cyan);
-  box-shadow: 0 0 14px rgba(76, 232, 214, 0.35);
+  border-color: var(--ws-gold-bright);
+  box-shadow:
+    inset 0 0 0 3px rgba(10, 14, 18, 0.55),
+    inset 0 0 0 4px rgba(76, 232, 214, 0.35),
+    0 0 14px rgba(76, 232, 214, 0.35);
 }
 
 .ws-icon-btn:active {
-  transform: scale(0.94);
+  transform: scale(0.92);
+  box-shadow:
+    inset 0 0 10px rgba(76, 232, 214, 0.45),
+    0 0 10px rgba(76, 232, 214, 0.3);
 }
 
 .ws-icon-btn.is-muted {
-  border-color: rgba(233, 75, 75, 0.55);
+  border-color: rgba(233, 75, 75, 0.7);
+  box-shadow:
+    inset 0 0 0 3px rgba(10, 14, 18, 0.55),
+    inset 0 0 0 4px rgba(233, 75, 75, 0.22),
+    0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
-/* Event banner — compact, short-lived pill tucked off the play area */
+/* Event banner: a brief engraved strip stacked under the timer / boss bar in the
+   top-center column, so it can never cover the boss bar or the hero. */
 .ws-banner {
-  position: absolute;
-  top: calc(var(--sa-t) + 56px);
-  left: 50%;
-  width: max-content;
-  max-width: min(82vw, 440px);
+  position: relative;
+  max-width: min(82vw, 460px);
   opacity: 0;
-  transform: translate(-50%, -8px);
+  transform: translateY(-6px);
   transition:
     opacity 0.25s ease,
     transform 0.25s ease;
   text-align: center;
   pointer-events: none;
-  z-index: 6;
-}
-
-.ws-ui.has-boss .ws-banner {
-  top: calc(var(--sa-t) + 96px);
 }
 
 .ws-banner.is-shown {
@@ -868,23 +1122,35 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 .ws-banner__text {
   position: relative;
   display: block;
-  padding: 5px 18px 6px;
-  border-radius: 999px;
-  background: rgba(16, 20, 25, 0.78);
-  border: 1px solid color-mix(in srgb, var(--ws-banner-line, var(--ws-gold)) 62%, transparent);
+  padding: 5px 34px 6px;
+  background: linear-gradient(90deg, transparent, rgba(12, 16, 20, 0.8) 16%, rgba(12, 16, 20, 0.8) 84%, transparent);
   color: var(--ws-ivory);
   font-family: var(--ws-display);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 600;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75);
   overflow-wrap: anywhere;
 }
 
 .ws-banner__text::before,
 .ws-banner__text::after {
-  display: none;
+  content: '';
+  position: absolute;
+  right: 10%;
+  left: 10%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--ws-banner-line, var(--ws-gold)), transparent);
+  opacity: 0.85;
+}
+
+.ws-banner__text::before {
+  top: 0;
+}
+
+.ws-banner__text::after {
+  bottom: 0;
 }
 
 .ws-banner[data-tone='danger'] {
@@ -926,14 +1192,17 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   transform: translateX(-50%);
 }
 
+/* Spirit XP: razor-thin Sheikah rail with diamond tips (cyan origin, gold goal). */
 .ws-xp {
   position: relative;
   width: 100%;
-  height: 9px;
-  border: 1px solid var(--ws-gold-line);
-  border-radius: 999px;
-  background: rgba(10, 14, 18, 0.7);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  height: 7px;
+  border: 1px solid rgba(229, 188, 94, 0.5);
+  border-radius: 1px;
+  background: rgba(8, 12, 15, 0.78);
+  box-shadow:
+    0 0 0 1px rgba(8, 12, 15, 0.45),
+    0 2px 10px rgba(0, 0, 0, 0.35);
 }
 
 .ws-xp::before,
@@ -941,28 +1210,30 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   content: '';
   position: absolute;
   top: 50%;
-  width: 8px;
-  height: 8px;
-  border: 1px solid var(--ws-gold);
-  background: var(--ws-slate-deep);
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--ws-gold-bright);
   transform: translateY(-50%) rotate(45deg);
 }
 
 .ws-xp::before {
   left: -6px;
+  background: var(--ws-cyan);
+  box-shadow: 0 0 8px var(--ws-cyan-glow);
 }
 
 .ws-xp::after {
   right: -6px;
+  background: #141b20;
 }
 
 .ws-xp__fill {
   position: absolute;
   inset: 1px;
   overflow: hidden;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #22a99c 0%, #4ce8d6 62%, #e5bc5e 100%);
-  box-shadow: 0 0 10px rgba(76, 232, 214, 0.65);
+  background: linear-gradient(90deg, #1b8f86 0%, #34d3c3 55%, #9ff7ec 100%);
+  box-shadow: 0 0 10px rgba(76, 232, 214, 0.7);
   transform: scaleX(0);
   transform-origin: left center;
   transition: transform 0.25s ease-out;
@@ -980,22 +1251,38 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 
 .ws-xp__label {
   position: absolute;
-  right: 4px;
+  right: 6px;
   bottom: calc(100% + 3px);
-  color: var(--ws-ivory-faint);
+  color: var(--ws-ivory-dim);
   font-size: 0.62rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.08em;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
 }
 
+/* Loadout dock: compact obsidian plate with a fading gold hairline crown. */
 .ws-dock {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: center;
   gap: 10px 16px;
   max-width: 100%;
+  padding: 7px 18px 9px;
+  background: var(--ws-strip);
+}
+
+.ws-dock::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 12%;
+  left: 12%;
+  height: 1px;
+  background: var(--ws-hairline);
+  opacity: 0.6;
 }
 
 .ws-dock__weapons,
@@ -1031,8 +1318,11 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   flex: none;
   border: 1px solid var(--ws-gold-line);
   border-radius: 7px;
-  background: rgba(13, 18, 22, 0.74);
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
+  background: var(--ws-obsidian);
+  box-shadow:
+    inset 0 0 0 2px rgba(8, 12, 15, 0.5),
+    inset 0 1px 0 rgba(245, 238, 219, 0.1),
+    0 3px 12px rgba(0, 0, 0, 0.35);
 }
 
 .ws-slot--weapon {
@@ -1056,12 +1346,29 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   pointer-events: none;
 }
 
+/* Evolved relic: gilded rim + Sheikah-cyan halo (the glow breathes on an
+   overlay's opacity so no box-shadow repaints every frame). */
 .ws-slot.is-evolved {
-  border-color: var(--ws-cyan);
+  border-color: var(--ws-gold-bright);
+  background:
+    radial-gradient(circle at 50% 40%, rgba(76, 232, 214, 0.22), transparent 70%),
+    var(--ws-obsidian);
   box-shadow:
-    0 0 0 1px rgba(76, 232, 214, 0.35),
-    0 0 14px rgba(76, 232, 214, 0.55),
+    inset 0 0 0 2px rgba(8, 12, 15, 0.5),
+    inset 0 0 0 3px rgba(76, 232, 214, 0.45),
+    0 0 0 1px rgba(229, 188, 94, 0.35),
     0 3px 12px rgba(0, 0, 0, 0.35);
+}
+
+.ws-slot.is-evolved::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 12px rgba(76, 232, 214, 0.7),
+    0 0 20px rgba(229, 188, 94, 0.35);
   animation: ws-evo-glow 2.4s ease-in-out infinite;
 }
 
@@ -1069,10 +1376,11 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   position: absolute;
   top: -5px;
   right: -5px;
+  z-index: 1;
   width: 10px;
   height: 10px;
-  border: 1px solid var(--ws-ivory);
-  background: var(--ws-cyan);
+  border: 1px solid var(--ws-gold-bright);
+  background: radial-gradient(circle, #ffffff 0 22%, var(--ws-cyan) 26%);
   transform: rotate(45deg);
   box-shadow: 0 0 8px var(--ws-cyan-glow);
 }
@@ -1155,10 +1463,9 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);
-  pointer-events: auto;
-  background: radial-gradient(130% 100% at 50% 50%, rgba(12, 17, 21, 0.38) 0%, rgba(7, 10, 13, 0.74) 100%);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
+  /* No backdrop-filter: a blur re-rasterised under a fading layer flickers over WebGL.
+     Pointer events are enabled per phase / open modal only (see phase rules). */
+  background: radial-gradient(130% 100% at 50% 50%, rgba(12, 17, 21, 0.46) 0%, rgba(7, 10, 13, 0.8) 100%);
 }
 
 .ws-modal > .ws-panel {
@@ -1209,6 +1516,33 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   letter-spacing: 0.04em;
 }
 
+.ws-foot--keys,
+.ws-foot--touch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.ws-foot--touch {
+  display: none;
+}
+
+/* Touch-first devices have no number keys: swap keycaps for a tap hint. */
+@media (hover: none) and (pointer: coarse) {
+  .ws-ui .ws-foot--keys,
+  .ws-ui .ws-card__key,
+  .ws-ui .ws-title__hints,
+  .ws-ui .ws-legend {
+    display: none;
+  }
+
+  .ws-ui .ws-foot--touch {
+    display: inline-flex;
+  }
+}
+
 /* ---------------------------------------------------------------------
    Level-up blessing drawer
    --------------------------------------------------------------------- */
@@ -1225,29 +1559,33 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   margin: 22px 0 16px;
 }
 
+/* Relic Draft cards. One accent per kind drives every glow:
+   weapon = Sheikah cyan, blessing = emerald-gold, evolution = radiant gilded, heal = ruby. */
 .ws-card {
+  --accent: var(--ws-cyan);
+  --accent-rgb: 76, 232, 214;
+  --accent-text: #8ff5ea;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
   min-width: 0;
-  min-height: 300px;
+  min-height: 312px;
   margin: 0;
-  padding: 30px 18px 20px;
-  border: 1px solid rgba(229, 188, 94, 0.45);
-  border-radius: 26px 26px 8px 8px;
+  padding: 30px 18px 18px;
+  border: 1px solid rgba(229, 188, 94, 0.5);
+  border-radius: 18px 18px 6px 6px;
   color: var(--ws-ivory);
-  background:
-    radial-gradient(90% 46% at 50% 0%, rgba(76, 232, 214, 0.1), transparent 70%),
-    linear-gradient(180deg, rgba(50, 60, 66, 0.94) 0%, rgba(26, 33, 39, 0.96) 55%, rgba(17, 23, 28, 0.98) 100%);
+  background: linear-gradient(180deg, rgba(36, 45, 52, 0.96) 0%, rgba(21, 28, 33, 0.97) 52%, rgba(12, 17, 21, 0.98) 100%);
   box-shadow:
-    0 14px 34px rgba(0, 0, 0, 0.4),
+    0 14px 34px rgba(0, 0, 0, 0.42),
     inset 0 1px 0 rgba(245, 238, 219, 0.1),
-    inset 0 0 0 4px rgba(10, 14, 18, 0.35);
+    inset 0 0 0 4px rgba(8, 12, 15, 0.4);
   font: inherit;
   text-align: center;
   cursor: pointer;
+  pointer-events: auto;
   touch-action: manipulation;
   /* backwards fill so hover / chosen transforms still apply after the rise */
   animation: ws-card-rise 0.55s cubic-bezier(0.2, 0.9, 0.25, 1) backwards;
@@ -1259,65 +1597,132 @@ body[data-ws-ui-hidden='true'] #touch-controls {
     opacity 0.25s ease;
 }
 
+.ws-card--blessing {
+  --accent: var(--ws-emerald);
+  --accent-rgb: 121, 224, 160;
+  --accent-text: #9cedbb;
+}
+
+.ws-card--heal {
+  --accent: var(--ws-red);
+  --accent-rgb: 233, 75, 75;
+  --accent-text: #ffb3aa;
+}
+
+.ws-card--evolution {
+  --accent: var(--ws-gold-bright);
+  --accent-rgb: 246, 220, 150;
+  --accent-text: var(--ws-gold-bright);
+}
+
+/* Accent dawn-glow at the crown of every card (evolutions add a moving sheen). */
+.ws-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: radial-gradient(90% 42% at 50% 0%, rgba(var(--accent-rgb), 0.16), transparent 72%);
+}
+
+/* Inner filigree hairline */
 .ws-card::after {
   content: '';
   position: absolute;
   inset: 6px;
   pointer-events: none;
   border: 1px solid var(--ws-gold-hair);
-  border-radius: 21px 21px 4px 4px;
+  border-radius: 13px 13px 3px 3px;
 }
 
-.ws-card:hover {
+/* Corner ornaments: gold diamonds pinned to the four corners of the hairline frame. */
+.ws-card__corners {
+  position: absolute;
+  inset: 2px;
+  pointer-events: none;
+  background:
+    var(--ws-diamond) left 6px top 10px / 7px 7px no-repeat,
+    var(--ws-diamond) right 6px top 10px / 7px 7px no-repeat,
+    var(--ws-diamond) left 1px bottom 1px / 7px 7px no-repeat,
+    var(--ws-diamond) right 1px bottom 1px / 7px 7px no-repeat;
+  opacity: 0.85;
+}
+
+.ws-card:hover,
+.ws-card:focus-visible {
   transform: translateY(-6px);
-  border-color: var(--ws-gold);
+  border-color: var(--ws-gold-bright);
   box-shadow:
     0 20px 40px rgba(0, 0, 0, 0.45),
-    0 0 26px rgba(76, 232, 214, 0.22),
+    0 0 28px rgba(var(--accent-rgb), 0.28),
     inset 0 1px 0 rgba(245, 238, 219, 0.14),
-    inset 0 0 0 4px rgba(10, 14, 18, 0.35);
+    inset 0 0 0 4px rgba(8, 12, 15, 0.4);
 }
 
-.ws-card:hover .ws-card__emblem {
-  border-color: var(--ws-cyan);
+.ws-card:hover .ws-card__emblem,
+.ws-card:focus-visible .ws-card__emblem {
+  border-color: var(--accent);
   box-shadow:
-    0 0 22px rgba(76, 232, 214, 0.4),
-    inset 0 0 18px rgba(76, 232, 214, 0.18);
+    0 0 0 4px rgba(8, 12, 15, 0.6),
+    0 0 0 5px rgba(var(--accent-rgb), 0.55),
+    0 0 26px rgba(var(--accent-rgb), 0.45),
+    inset 0 0 18px rgba(var(--accent-rgb), 0.2);
 }
 
+.ws-card:active {
+  transform: translateY(-2px) scale(0.99);
+}
+
+/* Keycap: small obsidian key with a gold rim and a pressed lower lip. */
 .ws-card__key {
   position: absolute;
   top: 12px;
   left: 14px;
-  font-size: 0.78rem;
+  z-index: 1;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid rgba(229, 188, 94, 0.7);
+  border-bottom-width: 3px;
+  border-radius: 5px;
+  color: var(--ws-gold-bright);
+  background: linear-gradient(180deg, #2a343c, #11171c);
+  font-family: var(--ws-display);
+  font-size: 0.76rem;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.4);
 }
 
 .ws-card__badge {
   position: absolute;
   top: 12px;
   right: 14px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 3px 9px;
   border: 1px solid var(--ws-gold-line);
-  border-radius: 999px;
-  background: rgba(10, 14, 18, 0.6);
+  border-radius: 3px;
+  background: rgba(8, 12, 15, 0.7);
   color: var(--ws-gold-bright);
-  font-size: 0.66rem;
+  font-size: 0.64rem;
   font-weight: 800;
+  font-variant-numeric: tabular-nums;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   white-space: nowrap;
 }
 
 .ws-card__badge b {
-  color: var(--ws-cyan);
+  color: var(--accent);
   font-weight: 800;
 }
 
 .ws-card__badge--new {
-  border-color: var(--ws-cyan);
-  background: var(--ws-cyan);
-  color: #0d1a1c;
-  box-shadow: 0 0 12px var(--ws-cyan-glow);
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.92);
+  color: #0c1a18;
+  box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.5);
 }
 
 .ws-card__badge--heal {
@@ -1326,75 +1731,85 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   color: #ffd9d4;
 }
 
+/* EVOLVED crest: gilded chevron plaque crowning the card. */
 .ws-card__ribbon {
   position: absolute;
   top: -13px;
   left: 50%;
-  z-index: 1;
-  padding: 5px 22px;
-  background: linear-gradient(90deg, #4ce8d6 0%, #f6dc96 25%, #e5bc5e 50%, #f6dc96 75%, #4ce8d6 100%);
+  z-index: 2;
+  padding: 5px 24px;
+  background: linear-gradient(90deg, #b98a36 0%, #f6dc96 22%, #fff3cf 50%, #f6dc96 78%, #b98a36 100%);
   background-size: 200% 100%;
-  color: #10181b;
+  color: #22190a;
   clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 10px 100%, 0 50%);
   font-family: var(--ws-display);
   font-size: 0.72rem;
   font-weight: 700;
-  letter-spacing: 0.26em;
+  letter-spacing: 0.3em;
+  text-shadow: 0 1px 0 rgba(255, 246, 214, 0.6);
   text-transform: uppercase;
   white-space: nowrap;
   transform: translateX(-50%);
   animation: ws-ribbon-shimmer 2.4s linear infinite;
 }
 
+/* Radiant gilded aura for evolutions */
 .ws-card--evolution {
-  border-color: var(--ws-cyan);
+  border-color: var(--ws-gold-bright);
   background:
-    radial-gradient(90% 50% at 50% 0%, rgba(76, 232, 214, 0.22), transparent 70%),
-    linear-gradient(180deg, rgba(36, 60, 64, 0.95) 0%, rgba(22, 34, 40, 0.97) 55%, rgba(14, 22, 26, 0.98) 100%);
+    radial-gradient(100% 55% at 50% 0%, rgba(246, 220, 150, 0.2), transparent 70%),
+    linear-gradient(180deg, rgba(48, 46, 36, 0.96) 0%, rgba(26, 30, 30, 0.97) 52%, rgba(12, 17, 21, 0.98) 100%);
   box-shadow:
-    0 14px 34px rgba(0, 0, 0, 0.4),
-    0 0 26px rgba(76, 232, 214, 0.32),
-    inset 0 0 0 4px rgba(10, 14, 18, 0.35);
+    0 14px 34px rgba(0, 0, 0, 0.42),
+    0 0 0 1px rgba(246, 220, 150, 0.35),
+    0 0 34px rgba(229, 188, 94, 0.38),
+    0 0 60px rgba(76, 232, 214, 0.16),
+    inset 0 0 0 4px rgba(8, 12, 15, 0.4);
 }
 
 .ws-card--evolution::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  border-radius: inherit;
-  background: linear-gradient(115deg, transparent 35%, rgba(246, 220, 150, 0.16) 48%, rgba(76, 232, 214, 0.18) 52%, transparent 65%);
-  background-size: 260% 100%;
+  background:
+    linear-gradient(115deg, transparent 35%, rgba(255, 243, 207, 0.18) 48%, rgba(76, 232, 214, 0.16) 52%, transparent 65%),
+    radial-gradient(90% 42% at 50% 0%, rgba(246, 220, 150, 0.2), transparent 72%);
+  background-size:
+    260% 100%,
+    100% 100%;
   animation: ws-card-sheen 3.2s ease-in-out infinite;
 }
 
 .ws-card--evolution::after {
-  border-color: rgba(76, 232, 214, 0.35);
+  border-color: rgba(246, 220, 150, 0.4);
 }
 
+/* Icon medallion: accent core, dark gap ring and a fine outer gold ring. */
 .ws-card__emblem {
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
-  width: 88px;
-  height: 88px;
+  width: 84px;
+  height: 84px;
   margin-top: 4px;
   padding: 16px;
   border: 1px solid var(--ws-gold-line);
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(76, 232, 214, 0.16) 0%, rgba(10, 14, 18, 0.55) 72%);
-  box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.45);
+  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.2) 0%, rgba(8, 12, 15, 0.7) 72%);
+  box-shadow:
+    0 0 0 4px rgba(8, 12, 15, 0.6),
+    0 0 0 5px rgba(229, 188, 94, 0.32),
+    inset 0 0 14px rgba(0, 0, 0, 0.5);
   transition:
     border-color 0.2s ease,
     box-shadow 0.25s ease;
 }
 
 .ws-card--evolution .ws-card__emblem {
-  border-color: var(--ws-cyan);
+  border-color: var(--ws-gold-bright);
   box-shadow:
-    0 0 20px rgba(76, 232, 214, 0.45),
-    inset 0 0 18px rgba(76, 232, 214, 0.2);
+    0 0 0 4px rgba(8, 12, 15, 0.6),
+    0 0 0 5px rgba(246, 220, 150, 0.7),
+    0 0 26px rgba(229, 188, 94, 0.5),
+    inset 0 0 18px rgba(76, 232, 214, 0.25);
 }
 
 .ws-card__body {
@@ -1408,10 +1823,10 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 }
 
 .ws-card__kind {
-  color: var(--ws-cyan);
-  font-size: 0.66rem;
+  color: var(--accent-text);
+  font-size: 0.64rem;
   font-weight: 700;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.22em;
   text-transform: uppercase;
 }
 
@@ -1425,9 +1840,56 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   overflow-wrap: anywhere;
 }
 
+.ws-card--weapon .ws-card__title {
+  color: var(--ws-ivory);
+}
+
+/* Rank track: owned ranks gold, the granted rank glows in the card accent. */
+.ws-card__track {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ws-ivory-faint);
+  font-size: 0.6rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.ws-card__pips {
+  display: inline-flex;
+  gap: 5px;
+  padding: 0 2px;
+}
+
+.ws-card__pips i {
+  width: 8px;
+  height: 8px;
+  border: 1px solid rgba(229, 188, 94, 0.55);
+  background: rgba(8, 12, 15, 0.85);
+  transform: rotate(45deg);
+}
+
+.ws-card__pips i.on {
+  border-color: #fff3cf;
+  background: linear-gradient(135deg, #fff3cf, #e5bc5e 60%, #b98a36);
+}
+
+.ws-card__pips i.next {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.85);
+  animation: ws-pip-next 1.4s ease-in-out infinite;
+}
+
+.ws-card--evolution .ws-card__track small {
+  color: var(--ws-gold-bright);
+}
+
 .ws-card__desc {
   color: var(--ws-ivory-dim);
-  font-size: 0.88rem;
+  font-size: 0.86rem;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -1616,34 +2078,64 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   font-size: 0.9rem;
 }
 
+/* Run ledger: one engraved row between gold hairlines, columns split by fading
+   gold rules (no boxed dashboard tiles). Numerals are tabular for 99:59 / 99,999 / 99. */
 .ws-stats {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin: 20px 0 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 18px 0 16px;
+  padding: 12px 0 10px;
+  background: linear-gradient(90deg, transparent, rgba(8, 12, 15, 0.5) 14%, rgba(8, 12, 15, 0.5) 86%, transparent);
+}
+
+.ws-stats::before,
+.ws-stats::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--ws-hairline);
+}
+
+.ws-stats::before {
+  top: 0;
+}
+
+.ws-stats::after {
+  bottom: 0;
 }
 
 .ws-stat {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 3px;
   min-width: 0;
-  padding: 12px 6px 10px;
-  border: 1px solid var(--ws-gold-hair);
-  border-radius: 6px;
-  background: rgba(10, 14, 18, 0.45);
+  padding: 2px 6px;
+}
+
+.ws-stat + .ws-stat::before {
+  content: '';
+  position: absolute;
+  top: 12%;
+  bottom: 12%;
+  left: 0;
+  width: 1px;
+  background: linear-gradient(180deg, transparent, var(--ws-gold-line), transparent);
 }
 
 .ws-stat svg.ws-ic {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   margin-bottom: 2px;
 }
 
 .ws-stat dt {
   color: var(--ws-ivory-faint);
-  font-size: 0.64rem;
+  font-size: 0.62rem;
   font-weight: 700;
   letter-spacing: 0.14em;
   line-height: 1.25;
@@ -1651,10 +2143,13 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 }
 
 .ws-stat dd {
+  color: var(--ws-ivory);
   font-family: var(--ws-display);
-  font-size: 1.5rem;
+  font-size: 1.45rem;
   font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
+  line-height: 1.15;
+  white-space: nowrap;
 }
 
 .ws-breakdown {
@@ -1762,18 +2257,6 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   font-family: var(--ws-body);
   font-size: 0.62rem;
   font-weight: 600;
-}
-
-.ws-end__actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 14px 22px;
-}
-
-.ws-end__actions .ws-btn {
-  min-width: 0;
-  padding: 11px 24px;
 }
 
 @media (max-height: 800px) and (min-width: 761px) {
@@ -1957,14 +2440,7 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   animation: ws-bump 0.5s ease-out;
 }
 
-/* Title: Shrine + Codex row */
-.ws-title__meta {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 16px;
-  width: min(560px, 100%);
-}
-
+/* Shrine / Codex buttons on the run summary */
 .ws-btn--meta {
   min-width: 0;
   min-height: 48px;
@@ -1978,10 +2454,6 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   width: 22px;
   height: 22px;
   flex: none;
-}
-
-.ws-title__meta .ws-btn--meta {
-  width: 100%;
 }
 
 /* ---------------------------------------------------------------------
@@ -2240,12 +2712,13 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 
 .ws-boon__fx-row {
   display: grid;
-  grid-template-columns: 4.2em minmax(0, 1fr);
+  grid-template-columns: 6.4em minmax(0, 1fr);
   gap: 8px;
   align-items: baseline;
 }
 
 .ws-boon__fx-row dt {
+  white-space: nowrap;
   color: var(--ws-ivory-faint);
   font-size: 0.6rem;
   font-weight: 700;
@@ -2623,10 +3096,6 @@ body[data-ws-ui-hidden='true'] #touch-controls {
    Run summary additions: Rupee reward, damage per relic, actions
    --------------------------------------------------------------------- */
 
-.ws-stats {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
 .ws-stat dd i {
   margin: 0 0.25em;
   color: var(--ws-gold);
@@ -2868,11 +3337,14 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px 16px;
-  padding: 0 6px;
+  margin-top: 6px;
+  padding: 10px 6px 0;
 }
 
 .ws-end__actions .ws-btn {
   width: 100%;
+  min-width: 0;
+  padding: 11px 24px;
 }
 
 .ws-end__actions .ws-btn--meta .ws-pill {
@@ -2880,11 +3352,6 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   top: -11px;
   right: -8px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-}
-
-.ws-end__actions {
-  margin-top: 6px;
-  padding-top: 10px;
 }
 
 .ws-stats + .ws-breakdown {
@@ -3012,12 +3479,10 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 @keyframes ws-crest-breathe {
   0%,
   100% {
-    transform: scale(1);
-    filter: drop-shadow(0 0 10px rgba(76, 232, 214, 0.35)) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.4));
+    transform: scale(1) rotate(0deg);
   }
   50% {
-    transform: scale(1.04);
-    filter: drop-shadow(0 0 18px rgba(76, 232, 214, 0.65)) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.4));
+    transform: scale(1.04) rotate(4deg);
   }
 }
 
@@ -3046,9 +3511,9 @@ body[data-ws-ui-hidden='true'] #touch-controls {
     transform: scale(1);
     filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.45));
   }
-  45% {
-    transform: scale(1.14);
-    filter: drop-shadow(0 0 7px rgba(233, 75, 75, 0.95));
+  40% {
+    transform: scale(1.08);
+    filter: drop-shadow(0 0 6px rgba(233, 75, 75, 0.85));
   }
 }
 
@@ -3104,15 +3569,14 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 @keyframes ws-banner-in {
   0% {
     opacity: 0;
-    transform: translate(-50%, -14px) scaleX(0.85);
-    letter-spacing: 0.3em;
+    transform: translateY(-8px) scaleX(0.9);
   }
   60% {
     opacity: 1;
   }
   100% {
     opacity: 1;
-    transform: translate(-50%, 0);
+    transform: none;
   }
 }
 
@@ -3128,16 +3592,20 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 @keyframes ws-evo-glow {
   0%,
   100% {
-    box-shadow:
-      0 0 0 1px rgba(76, 232, 214, 0.35),
-      0 0 10px rgba(76, 232, 214, 0.45),
-      0 3px 12px rgba(0, 0, 0, 0.35);
+    opacity: 0.45;
   }
   50% {
-    box-shadow:
-      0 0 0 1px rgba(76, 232, 214, 0.55),
-      0 0 20px rgba(76, 232, 214, 0.75),
-      0 3px 12px rgba(0, 0, 0, 0.35);
+    opacity: 1;
+  }
+}
+
+@keyframes ws-pip-next {
+  0%,
+  100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
@@ -3274,7 +3742,9 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   }
 
   .ws-clock {
-    padding: 2px 30px 4px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 1px 30px 5px;
   }
 
   .ws-clock__time {
@@ -3282,14 +3752,14 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   }
 
   .ws-clock__wave {
-    max-width: 88vw;
-    font-size: 0.62rem;
+    max-width: calc(100vw - 2 * var(--ws-gutter) - 60px);
+    font-size: 0.6rem;
     letter-spacing: 0.12em;
   }
 
   .ws-boss {
     width: min(360px, 100%);
-    padding: 0 10px;
+    padding: 0 12px;
   }
 
   .ws-boss__name {
@@ -3313,18 +3783,17 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   }
 
   .ws-banner {
-    top: calc(var(--sa-t) + 96px);
-    max-width: min(86vw, 340px);
-  }
-
-  .ws-ui.has-boss .ws-banner {
-    top: calc(var(--sa-t) + 166px);
+    max-width: 100%;
   }
 
   .ws-banner__text {
-    padding: 4px 14px 5px;
-    font-size: 0.72rem;
-    letter-spacing: 0.1em;
+    padding: 4px 22px 5px;
+    font-size: 0.68rem;
+    letter-spacing: 0.12em;
+  }
+
+  .ws-dock {
+    padding: 6px 12px 8px;
   }
 
   /* XP + dock rise above the touch stick / dash button (offset set below) */
@@ -3382,19 +3851,19 @@ body[data-ws-ui-hidden='true'] #touch-controls {
     line-height: 12px;
   }
 
-  /* Title */
+  /* Title: crest high, hero clear in the middle, compact CTA cluster low. */
   .ws-title {
-    padding-top: calc(var(--sa-t) + 4vh);
+    padding-top: calc(var(--sa-t) + 3vh);
   }
 
   .ws-title__crest {
-    width: 52px;
-    height: 52px;
+    width: 42px;
+    height: 42px;
   }
 
   .ws-title__kicker {
-    font-size: 0.6rem;
-    letter-spacing: 0.1em;
+    font-size: 0.56rem;
+    letter-spacing: 0.12em;
   }
 
   .ws-btn {
@@ -3403,14 +3872,40 @@ body[data-ws-ui-hidden='true'] #touch-controls {
     font-size: 0.9rem;
   }
 
+  .ws-btn--crest {
+    min-width: min(270px, 100%);
+    min-height: 52px;
+    font-size: 0.94rem;
+  }
+
   .ws-title__actions {
     width: 100%;
+    gap: 14px;
+    margin-bottom: 6px;
+  }
+
+  .ws-title__meta {
+    justify-content: space-evenly;
+    width: 100%;
+    padding: 2px 4px;
+  }
+
+  .ws-title__link {
+    gap: 6px;
+    min-width: 0;
+    padding: 0 6px;
+    font-size: 0.64rem;
+    letter-spacing: 0.1em;
+  }
+
+  .ws-title__link .ws-btn__glyph {
+    width: 18px;
+    height: 18px;
   }
 
   .ws-title__hints {
     gap: 4px 8px;
-    padding: 6px 10px;
-    font-size: 0.7rem;
+    font-size: 0.68rem;
   }
 
   .ws-hint-dot {
@@ -3431,24 +3926,27 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   .ws-card {
     flex-direction: row;
     align-items: center;
-    gap: 14px;
+    gap: 16px;
     min-height: 0;
-    padding: 22px 14px 14px 12px;
-    border-radius: 14px 14px 8px 8px;
+    padding: 24px 14px 14px 16px;
+    border-radius: 12px 12px 6px 6px;
     text-align: left;
   }
 
   .ws-card::after {
-    border-radius: 10px 10px 4px 4px;
+    border-radius: 8px 8px 3px 3px;
   }
 
-  .ws-card:hover {
+  .ws-card:hover,
+  .ws-card:focus-visible {
     transform: none;
   }
 
   .ws-card__key {
     top: 7px;
-    left: 9px;
+    left: 10px;
+    min-width: 19px;
+    height: 19px;
     font-size: 0.66rem;
   }
 
@@ -3466,16 +3964,25 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   }
 
   .ws-card__emblem {
-    width: 64px;
-    height: 64px;
-    margin-top: 6px;
+    width: 62px;
+    height: 62px;
+    margin: 4px 0 0 4px;
     padding: 12px;
   }
 
   .ws-card__body {
     align-items: flex-start;
-    gap: 3px;
+    gap: 4px;
     padding-top: 4px;
+  }
+
+  .ws-card__track {
+    gap: 6px;
+  }
+
+  .ws-card__pips i {
+    width: 7px;
+    height: 7px;
   }
 
   .ws-card__title {
@@ -3489,9 +3996,9 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 
   .ws-card__synergy {
     justify-content: flex-start;
-    margin-top: 4px;
+    margin-top: 2px;
     padding-top: 6px;
-    font-size: 0.7rem;
+    font-size: 0.68rem;
   }
 
   .ws-cards.has-choice .ws-card:not(.is-chosen) {
@@ -3511,6 +4018,13 @@ body[data-ws-ui-hidden='true'] #touch-controls {
     margin: 18px 4px;
   }
 
+  .ws-pause__settings .ws-btn {
+    gap: 6px;
+    padding-inline: 10px;
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+  }
+
   .ws-legend dl {
     font-size: 0.76rem;
   }
@@ -3526,27 +4040,20 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   }
 
   .ws-stat {
-    padding: 10px 4px 8px;
+    padding: 2px 3px;
   }
 
+  /* Labels may wrap to two lines on phones: reserve both so numerals share a baseline. */
   .ws-stat dt {
+    display: flex;
+    align-items: center;
+    min-height: 2.5em;
     font-size: 0.56rem;
     letter-spacing: 0.08em;
   }
 
   .ws-stat dd {
     font-size: 1.2rem;
-  }
-
-  .ws-end__actions {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-    padding: 0 6px;
-  }
-
-  .ws-end__actions .ws-btn {
-    width: 100%;
   }
 }
 
@@ -3564,21 +4071,6 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   position: absolute;
   inset: -4px -3px;
   border-radius: 50%;
-}
-
-.ws-title__actions .ws-btn--ghost {
-  min-height: 44px;
-}
-
-.ws-title__meta .ws-btn--meta {
-  position: relative;
-}
-
-.ws-title__meta .ws-pill {
-  position: absolute;
-  top: -11px;
-  right: -8px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
 .ws-end[data-variant='defeat'] .ws-end__wide {
@@ -3611,15 +4103,6 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   .ws-btn__glyph {
     width: 20px;
     height: 20px;
-  }
-
-  .ws-title__meta {
-    gap: 12px 10px;
-    width: min(360px, 100%);
-  }
-
-  .ws-title__actions > .ws-btn {
-    width: min(360px, 100%);
   }
 
   /* Meta modals */
@@ -3823,24 +4306,18 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   }
 }
 
+/* Short landscape screens (phones sideways) */
 @media (max-height: 560px) and (min-width: 561px) {
+  .ws-ui {
+    --ws-gutter: 12px;
+  }
+
   .ws-meta__emblem {
     display: none;
   }
 
   .ws-meta__panel {
     padding-top: 16px;
-  }
-
-  .ws-title__meta {
-    width: auto;
-  }
-}
-
-/* Short landscape screens (phones sideways) */
-@media (max-height: 560px) and (min-width: 561px) {
-  .ws-ui {
-    --ws-gutter: 12px;
   }
 
   .ws-title__crest {

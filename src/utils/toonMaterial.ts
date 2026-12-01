@@ -2,9 +2,16 @@ import * as THREE from 'three';
 
 /**
  * Shared Breath of the Wild–inspired cel-shaded painterly material toolkit.
- * Uses a soft 4-band hand-tuned gradient map + warm sunlit Fresnel rim light
+ * Uses a soft three-band hand-tuned gradient map + warm sunlit Fresnel rim light
  * so hero, enemies, ruins, and props feel cohesive in one sunlit Hyrule world.
  */
+
+const climaxRim = new THREE.Uniform(0);
+const coralRim = new THREE.Uniform(new THREE.Color('#ff5a42'));
+
+export function setGlobalClimaxRim(climax: number): void {
+  climaxRim.value = THREE.MathUtils.clamp(climax, 0, 1);
+}
 
 let cachedGradientMap: THREE.DataTexture | null = null;
 let cachedSoftGradientMap: THREE.DataTexture | null = null;
@@ -13,10 +20,10 @@ export function getBotwToonGradient(soft = false): THREE.DataTexture {
   if (soft && cachedSoftGradientMap) return cachedSoftGradientMap;
   if (!soft && cachedGradientMap) return cachedGradientMap;
 
-  // 4-step BotW shading ramp: warm shadow floor -> mid-shadow -> lit -> sunlit highlight
+  // Repeated texels hold three broad bands; linear sampling feathers their boundaries.
   const values = soft
-    ? new Uint8Array([92, 148, 212, 255])
-    : new Uint8Array([78, 138, 208, 255]);
+    ? new Uint8Array([98, 98, 98, 120, 171, 171, 171, 198, 240, 240, 240, 240])
+    : new Uint8Array([82, 82, 82, 82, 157, 157, 157, 157, 235, 235, 235, 235]);
 
   const data = new Uint8Array(values.length * 4);
   for (let i = 0; i < values.length; i++) {
@@ -28,8 +35,8 @@ export function getBotwToonGradient(soft = false): THREE.DataTexture {
   }
 
   const tex = new THREE.DataTexture(data, values.length, 1, THREE.RGBAFormat);
-  tex.minFilter = THREE.NearestFilter;
-  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
 
@@ -43,6 +50,7 @@ export interface BotwToonOptions {
   emissive?: THREE.ColorRepresentation;
   emissiveIntensity?: number;
   map?: THREE.Texture | null;
+  climaxRimBoost?: number;
   rimColor?: THREE.ColorRepresentation;
   rimStrength?: number;
   rimPower?: number;
@@ -72,32 +80,38 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
   const rimStrength = opts.rimStrength ?? 0.32;
   const rimPower = opts.rimPower ?? 2.6;
 
-  mat.customProgramCacheKey = () =>
-    `botw_toon_${rimColor.getHexString()}_${rimStrength.toFixed(2)}_${rimPower.toFixed(1)}`;
-
+  // The shader is identical across palettes. Three uploads uniforms per material.
+  mat.customProgramCacheKey = () => 'botw_cel_rim_v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRimColor = { value: rimColor };
     shader.uniforms.uRimStrength = { value: rimStrength };
     shader.uniforms.uRimPower = { value: rimPower };
+    shader.uniforms.uClimax = climaxRim;
+    shader.uniforms.uCoralRim = coralRim;
+    shader.uniforms.uClimaxRimBoost = { value: opts.climaxRimBoost ?? 0 };
 
-    shader.fragmentShader =
-      `
+    shader.fragmentShader = `
       uniform vec3 uRimColor;
       uniform float uRimStrength;
       uniform float uRimPower;
-      ` + shader.fragmentShader;
-
+      uniform float uClimax;
+      uniform vec3 uCoralRim;
+      uniform float uClimaxRimBoost;
+    ` + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <dithering_fragment>',
+      '#include <opaque_fragment>',
       `
-      // BotW sunlit Fresnel rim + subtle warm-cool shadow bounce
-      vec3 botwViewDir = normalize(vViewPosition);
-      float botwNdotV = clamp(dot(normalize(normal), botwViewDir), 0.0, 1.0);
-      float botwRim = pow(1.0 - botwNdotV, uRimPower) * uRimStrength;
-      // Bias rim toward upward/sunlit hemisphere so underside stays grounded
-      float botwUpBias = smoothstep(-0.35, 0.75, normal.y);
-      gl_FragColor.rgb += uRimColor * botwRim * (0.35 + 0.65 * botwUpBias);
-      #include <dithering_fragment>
+      vec3 botwViewDir = normalize(vViewPosition + vec3(1e-5));
+      float ndv = clamp(dot(normalize(normal + vec3(1e-5)), botwViewDir), 0.0, 1.0);
+      float rim = pow(max(0.0001, 1.0 - ndv), uRimPower);
+      float rimStrength = uRimStrength + uClimax * uClimaxRimBoost;
+      vec3 rimLight = mix(uRimColor, uCoralRim, uClimax) * rim * rimStrength;
+      vec3 diffuseLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+      diffuseLight += rimLight * mix(0.35, 1.0, smoothstep(-0.35, 0.75, normal.y));
+      // Reserve HDR headroom for emissive radiance. Keep the surface hue at the ceiling.
+      diffuseLight /= max(1.0, max(diffuseLight.r, max(diffuseLight.g, diffuseLight.b)));
+      outgoingLight = diffuseLight + totalEmissiveRadiance;
+      #include <opaque_fragment>
       `,
     );
   };
@@ -127,7 +141,7 @@ export function createOutlineMesh(
       '#include <begin_vertex>',
       `
       #include <begin_vertex>
-      transformed += normalize(normal) * uOutlineThickness;
+      transformed += normalize(normal + vec3(1e-5)) * uOutlineThickness;
       `,
     );
   };

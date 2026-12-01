@@ -63,9 +63,9 @@ export class PickupVisualPool {
   private readonly tmpColor = new THREE.Color();
 
   private readonly haloPalette: Record<PickupKind, THREE.Color> = {
-    xp_small: new THREE.Color('#34f57a'),
-    xp_medium: new THREE.Color('#3db4ff'),
-    xp_large: new THREE.Color('#ffd042'),
+    xp_small: new THREE.Color('#00c8ff'),
+    xp_medium: new THREE.Color('#53deff'),
+    xp_large: new THREE.Color('#9aefff'),
     heart: new THREE.Color('#ff4268'),
     magnet: new THREE.Color('#42f5e6'),
     chest: new THREE.Color('#ffe066'),
@@ -80,30 +80,30 @@ export class PickupVisualPool {
 
     const xpSmallMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#26e66b',
-        emissive: '#0e8537',
-        emissiveIntensity: 0.78,
-        rimColor: '#caffda',
+        color: '#00a4c6',
+        emissive: '#29c8ff',
+        emissiveIntensity: 2.0,
+        rimColor: '#d3fcff',
         rimStrength: 0.62,
         rimPower: 2.0,
       }),
     );
     const xpMediumMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#2aa6ff',
-        emissive: '#0d4e9c',
-        emissiveIntensity: 0.85,
-        rimColor: '#d4f2ff',
+        color: '#39c9f0',
+        emissive: '#40daff',
+        emissiveIntensity: 2.2,
+        rimColor: '#d3fcff',
         rimStrength: 0.65,
         rimPower: 2.0,
       }),
     );
     const xpLargeMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#ffc838',
-        emissive: '#a86805',
-        emissiveIntensity: 0.95,
-        rimColor: '#fff8cc',
+        color: '#7ae8ff',
+        emissive: '#93eeff',
+        emissiveIntensity: 2.4,
+        rimColor: '#d3fcff',
         rimStrength: 0.72,
         rimPower: 1.9,
       }),

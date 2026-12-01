@@ -270,8 +270,8 @@ export interface EnemyRigInstance {
   glowMat?: THREE.MeshToonMaterial;
   ownedMaterials: THREE.Material[];
 
-  basePrimaryHex: string;
-  elitePrimaryHex: string;
+  basePrimaryHex: number;
+  elitePrimaryHex: number;
   lastFlash: number;
   lastElite: boolean;
 }
@@ -299,6 +299,7 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.46,
     color: '#1b8ea2',
     emissive: '#09384a',
     emissiveIntensity: 0.30,
@@ -310,13 +311,14 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
     soft: true,
   });
   const secondaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.32,
     color: '#7be8ff',
     emissive: '#2cc8e8',
     emissiveIntensity: 0.9,
     rimColor: '#ffffff',
     rimStrength: 0.45,
   });
-  const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: '#f7d84a' });
+  const eyeWhiteMat = createBotwToonMaterial({ color: '#f7d84a', emissive: '#f7d84a', emissiveIntensity: 0.4 });
   const eyePupilMat = new THREE.MeshBasicMaterial({ color: '#1b1624' });
   const highlightMat = new THREE.MeshBasicMaterial({
     color: '#ffffff',
@@ -355,6 +357,7 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
 
   return {
     kind: 'chuchu',
+    glowMat: eyeWhiteMat,
     root,
     bodyPivot,
     coreMesh: core,
@@ -368,8 +371,8 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
       highlightMat,
       jellyOutline.material as THREE.Material,
     ],
-    basePrimaryHex: '#1b8ea2',
-    elitePrimaryHex: '#f09a24',
+    basePrimaryHex: 0x1b8ea2,
+    elitePrimaryHex: 0xf09a24,
     lastFlash: -1,
     lastElite: false,
   };
@@ -382,12 +385,14 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.46,
     color: '#c94328',
     rimColor: '#ffe7b3',
     rimStrength: 0.52,
     rimPower: 2.2,
   });
   const secondaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.32,
     color: '#6e4726',
     rimColor: '#ffe0a3',
     rimStrength: 0.32,
@@ -397,7 +402,7 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
     rimColor: '#ffffff',
     rimStrength: 0.42,
   });
-  const eyeMat = new THREE.MeshBasicMaterial({ color: '#ffe44d' });
+  const eyeMat = createBotwToonMaterial({ color: '#ffe44d', emissive: '#ffe44d', emissiveIntensity: 0.4 });
 
   const torso = new THREE.Mesh(bank.bokoTorsoGeo, primaryMat);
   torso.position.y = 0.25;
@@ -498,6 +503,7 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
 
   return {
     kind: 'boko',
+    glowMat: eyeMat,
     root,
     bodyPivot,
     headPivot,
@@ -515,8 +521,8 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
       (torso.children[0] as THREE.Mesh).material as THREE.Material,
       (head.children[0] as THREE.Mesh).material as THREE.Material,
     ],
-    basePrimaryHex: '#c94328',
-    elitePrimaryHex: '#e69424',
+    basePrimaryHex: 0xc94328,
+    elitePrimaryHex: 0xe69424,
     lastFlash: -1,
     lastElite: false,
   };
@@ -530,12 +536,14 @@ function buildKeeseRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.46,
     color: '#523b88',
     rimColor: '#e4d6ff',
     rimStrength: 0.72,
     rimPower: 1.9,
   });
   const secondaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.32,
     color: '#34235e',
     side: THREE.DoubleSide,
     rimColor: '#cdbaff',
@@ -605,8 +613,8 @@ function buildKeeseRig(bank: EnemyGeometryBank): EnemyRigInstance {
       glowMat,
       bodyOutline.material as THREE.Material,
     ],
-    basePrimaryHex: '#523b88',
-    elitePrimaryHex: '#9240eb',
+    basePrimaryHex: 0x523b88,
+    elitePrimaryHex: 0x9240eb,
     lastFlash: -1,
     lastElite: false,
   };
@@ -619,12 +627,14 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.46,
     color: '#235940',
     rimColor: '#c4ffe2',
     rimStrength: 0.58,
     rimPower: 2.1,
   });
   const secondaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.32,
     color: '#c9933c',
     rimColor: '#fff2b2',
     rimStrength: 0.48,
@@ -640,7 +650,7 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
     rimColor: '#ffd280',
     rimStrength: 0.48,
   });
-  const eyeMat = new THREE.MeshBasicMaterial({ color: '#ffea3d' });
+  const eyeMat = createBotwToonMaterial({ color: '#ffea3d', emissive: '#ffea3d', emissiveIntensity: 0.4 });
 
   const torso = new THREE.Mesh(bank.lizalTorsoGeo, primaryMat);
   torso.position.y = 0.28;
@@ -725,6 +735,7 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
 
   return {
     kind: 'lizal',
+    glowMat: eyeMat,
     root,
     bodyPivot,
     headPivot,
@@ -745,8 +756,8 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
       (torso.children[0] as THREE.Mesh).material as THREE.Material,
       headOutline.material as THREE.Material,
     ],
-    basePrimaryHex: '#235940',
-    elitePrimaryHex: '#2ca388',
+    basePrimaryHex: 0x235940,
+    elitePrimaryHex: 0x2ca388,
     lastFlash: -1,
     lastElite: false,
   };
@@ -759,12 +770,14 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.46,
     color: '#3f5059',
     rimColor: '#d9f4ff',
     rimStrength: 0.48,
     rimPower: 2.3,
   });
   const secondaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.32,
     color: '#b8883e',
     rimColor: '#fff2be',
     rimStrength: 0.52,
@@ -851,8 +864,8 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
       glowMat,
       (bell.children[0] as THREE.Mesh).material as THREE.Material,
     ],
-    basePrimaryHex: '#3f5059',
-    elitePrimaryHex: '#594a6e',
+    basePrimaryHex: 0x3f5059,
+    elitePrimaryHex: 0x594a6e,
     lastFlash: -1,
     lastElite: false,
   };
@@ -865,12 +878,14 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.46,
     color: '#4e5458',
     rimColor: '#ffad7a',
     rimStrength: 0.58,
     rimPower: 2.1,
   });
   const secondaryMat = createBotwToonMaterial({
+    climaxRimBoost: 0.32,
     color: '#dba33d',
     rimColor: '#fff2be',
     rimStrength: 0.56,
@@ -1004,8 +1019,8 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
       glowMat,
       (chest.children[0] as THREE.Mesh).material as THREE.Material,
     ],
-    basePrimaryHex: '#9e9784',
-    elitePrimaryHex: '#9e9784',
+    basePrimaryHex: 0x9e9784,
+    elitePrimaryHex: 0x9e9784,
     lastFlash: -1,
     lastElite: false,
   };
@@ -1020,6 +1035,8 @@ export function animateEnemyRig(
   e: EnemySnapshot,
   elapsed: number,
   groundY: number,
+  climax: number,
+  crit: boolean,
 ): void {
   const eliteScale = e.isElite && !e.isBoss ? 1.22 : 1.0;
   rig.root.position.set(e.x, groundY, e.z);
@@ -1028,21 +1045,21 @@ export function animateEnemyRig(
 
   // Update Elite color & Hit-flash emissive pulse only when changed
   if (rig.lastElite !== e.isElite) {
-    rig.primaryMat.color.set(e.isElite ? rig.elitePrimaryHex : rig.basePrimaryHex);
+    rig.primaryMat.color.setHex(e.isElite ? rig.elitePrimaryHex : rig.basePrimaryHex);
     rig.lastElite = e.isElite;
   }
 
-  const flash = THREE.MathUtils.clamp(e.hitFlash, 0, 1);
+  const flash = THREE.MathUtils.clamp(e.hitFlash, 0, 1) * (crit ? 1.55 : 1);
   if (Math.abs(rig.lastFlash - flash) > 0.01) {
     if (flash > 0.02) {
-      rig.primaryMat.emissive.set('#fff2cc');
+      rig.primaryMat.emissive.setHex(0xfff2cc);
       rig.primaryMat.emissiveIntensity = flash * 1.85;
-      rig.secondaryMat.emissive.set('#ffe49e');
+      rig.secondaryMat.emissive.setHex(0xffe49e);
       rig.secondaryMat.emissiveIntensity = flash * 1.35;
     } else {
-      rig.primaryMat.emissive.set(rig.kind === 'chuchu' ? '#09384a' : '#000000');
+      rig.primaryMat.emissive.setHex(rig.kind === 'chuchu' ? 0x09384a : 0x000000);
       rig.primaryMat.emissiveIntensity = rig.kind === 'chuchu' ? 0.30 : 0;
-      rig.secondaryMat.emissive.set(rig.kind === 'chuchu' ? '#2cc8e8' : '#000000');
+      rig.secondaryMat.emissive.setHex(rig.kind === 'chuchu' ? 0x2cc8e8 : 0x000000);
       rig.secondaryMat.emissiveIntensity = rig.kind === 'chuchu' ? 0.90 : 0;
     }
     rig.lastFlash = flash;
@@ -1053,6 +1070,9 @@ export function animateEnemyRig(
   const moveFactor = THREE.MathUtils.clamp(speed / 3.5, 0.2, 1.2);
   const tele = THREE.MathUtils.clamp(e.telegraphProgress, 0, 1);
 
+  if (rig.glowMat && rig.kind !== 'stalker' && rig.kind !== 'warden') {
+    rig.glowMat.emissiveIntensity = (rig.kind === 'keese' ? 2.2 : 0.4) + climax * 2.4;
+  }
   switch (rig.kind) {
     case 'chuchu': {
       // Lively rhythmic hop + jelly squash-and-stretch!
@@ -1162,13 +1182,13 @@ export function animateEnemyRig(
       if (rig.glowMat) {
         if (tele > 0.02) {
           const strobe = Math.sin(elapsed * (18 + tele * 30)) > 0 ? 1.0 : 0.65;
-          rig.glowMat.color.set(tele > 0.75 ? '#ff1e56' : '#ff4d94');
-          rig.glowMat.emissive.set('#ff1755');
-          rig.glowMat.emissiveIntensity = (2.0 + tele * 1.8) * strobe;
+          rig.glowMat.color.setHex(tele > 0.75 ? 0xff1e56 : 0xff4d94);
+          rig.glowMat.emissive.setHex(0xff1755);
+          rig.glowMat.emissiveIntensity = (2.0 + tele * 1.8 + climax) * strobe;
         } else {
-          rig.glowMat.color.set('#3cf2e6');
-          rig.glowMat.emissive.set('#1de8d8');
-          rig.glowMat.emissiveIntensity = 1.85;
+          rig.glowMat.color.setHex(0x3cf2e6);
+          rig.glowMat.emissive.setHex(0x1de8d8);
+          rig.glowMat.emissiveIntensity = 1.85 + climax;
         }
       }
 
@@ -1217,13 +1237,13 @@ export function animateEnemyRig(
 
       if (rig.glowMat) {
         if (tele > 0.02) {
-          rig.glowMat.color.set(e.telegraphKind === 'slam' ? '#ff6b35' : '#ffbe3b');
-          rig.glowMat.emissive.set(e.telegraphKind === 'slam' ? '#ff3b1f' : '#ff9f1c');
-          rig.glowMat.emissiveIntensity = 2.2 + tele * 1.8;
+          rig.glowMat.color.setHex(e.telegraphKind === 'slam' ? 0xff6b35 : 0xffbe3b);
+          rig.glowMat.emissive.setHex(e.telegraphKind === 'slam' ? 0xff3b1f : 0xff9f1c);
+          rig.glowMat.emissiveIntensity = 2.2 + tele * 1.8 + climax;
         } else {
-          rig.glowMat.color.set('#42f5e3');
-          rig.glowMat.emissive.set('#22e3d0');
-          rig.glowMat.emissiveIntensity = 2.1;
+          rig.glowMat.color.setHex(0x42f5e3);
+          rig.glowMat.emissive.setHex(0x22e3d0);
+          rig.glowMat.emissiveIntensity = 2.1 + climax;
         }
       }
 

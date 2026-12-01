@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { SoundEngine } from '../audio/SoundEngine';
-import { AelionAnimator } from '../character/AelionAnimator';
+import { AelionAnimator, type HeroMotionInput } from '../character/AelionAnimator';
 import { AelionRig } from '../character/AelionRig';
 import { HeroCameraRig } from '../core/CameraRig';
 import { InputController } from '../core/InputController';
+import { PostPipeline, type GraphicsQuality } from '../core/PostPipeline';
+import { setGlobalClimaxRim } from '../utils/toonMaterial';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { GameplayEngine } from '../gameplay/GameplayEngine';
@@ -23,6 +25,7 @@ declare global {
   interface Window {
     __WILDSONG_DEBUG__?: {
       getSnapshot: () => WorldSnapshot;
+      setQuality: (quality: GraphicsQuality) => void;
       forceState: (state: 'title' | 'playing' | 'levelup' | 'boss' | 'victory' | 'gameover') => WorldSnapshot;
       stepManual: (dt: number, input?: Partial<InputIntent>) => WorldSnapshot;
       chooseUpgradeIndex: (index: number) => boolean;
@@ -45,7 +48,15 @@ export class Game {
   private readonly camera = new THREE.PerspectiveCamera(42, 1, 0.2, 260);
   private explicitSeed: number | null = null;
   private activeSeed = 0x57494c44;
-  private qualityLevel: 'high' | 'low' = 'high';
+  private qualityLevel: GraphicsQuality = 'high';
+  private postPipeline: PostPipeline;
+  private readonly previousAutoClear: boolean;
+  private readonly previousAutoReset: boolean;
+  private climax = 0;
+  private readonly motion: HeroMotionInput = {
+    speed: 0, maxSpeed: 6.2, facingAngle: 0, isDashing: false, dashProgress: 0,
+    hurtTimer: 0, animState: 'idle', attackSequence: 0, attackKind: 'slash_left',
+  };
   private smoothedFps = 60;
   private lastPerfTime = 0;
   private readonly tmpHeroFeet = new THREE.Vector3();
@@ -86,7 +97,17 @@ export class Game {
   ) {
     this.ownsRenderer = !options.renderer;
     this.renderer = options.renderer ?? createRenderer(canvas);
+    this.previousAutoClear = this.renderer.autoClear;
+    this.previousAutoReset = this.renderer.info.autoReset;
+    this.renderer.info.autoReset = false;
+    this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.toneMappingExposure = 1.06;
+    try {
+      if (localStorage.getItem('wildsong:quality') === 'low') this.qualityLevel = 'low';
+    } catch { /* Storage can be unavailable in private browsing. */ }
+    this.maxDpr = this.qualityLevel === 'low' ? 1.25 : 2;
+    resizeRenderer(this.renderer, this.camera, this.maxDpr);
+    this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, this.qualityLevel);
 
     const stick = this.getElement('#touch-stick');
     const knob = this.getElement('#touch-knob');
@@ -134,6 +155,7 @@ export class Game {
         this.snapshot = this.engine.getSnapshot();
         this.ui.update(this.snapshot);
       },
+      onToggleQuality: () => this.setQuality(this.qualityLevel === 'high' ? 'low' : 'high'),
       onToggleMute: () => {
         this.sound.unlock();
         const nextMuted = !this.sound.isMuted();
@@ -143,6 +165,7 @@ export class Game {
       onOpenHeroShowcase: options.onOpenHeroShowcase,
       onUiSound: (kind) => this.sound.playUi(kind),
     });
+    this.ui.setQuality(this.qualityLevel);
     this.ui.setMuted(this.sound.isMuted());
 
     // Initial title-screen snapshot with Aelion standing heroically on the sunlit Sun Dial plaza!
@@ -151,7 +174,6 @@ export class Game {
     this.syncVisuals(1 / 60, this.snapshot);
     this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z);
 
-    resizeRenderer(this.renderer, this.camera, this.maxDpr);
     this.installTestHooks();
     this.publishDiagnostics();
   }
@@ -171,6 +193,12 @@ export class Game {
     this.pickupPool.dispose();
     this.enemyPool.dispose();
     this.world.dispose();
+    this.postPipeline.dispose();
+    this.renderer.setRenderTarget(null);
+    this.renderer.autoClear = this.previousAutoClear;
+    this.renderer.info.autoReset = this.previousAutoReset;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    setGlobalClimaxRim(0);
     if (this.ownsRenderer) this.renderer.dispose();
     window.__THREE_GAME_DIAGNOSTICS__ = undefined;
     window.__THREE_GAME_TEST_HOOKS__ = undefined;
@@ -208,11 +236,9 @@ export class Game {
     }
     this.lastPerfTime = now;
     if (this.pausedForScreenshot || this.manualMode) {
-      this.publishDiagnostics();
       return;
     }
 
-    resizeRenderer(this.renderer, this.camera, this.maxDpr);
     this.wallElapsed += delta;
 
     this.input.readMovement(this.moveVec);
@@ -225,7 +251,6 @@ export class Game {
     this.sound.processEvents(this.snapshot.events);
     this.sound.update(delta, this.snapshot);
     this.ui.update(this.snapshot);
-    this.publishDiagnostics();
   }
 
   private syncVisuals(dt: number, snap: WorldSnapshot): void {
@@ -248,22 +273,24 @@ export class Game {
     this.heroRig.root.rotation.y = this.smoothFacing;
 
     // Update Aelion's articulated skeleton, secondary cloth/ponytail/compass springs & blade trail
-    this.heroAnimator.update(animDt || 1 / 60, animElapsed, {
-      speed: snap.phase === 'title' ? 0 : p.speed,
-      maxSpeed: 6.2,
-      facingAngle: this.smoothFacing,
-      isDashing: p.isDashing,
-      dashProgress: p.dashProgress,
-      hurtTimer: p.hurtTimer,
-      animState: snap.phase === 'gameover' ? 'defeat' : snap.phase === 'victory' ? 'victory' : p.animState,
-      attackSequence: p.attackSequence,
-      attackKind: p.attackKind,
-      reducedMotion: this.reducedMotion,
-    });
+    const motion = this.motion;
+    motion.speed = snap.phase === 'title' ? 0 : p.speed;
+    motion.facingAngle = this.smoothFacing;
+    motion.isDashing = p.isDashing;
+    motion.dashProgress = p.dashProgress;
+    motion.hurtTimer = p.hurtTimer;
+    motion.animState = snap.phase === 'gameover' ? 'defeat' : snap.phase === 'victory' ? 'victory' : p.animState;
+    motion.attackSequence = p.attackSequence;
+    motion.attackKind = p.attackKind;
+    motion.reducedMotion = this.reducedMotion;
+    this.heroAnimator.update(animDt || 1 / 60, animElapsed, motion);
 
-    // Update sunlit BotW plateau, grass, shrines, enemies, pickups, VFX, and camera
+    const warmth = snap.sunWarmth;
+    this.climax = snap.activeBoss?.kind === 'warden' ? 1 : THREE.MathUtils.smoothstep(warmth, 0.6, 1);
+    setGlobalClimaxRim(this.climax);
+    this.postPipeline.setPhase(warmth, this.climax);
     this.world.update(animDt, animElapsed, snap, this.reducedMotion);
-    this.enemyPool.update(animDt, animElapsed, snap.enemies);
+    this.enemyPool.update(animElapsed, snap.enemies, snap.events, this.climax);
     this.pickupPool.update(animDt, animElapsed, snap.pickups);
     // Advance VFX lifetimes with real dt even during reducedMotion so transient effects expire cleanly
     this.vfx.update(dt, animElapsed, snap, this.reducedMotion);
@@ -285,7 +312,27 @@ export class Game {
   }
 
   private render(): void {
-    this.renderer.render(this.scene, this.camera);
+    if (resizeRenderer(this.renderer, this.camera, this.maxDpr)) {
+      this.postPipeline.setSize(this.canvas.clientWidth, this.canvas.clientHeight);
+    }
+    this.renderer.info.reset();
+    this.postPipeline.render();
+    this.publishDiagnostics();
+  }
+
+  private setQuality(quality: GraphicsQuality): void {
+    if ((quality !== 'high' && quality !== 'low') || this.qualityLevel === quality) return;
+    this.qualityLevel = quality;
+    this.maxDpr = quality === 'low' ? 1.25 : 2;
+    this.postPipeline.dispose();
+    resizeRenderer(this.renderer, this.camera, this.maxDpr);
+    this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, quality);
+    this.postPipeline.setPhase(this.snapshot.sunWarmth, this.climax);
+    this.ui.setQuality(quality);
+    try {
+      localStorage.setItem('wildsong:quality', quality);
+    } catch { /* The in-memory setting still applies. */ }
+    this.render();
   }
 
   private installTestHooks(): void {
@@ -305,12 +352,12 @@ export class Game {
       }
       this.ui.update(this.snapshot);
       this.render();
-      this.publishDiagnostics();
       return this.snapshot;
     };
 
     window.__WILDSONG_DEBUG__ = {
       getSnapshot: () => this.snapshot,
+      setQuality: (quality) => this.setQuality(quality),
       forceState: applyState,
       setManualMode: (enabled: boolean) => {
         this.manualMode = enabled;
@@ -325,18 +372,14 @@ export class Game {
       },
       stepManual: (dt: number, input?: Partial<InputIntent>) => {
         this.manualMode = true;
-        resizeRenderer(this.renderer, this.camera, this.maxDpr);
         this.wallElapsed += dt;
-        const merged: InputIntent = {
-          moveX: input?.moveX ?? 0,
-          moveZ: input?.moveZ ?? 0,
-          dashPressed: input?.dashPressed ?? false,
-        };
-        this.snapshot = this.engine.step(dt, merged);
+        this.inputIntent.moveX = input?.moveX ?? 0;
+        this.inputIntent.moveZ = input?.moveZ ?? 0;
+        this.inputIntent.dashPressed = input?.dashPressed ?? false;
+        this.snapshot = this.engine.step(dt, this.inputIntent);
         this.syncVisuals(dt, this.snapshot);
         this.ui.update(this.snapshot);
         this.render();
-        this.publishDiagnostics();
         return this.snapshot;
       },
     };
@@ -373,7 +416,6 @@ export class Game {
         this.reducedMotion = enabled;
         this.syncVisuals(1 / 60, this.snapshot);
         this.render();
-        this.publishDiagnostics();
       },
       hideDebugUi: (hidden: boolean) => {
         this.ui.setHidden(hidden);
@@ -395,38 +437,34 @@ export class Game {
   private publishDiagnostics(): void {
     const info = this.renderer.info;
     const p = this.snapshot.player;
-    window.__THREE_GAME_DIAGNOSTICS__ = {
-      frame: this.frame,
-      elapsed: this.snapshot.elapsed,
-      fps: Math.round(this.smoothedFps * 10) / 10,
-      seed: this.activeSeed,
-      quality: this.qualityLevel,
-      score: p.kills,
-      targetScore: 100,
-      complete: this.snapshot.phase === 'victory',
-      player: {
-        position: {
-          x: p.x,
-          y: getTerrainHeight(p.x, p.z),
-          z: p.z,
-        },
-        speed: p.speed,
-        screenHeightPx: this.measureHeroScreenHeightPx(),
-      },
-      renderer: {
-        calls: info.render.calls,
-        triangles: info.render.triangles,
-        geometries: info.memory.geometries,
-        textures: info.memory.textures,
-      },
-      canvas: {
-        clientWidth: this.canvas.clientWidth,
-        clientHeight: this.canvas.clientHeight,
-        width: this.canvas.width,
-        height: this.canvas.height,
-        dpr: Math.min(window.devicePixelRatio || 1, this.maxDpr),
-      },
+    const d = window.__THREE_GAME_DIAGNOSTICS__ ??= {
+      frame: 0, elapsed: 0, fps: 0, seed: 0, quality: this.qualityLevel,
+      score: 0, targetScore: 100, complete: false,
+      player: { position: { x: 0, y: 0, z: 0 }, speed: 0, screenHeightPx: 0 },
+      renderer: { calls: 0, triangles: 0, geometries: 0, textures: 0 },
+      canvas: { clientWidth: 0, clientHeight: 0, width: 0, height: 0, dpr: 1 },
     };
+    d.frame = this.frame;
+    d.elapsed = this.snapshot.elapsed;
+    d.fps = Math.round(this.smoothedFps * 10) / 10;
+    d.seed = this.activeSeed;
+    d.quality = this.qualityLevel;
+    d.score = p.kills;
+    d.complete = this.snapshot.phase === 'victory';
+    d.player.position.x = p.x;
+    d.player.position.y = getTerrainHeight(p.x, p.z);
+    d.player.position.z = p.z;
+    d.player.speed = p.speed;
+    d.player.screenHeightPx = this.measureHeroScreenHeightPx();
+    d.renderer.calls = info.render.calls;
+    d.renderer.triangles = info.render.triangles;
+    d.renderer.geometries = info.memory.geometries;
+    d.renderer.textures = info.memory.textures;
+    d.canvas.clientWidth = this.canvas.clientWidth;
+    d.canvas.clientHeight = this.canvas.clientHeight;
+    d.canvas.width = this.canvas.width;
+    d.canvas.height = this.canvas.height;
+    d.canvas.dpr = this.renderer.getPixelRatio();
   }
 
   private getElement(selector: string): HTMLElement {

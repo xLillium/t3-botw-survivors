@@ -27,10 +27,10 @@ export function resizeRenderer(
   const bufferWidth = Math.floor(width * dpr);
   const bufferHeight = Math.floor(height * dpr);
   const aspect = width / height;
-  const needsResize = canvas.width !== bufferWidth || canvas.height !== bufferHeight;
+  const needsResize = renderer.getPixelRatio() !== dpr || canvas.width !== bufferWidth || canvas.height !== bufferHeight;
 
   if (needsResize) {
-    renderer.setPixelRatio(dpr);
+    if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
     renderer.setSize(width, height, false);
   }
   if (needsResize || Math.abs(camera.aspect - aspect) > 1e-4) {

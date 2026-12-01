@@ -1489,6 +1489,17 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   min-width: 0;
 }
 
+.ws-pause__settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ws-pause__settings .ws-btn {
+  padding-inline: 8px;
+  font-size: 0.84rem;
+}
+
 .ws-legend {
   padding-top: 16px;
   border-top: 1px solid var(--ws-gold-hair);

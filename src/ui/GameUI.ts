@@ -1,3 +1,4 @@
+import type { GraphicsQuality } from '../core/PostPipeline';
 /**
  * WILDSONG: Echoes of the Ruins — DOM HUD & menu layer.
  *
@@ -20,6 +21,7 @@ export interface GameUICallbacks {
   onRestartRun: () => void;
   onChooseUpgrade: (choiceId: string) => void;
   onTogglePause: () => void;
+  onToggleQuality: () => void;
   onContinueEndless: () => void;
   /** Toggles audio and returns the new muted state. */
   onToggleMute: () => boolean;
@@ -140,6 +142,7 @@ export class GameUI {
   private readonly dockBlessingsEl: HTMLElement;
   private readonly levelupSubEl: HTMLElement;
   private readonly cardsEl: HTMLElement;
+  private readonly pauseQualityBtn: HTMLButtonElement;
   private readonly pauseAudioBtn: HTMLButtonElement;
   private readonly endEl: HTMLElement;
 
@@ -212,6 +215,7 @@ export class GameUI {
     this.dockBlessingsEl = q(this.root, '.ws-dock__blessings');
     this.levelupSubEl = q(this.root, '.ws-levelup__sub');
     this.cardsEl = q(this.root, '.ws-cards');
+    this.pauseQualityBtn = q<HTMLButtonElement>(this.root, '[data-action="quality"]');
     this.pauseAudioBtn = q<HTMLButtonElement>(this.root, '[data-action="pause-mute"]');
     this.endEl = q(this.root, '.ws-end');
 
@@ -252,6 +256,10 @@ export class GameUI {
 
     if (snapshot.phase === 'levelup') this.updateLevelUp(snapshot);
     if (snapshot.phase === 'victory' || snapshot.phase === 'gameover') this.updateEndScreen(snapshot);
+  }
+
+  setQuality(quality: GraphicsQuality): void {
+    this.pauseQualityBtn.textContent = quality === 'high' ? 'Graphics: High' : 'Graphics: Low';
   }
 
   setMuted(muted: boolean): void {
@@ -391,7 +399,10 @@ export class GameUI {
     <div class="ws-pause__actions">
       <button type="button" class="ws-btn ws-btn--primary" data-action="resume">${ICONS.play}<span>Resume</span><kbd>Esc</kbd></button>
       <button type="button" class="ws-btn ws-btn--ghost" data-action="restart">${ICONS.restart}<span>Restart Journey</span></button>
-      <button type="button" class="ws-btn ws-btn--ghost" data-action="pause-mute"></button>
+      <div class="ws-pause__settings">
+        <button type="button" class="ws-btn ws-btn--ghost" data-action="pause-mute"></button>
+        <button type="button" class="ws-btn ws-btn--ghost" data-action="quality">Graphics: High</button>
+      </div>
     </div>
     <div class="ws-legend">
       <h3>Controls</h3>
@@ -848,6 +859,12 @@ export class GameUI {
         if (phase !== 'victory' || !this.isArmed(END_SCREEN_ARM_MS)) return;
         this.callbacks.onUiSound?.('confirm');
         this.callbacks.onContinueEndless();
+        return;
+      case 'quality':
+        if (phase === 'paused') {
+          this.callbacks.onUiSound?.('click');
+          this.callbacks.onToggleQuality();
+        }
         return;
       case 'mute':
       case 'pause-mute':

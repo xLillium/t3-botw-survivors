@@ -57,6 +57,7 @@ interface MoteSlot {
   bobPhase: number;
   scale: number;
   isLeaf: boolean;
+  dayColor: THREE.Color;
 }
 
 const GRASS_COUNT = 2600;
@@ -130,6 +131,7 @@ export class BotwWorld {
 
   private readonly ruinsStoneTex: THREE.CanvasTexture;
   private readonly stoneMainMat: THREE.MeshToonMaterial;
+  private readonly shrineStoneMat: THREE.MeshToonMaterial;
   private readonly stoneDarkMat: THREE.MeshToonMaterial;
   private readonly mossMat: THREE.MeshToonMaterial;
   private readonly goldTrimMat: THREE.MeshToonMaterial;
@@ -169,18 +171,29 @@ export class BotwWorld {
   private readonly tmpVec3 = new THREE.Vector3();
 
   // Palette anchors for Noon (sunWarmth = 0) -> Warden Sunset (sunWarmth = 1)
-  private readonly noonZenith = new THREE.Color('#3C8CE7');
-  private readonly sunsetZenith = new THREE.Color('#2B3F7B');
-  private readonly noonMidSky = new THREE.Color('#6BB7F2');
-  private readonly sunsetMidSky = new THREE.Color('#E67C58');
-  private readonly noonHorizon = new THREE.Color('#BEE6F7');
+  private readonly noonFog = new THREE.Color('#8bb4d1');
+  private readonly duskFog = new THREE.Color('#c79d87');
+  private readonly climaxFog = new THREE.Color('#522431');
+  private readonly climaxZenith = new THREE.Color('#4a1d2b');
+  private readonly climaxMidSky = new THREE.Color('#9e2a2f');
+  private readonly climaxHorizon = new THREE.Color('#e8592c');
+  private readonly climaxKey = new THREE.Color('#ff8880');
+  private readonly climaxSun = new THREE.Color('#ff6630');
+  private readonly ashColor = new THREE.Color('#1f1218');
+  private readonly emberColor = new THREE.Color('#ff5a2a').multiplyScalar(5.2);
+  private lastAshMix = -1;
+  private readonly noonZenith = new THREE.Color('#6d9bc0');
+  private readonly sunsetZenith = new THREE.Color('#75658a');
+  private readonly noonMidSky = new THREE.Color('#8bb4d1');
+  private readonly sunsetMidSky = new THREE.Color('#cf9386');
+  private readonly noonHorizon = new THREE.Color('#c5dbe3');
   private readonly sunsetHorizon = new THREE.Color('#F7C382');
   private readonly noonSunCol = new THREE.Color('#FFF4CC');
-  private readonly sunsetSunCol = new THREE.Color('#FFA447');
+  private readonly sunsetSunCol = new THREE.Color('#ffb17a');
   private readonly noonHemiSky = new THREE.Color('#8FD4FF');
-  private readonly sunsetHemiSky = new THREE.Color('#FFB578');
-  private readonly noonHemiGround = new THREE.Color('#5A843B');
-  private readonly sunsetHemiGround = new THREE.Color('#5E4A36');
+  private readonly sunsetHemiSky = new THREE.Color('#c6a9c5');
+  private readonly noonHemiGround = new THREE.Color('#838968');
+  private readonly sunsetHemiGround = new THREE.Color('#916878');
   private readonly noonSunDir = new THREE.Vector3(-0.48, 0.72, -0.50).normalize();
   private readonly sunsetSunDir = new THREE.Vector3(-0.68, 0.31, -0.66).normalize();
 
@@ -189,12 +202,12 @@ export class BotwWorld {
     this.scene.add(this.root);
 
     // 1. Atmospheric Fog & Background fallback
-    this.fog = new THREE.Fog('#BEE6F7', 54, 158);
+    this.fog = new THREE.Fog('#c5dbe3', 54, 158);
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color('#8ECDF7');
 
     // 2. Warm Sunlit Directional Light + Sky/Meadow Hemisphere Bounce
-    this.hemiLight = new THREE.HemisphereLight('#8FD4FF', '#5A843B', 1.38);
+    this.hemiLight = new THREE.HemisphereLight('#8FD4FF', '#838968', 1.38);
     this.root.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight('#FFF3C6', 2.65);
@@ -228,6 +241,9 @@ export class BotwWorld {
         rimPower: 2.8,
       }),
     );
+    this.shrineStoneMat = this.trackMat(createBotwToonMaterial({
+      color: '#2d5466', map: this.ruinsStoneTex, rimColor: '#8bb4c1', rimStrength: 0.18,
+    }));
     this.stoneDarkMat = this.trackMat(
       createBotwToonMaterial({
         color: '#6b6557',
@@ -258,17 +274,17 @@ export class BotwWorld {
     );
     this.runeGlowMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#4ce8d6',
-        emissive: '#2ce6d0',
-        emissiveIntensity: 1.35,
+        color: '#d3fcff',
+        emissive: '#00c8ff',
+        emissiveIntensity: 2.2,
         rimColor: '#ffffff',
         rimStrength: 0.4,
       }),
     );
     this.centerSunDialRuneMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#52f0de',
-        emissive: '#29decb',
+        color: '#d3fcff',
+        emissive: '#00c8ff',
         emissiveIntensity: 1.15,
         rimColor: '#ffffff',
         rimStrength: 0.35,
@@ -381,6 +397,8 @@ export class BotwWorld {
     reducedMotion = false,
   ): void {
     const warmth = THREE.MathUtils.clamp(snapshot.sunWarmth || 0, 0, 1);
+    const dusk = THREE.MathUtils.smoothstep(warmth, 0, 0.55);
+    const climax = THREE.MathUtils.smoothstep(warmth, 0.55, 1);
     const animTime = reducedMotion ? 0 : elapsed;
 
     // Auto-sync obstacles if snapshot provides them and they haven't been synced yet
@@ -394,10 +412,10 @@ export class BotwWorld {
       .lerp(this.sunsetSunDir, warmth)
       .normalize();
 
-    this.skyUniforms.uZenith.value.copy(this.noonZenith).lerp(this.sunsetZenith, warmth);
-    this.skyUniforms.uMidSky.value.copy(this.noonMidSky).lerp(this.sunsetMidSky, warmth);
-    this.skyUniforms.uHorizon.value.copy(this.noonHorizon).lerp(this.sunsetHorizon, warmth);
-    this.skyUniforms.uSunColor.value.copy(this.noonSunCol).lerp(this.sunsetSunCol, warmth);
+    this.skyUniforms.uZenith.value.copy(this.noonZenith).lerp(this.sunsetZenith, dusk).lerp(this.climaxZenith, climax);
+    this.skyUniforms.uMidSky.value.copy(this.noonMidSky).lerp(this.sunsetMidSky, dusk).lerp(this.climaxMidSky, climax);
+    this.skyUniforms.uHorizon.value.copy(this.noonHorizon).lerp(this.sunsetHorizon, dusk).lerp(this.climaxHorizon, climax);
+    this.skyUniforms.uSunColor.value.copy(this.noonSunCol).lerp(this.sunsetSunCol, dusk).lerp(this.climaxSun, climax);
     this.skyUniforms.uSunDir.value.copy(sunDir);
     this.skyUniforms.uWarmth.value = warmth;
 
@@ -408,24 +426,24 @@ export class BotwWorld {
     this.skyMesh.position.set(px, 0, pz);
 
     // Update Fog & Scene fallback background
-    this.fog.color.copy(this.skyUniforms.uHorizon.value);
-    this.fog.near = THREE.MathUtils.lerp(54, 48, warmth);
-    this.fog.far = THREE.MathUtils.lerp(160, 146, warmth);
+    this.fog.color.copy(this.noonFog).lerp(this.duskFog, dusk).lerp(this.climaxFog, climax);
+    this.fog.near = THREE.MathUtils.lerp(20, 15, climax);
+    this.fog.far = THREE.MathUtils.lerp(110, 75, climax);
     if (this.scene.background instanceof THREE.Color) {
-      this.scene.background.copy(this.skyUniforms.uHorizon.value);
+      this.scene.background.copy(this.fog.color);
     }
 
     // Update Directional Sun Light & Crisp Shadow Frustum following Player (texel-snapped)
-    this.sunLight.color.copy(this.noonSunCol).lerp(this.sunsetSunCol, warmth);
-    this.sunLight.intensity = THREE.MathUtils.lerp(2.65, 2.95, warmth);
+    this.sunLight.color.copy(this.noonSunCol).lerp(this.sunsetSunCol, dusk).lerp(this.climaxKey, climax);
+    this.sunLight.intensity = THREE.MathUtils.lerp(2.65, 2.0, warmth);
     const snapStep = 0.5;
     const targetX = Math.round(px / snapStep) * snapStep;
     const targetZ = Math.round(pz / snapStep) * snapStep;
     this.sunLight.target.position.set(targetX, py, targetZ);
     this.sunLight.position.set(
-      targetX - sunDir.x * 38,
+      targetX + sunDir.x * 38,
       py + sunDir.y * 38,
-      targetZ - sunDir.z * 38,
+      targetZ + sunDir.z * 38,
     );
     this.sunLight.target.updateMatrixWorld();
 
@@ -435,14 +453,14 @@ export class BotwWorld {
 
     // Update Painterly Clouds
     this.cloudUniforms.uTopColor.value
-      .set('#ffffff')
-      .lerp(this.tmpColorA.set('#ffd99e'), warmth);
+      .setHex(0xffffff)
+      .lerp(this.tmpColorA.setHex(0xffd99e), warmth);
     this.cloudUniforms.uBellyColor.value
-      .set('#96c2e4')
-      .lerp(this.tmpColorB.set('#8f5e7e'), warmth);
+      .setHex(0x96c2e4)
+      .lerp(this.tmpColorB.setHex(0x8f5e7e), warmth);
     this.cloudUniforms.uRimColor.value
-      .set('#fff6d6')
-      .lerp(this.tmpColorA.set('#ffb057'), warmth);
+      .setHex(0xfff6d6)
+      .lerp(this.tmpColorA.setHex(0xffb057), warmth);
     this.cloudUniforms.uSunDir.value.copy(sunDir);
     this.cloudUniforms.uTime.value = animTime;
     if (!reducedMotion) {
@@ -451,18 +469,18 @@ export class BotwWorld {
 
     // Update Distant Hyrule Mountain Ring & Valley Mist Sea
     this.mountainUniforms.uRockLit.value
-      .set('#7d9d98')
-      .lerp(this.tmpColorA.set('#b87c68'), warmth);
+      .setHex(0x7d9d98)
+      .lerp(this.tmpColorA.setHex(0xb87c68), warmth);
     this.mountainUniforms.uRockShadow.value
-      .set('#4c6d82')
-      .lerp(this.tmpColorB.set('#4a3d66'), warmth);
+      .setHex(0x4c6d82)
+      .lerp(this.tmpColorB.setHex(0x4a3d66), warmth);
     this.mountainUniforms.uSnowColor.value
-      .set('#eef7fc')
-      .lerp(this.tmpColorA.set('#ffd2a6'), warmth);
-    this.mountainUniforms.uHazeColor.value.copy(this.skyUniforms.uHorizon.value);
+      .setHex(0xeef7fc)
+      .lerp(this.tmpColorA.setHex(0xffd2a6), warmth);
+    this.mountainUniforms.uHazeColor.value.copy(this.fog.color);
     this.mountainUniforms.uSunDir.value.copy(sunDir);
 
-    this.mistSeaMat.uniforms.uMistColor.value.copy(this.skyUniforms.uHorizon.value);
+    this.mistSeaMat.uniforms.uMistColor.value.copy(this.fog.color);
     this.mistSeaMat.uniforms.uTime.value = animTime;
 
     // 2. Update Wind-Rippling Grass & Wildflowers
@@ -475,7 +493,7 @@ export class BotwWorld {
 
     // Subtle Sun-Dial centerpiece pulse
     this.centerSunDialRuneMat.emissiveIntensity =
-      1.05 + (reducedMotion ? 0 : Math.sin(animTime * 2.2) * 0.22);
+      1.95 + (reducedMotion ? 0 : Math.sin(animTime * 2.2) * 0.15);
 
     // 3. Sync & Animate 3 Interactive Ancient Shrine Obelisks
     this.updateShrines(dt, animTime, snapshot.shrines, reducedMotion);
@@ -484,7 +502,7 @@ export class BotwWorld {
     this.updatePots(animTime, snapshot.pots);
 
     // 5. Update Floating Golden Pollen & Wind Leaf Motes
-    this.updateFloatingMotes(animTime, px, pz, reducedMotion);
+    this.updateFloatingMotes(animTime, px, pz, reducedMotion, climax);
   }
 
   public dispose(): void {
@@ -589,7 +607,7 @@ export class BotwWorld {
             float horizonMask = 1.0 - smoothstep(0.02, 0.32, abs(dir.y));
             skyCol += uSunColor * wisp * horizonMask * 0.035;
 
-            gl_FragColor = vec4(skyCol, 1.0);
+            gl_FragColor = vec4(skyCol / max(1.0, max(skyCol.r, max(skyCol.g, skyCol.b))), 1.0);
           }
         `,
       }),
@@ -657,7 +675,7 @@ export class BotwWorld {
             float sunForward = pow(max(0.0001, clamp(dot(-vDir, sDir) * 0.5 + 0.5, 0.0, 1.0)), 2.0);
             col += uRimColor * fresnel * (0.28 + sunForward * 0.45);
 
-            gl_FragColor = vec4(col, 1.0);
+            gl_FragColor = vec4(col / max(1.0, max(col.r, max(col.g, col.b))), 1.0);
           }
         `,
       }),
@@ -705,7 +723,7 @@ export class BotwWorld {
       uRockLit: { value: new THREE.Color('#7d9d98') },
       uRockShadow: { value: new THREE.Color('#4c6d82') },
       uSnowColor: { value: new THREE.Color('#eef7fc') },
-      uHazeColor: { value: new THREE.Color('#BEE6F7') },
+      uHazeColor: { value: new THREE.Color('#c5dbe3') },
       uSunDir: { value: this.noonSunDir.clone() },
     };
 
@@ -754,7 +772,7 @@ export class BotwWorld {
               rock = mix(rock, uSnowColor, snowMask * 0.78);
 
               // Atmospheric distance haze thicker near valley base, clearer at peaks
-              float baseMist = smoothstep(14.0, -4.0, vHeight);
+              float baseMist = 1.0 - smoothstep(-4.0, 14.0, vHeight);
               float haze = clamp(uHazeStrength + baseMist * 0.42, 0.0, 0.94);
               vec3 finalCol = mix(rock, uHazeColor, haze);
 
@@ -793,7 +811,7 @@ export class BotwWorld {
         depthWrite: false,
         fog: false,
         uniforms: {
-          uMistColor: { value: new THREE.Color('#BEE6F7') },
+          uMistColor: { value: new THREE.Color('#c5dbe3') },
           uTime: { value: 0 },
         },
         vertexShader: /* glsl */ `
@@ -1161,6 +1179,7 @@ export class BotwWorld {
         float botwNdotV = clamp(dot(normalize(normal + vec3(1e-5)), botwViewDir), 0.0, 1.0);
         float botwRim = pow(max(0.0001, 1.0 - botwNdotV), uRimPower) * uRimStrength;
         gl_FragColor.rgb += uRimColor * botwRim * vGrassH * 0.6;
+        gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(1.0));
         #include <dithering_fragment>
         `,
       );
@@ -1710,8 +1729,8 @@ export class BotwWorld {
     // Per-shrine rune material so each shrine reflects its own dormant/active/charging/completed color
     const runeStripMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#4ce8d6',
-        emissive: '#2ce6d0',
+        color: '#d3fcff',
+        emissive: '#00c8ff',
         emissiveIntensity: 1.2,
         rimColor: '#ffffff',
         rimStrength: 0.45,
@@ -1719,7 +1738,7 @@ export class BotwWorld {
     );
 
     // Tiered Zonai/Sheikah stone pedestal
-    const pedestal = new THREE.Mesh(this.shrinePedestalGeo, this.stoneDarkMat);
+    const pedestal = new THREE.Mesh(this.shrinePedestalGeo, this.shrineStoneMat);
     pedestal.position.y = 0.58;
     pedestal.castShadow = true;
     pedestal.receiveShadow = true;
@@ -1732,7 +1751,7 @@ export class BotwWorld {
     group.add(collar);
 
     // Tapered carved obelisk spire
-    const spire = new THREE.Mesh(this.shrineSpireGeo, this.stoneMainMat);
+    const spire = new THREE.Mesh(this.shrineSpireGeo, this.shrineStoneMat);
     spire.position.y = 2.45;
     spire.castShadow = true;
     spire.receiveShadow = true;
@@ -1751,7 +1770,7 @@ export class BotwWorld {
     }
 
     // Levitating rotating stone/gold ring halo + central crystal core above apex
-    const haloRing = new THREE.Mesh(this.shrineHaloGeo, this.goldTrimMat);
+    const haloRing = new THREE.Mesh(this.shrineHaloGeo, runeStripMat);
     haloRing.position.y = 4.25;
     haloRing.castShadow = true;
     group.add(haloRing);
@@ -1801,8 +1820,8 @@ export class BotwWorld {
             float normAng = fract((ang + 3.14159265) / 6.2831853);
 
             // Outer Sheikah boundary ring + inner rune ring
-            float outerLine = smoothstep(0.045, 0.008, abs(r - 0.95));
-            float innerLine = smoothstep(0.035, 0.008, abs(r - 0.80));
+            float outerLine = 1.0 - smoothstep(0.008, 0.045, abs(r - 0.95));
+            float innerLine = 1.0 - smoothstep(0.008, 0.035, abs(r - 0.80));
 
             // 16 rotating ancient glyph ticks between 0.82..0.93
             float tickWave = abs(sin((normAng * 16.0 + uTime * 0.12) * 3.14159265));
@@ -1810,10 +1829,10 @@ export class BotwWorld {
 
             // Charge progress arc (fills 0..1 clockwise!)
             float progMask = step(normAng, clamp(uProgress, 0.0, 1.0));
-            float progBand = smoothstep(0.065, 0.012, abs(r - 0.875)) * progMask;
+            float progBand = (1.0 - smoothstep(0.012, 0.065, abs(r - 0.875))) * progMask;
 
             // Gentle inward ripple when active/charging
-            float ripple = smoothstep(0.05, 0.0, abs(fract(r * 2.5 + uTime * 0.55) - 0.5)) * 0.22 * (1.0 - r);
+            float ripple = (1.0 - smoothstep(0.0, 0.05, abs(fract(r * 2.5 + uTime * 0.55) - 0.5))) * 0.22 * (1.0 - r);
 
             vec3 baseGlow = mix(uColor, uAccentColor, progBand * 0.72);
             float alpha = (outerLine * 0.72 + innerLine * 0.42 + ticks * 0.48 + progBand * 0.95 + ripple) * uIntensity;
@@ -1961,42 +1980,43 @@ export class BotwWorld {
 
       const prog = THREE.MathUtils.clamp(s.progress, 0, 1);
 
-      let mainHex = '#4ce8d6';
-      let accentHex = '#ffe484';
+      let mainHex = 0x4ce8d6;
+      let accentHex = 0xffe484;
       let ringIntensity = 0.65;
       let beamOpacity = 0.0;
       let spinRate = 0.65;
 
       if (s.status === 'dormant') {
-        mainHex = '#e09843';
-        accentHex = '#ffd27d';
+        mainHex = 0xe09843;
+        accentHex = 0xffd27d;
         ringIntensity = 0.28;
         beamOpacity = 0.0;
         spinRate = 0.35;
       } else if (s.status === 'active') {
-        mainHex = '#3df2dc';
-        accentHex = '#b8fff6';
+        mainHex = 0x00c8ff;
+        accentHex = 0xd3fcff;
         ringIntensity = 0.82;
         beamOpacity = 0.36 + (reducedMotion ? 0 : Math.sin(animTime * 2.5 + i) * 0.06);
         spinRate = 1.05;
       } else if (s.status === 'charging') {
-        mainHex = '#58fff0';
-        accentHex = '#ffe26a';
+        mainHex = 0x48daff;
+        accentHex = 0xffe26a;
         ringIntensity = 1.05 + prog * 0.35;
         beamOpacity = 0.52 + prog * 0.38;
         spinRate = 1.8 + prog * 2.6;
       } else if (s.status === 'completed') {
-        mainHex = '#8df5a6';
-        accentHex = '#ffe999';
+        mainHex = 0x8df5a6;
+        accentHex = 0xffe999;
         ringIntensity = 0.42;
         beamOpacity = 0.08;
         spinRate = 0.55;
       }
 
-      vis.runeStripMat.color.set(mainHex);
-      vis.runeStripMat.emissive.set(mainHex);
+      const active = s.status === 'active' || s.status === 'charging';
+      vis.runeStripMat.color.setHex(active ? 0xd3fcff : mainHex);
+      vis.runeStripMat.emissive.setHex(mainHex);
       vis.runeStripMat.emissiveIntensity =
-        s.status === 'charging' ? 1.8 + prog * 1.2 : s.status === 'active' ? 1.45 : 0.75;
+        active ? 2.2 + prog * 0.4 : 0.75;
 
       // Levitating rotating stone halo & Spirit Core
       const bob = reducedMotion ? 0 : Math.sin(animTime * 2.1 + i * 1.7) * 0.14;
@@ -2014,8 +2034,8 @@ export class BotwWorld {
       }
 
       // Ground progress rune circle
-      vis.groundRingMat.uniforms.uColor.value.set(mainHex);
-      vis.groundRingMat.uniforms.uAccentColor.value.set(accentHex);
+      vis.groundRingMat.uniforms.uColor.value.setHex(mainHex).multiplyScalar(active ? 2.6 : 1);
+      vis.groundRingMat.uniforms.uAccentColor.value.setHex(accentHex).multiplyScalar(active ? 2 : 1);
       vis.groundRingMat.uniforms.uProgress.value = s.status === 'completed' ? 1.0 : prog;
       vis.groundRingMat.uniforms.uTime.value = animTime;
       vis.groundRingMat.uniforms.uIntensity.value = ringIntensity;
@@ -2023,7 +2043,7 @@ export class BotwWorld {
       // Vertical Ancient Light Beam
       vis.beamMesh.visible = beamOpacity > 0.01;
       if (vis.beamMesh.visible) {
-        vis.beamMat.uniforms.uColor.value.set(s.status === 'charging' && prog > 0.65 ? accentHex : mainHex);
+        vis.beamMat.uniforms.uColor.value.setHex(s.status === 'charging' && prog > 0.65 ? accentHex : mainHex);
         vis.beamMat.uniforms.uTime.value = animTime;
         vis.beamMat.uniforms.uOpacity.value = beamOpacity;
         const beamWidthScale = s.status === 'charging' ? 1.0 + prog * 0.45 : 1.0;
@@ -2166,6 +2186,7 @@ export class BotwWorld {
         bobPhase: rng() * Math.PI * 2,
         scale: isLeaf ? 1.15 + rng() * 0.55 : 0.65 + rng() * 0.55,
         isLeaf,
+        dayColor: isLeaf ? windLeaf : i % 2 === 0 ? goldPollen : warmSpark,
       });
 
       mesh.setColorAt(
@@ -2182,7 +2203,9 @@ export class BotwWorld {
     playerX: number,
     playerZ: number,
     reducedMotion: boolean,
+    ashMix: number,
   ): void {
+    const recolor = ashMix !== this.lastAshMix;
     const span = 38;
     const halfSpan = span * 0.5;
 
@@ -2199,7 +2222,13 @@ export class BotwWorld {
       const groundY = getTerrainHeight(wx, wz);
       const bob = reducedMotion ? 0 : Math.sin(animTime * m.bobFreq + m.bobPhase) * 0.32;
 
-      this.dummyObj.position.set(wx, groundY + m.oy + bob, wz);
+      const ember = i % 7 === 0;
+      const rising = (m.oy + animTime * (ember ? 0.9 : 0.38)) % 4.6;
+      this.dummyObj.position.set(wx, groundY + THREE.MathUtils.lerp(m.oy, rising, ashMix) + bob, wz);
+      if (recolor) {
+        this.tmpColorA.copy(m.dayColor).lerp(ember ? this.emberColor : this.ashColor, ashMix);
+        this.moteMesh.setColorAt(i, this.tmpColorA);
+      }
       if (m.isLeaf && !reducedMotion) {
         this.dummyObj.rotation.set(
           animTime * 1.8 + m.bobPhase,
@@ -2209,9 +2238,14 @@ export class BotwWorld {
       } else {
         this.dummyObj.rotation.set(0.3, m.bobPhase, 0.2);
       }
-      this.dummyObj.scale.setScalar(m.scale);
+      this.dummyObj.scale.setScalar(m.scale * (1 + ashMix * 0.35));
       this.dummyObj.updateMatrix();
       this.moteMesh.setMatrixAt(i, this.dummyObj.matrix);
+    }
+    if (recolor) {
+      this.lastAshMix = ashMix;
+      if (this.moteMesh.instanceColor) this.moteMesh.instanceColor.needsUpdate = true;
+      (this.moteMesh.material as THREE.MeshBasicMaterial).opacity = 0.42 + ashMix * 0.49;
     }
     this.moteMesh.instanceMatrix.needsUpdate = true;
   }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   getTerrainHeight,
   type EnemyKind,
+  type GameplayEvent,
   type EnemySnapshot,
 } from '../types/contracts';
 import {
@@ -43,6 +44,8 @@ const INITIAL_POOL_COUNTS: Record<EnemyKind, number> = {
   stalker: 4,
   warden: 2,
 };
+
+const ENEMY_KINDS = Object.keys(INITIAL_POOL_COUNTS) as EnemyKind[];
 
 const MAX_SHADOW_INSTANCES = 240;
 const MAX_ELITE_RINGS = 40;
@@ -219,7 +222,7 @@ export class EnemyVisualPool {
     for (let i = 0; i < 4; i++) this.allocateVolleySlot();
   }
 
-  public update(_dt: number, elapsed: number, enemies: EnemySnapshot[]): void {
+  public update(elapsed: number, enemies: EnemySnapshot[], events: GameplayEvent[], climax: number): void {
     // Reset active pool cursors
     this.usedCounts.chuchu = 0;
     this.usedCounts.boko = 0;
@@ -248,7 +251,17 @@ export class EnemyVisualPool {
 
       const groundY = getTerrainHeight(e.x, e.z);
       rig.root.visible = true;
-      animateEnemyRig(rig, e, elapsed, groundY);
+      let crit = false;
+      if (e.hitFlash > 0) {
+        for (let j = 0; j < events.length; j++) {
+          const event = events[j];
+          if (event.type === 'enemy_hit' && event.crit && event.enemyId === e.id) {
+            crit = true;
+            break;
+          }
+        }
+      }
+      animateEnemyRig(rig, e, elapsed, groundY, climax, crit);
 
       // 1. Ground contact shadow
       if (shadowIdx < MAX_SHADOW_INSTANCES) {
@@ -398,35 +411,23 @@ export class EnemyVisualPool {
     }
 
     // Hide unused rigs in each pool
-    (Object.keys(this.pools) as EnemyKind[]).forEach((kind) => {
+    for (let k = 0; k < ENEMY_KINDS.length; k++) {
+      const kind = ENEMY_KINDS[k];
       const pool = this.pools[kind];
       for (let i = this.usedCounts[kind]; i < pool.length; i++) {
         if (pool[i].root.visible) pool[i].root.visible = false;
       }
-    });
-
-    // Zero-scale unused instanced slots
-    this.dummyObj.position.set(0, -30, 0);
-    this.dummyObj.scale.set(0, 0, 0);
-    this.dummyObj.updateMatrix();
-
-    for (let i = shadowIdx; i < MAX_SHADOW_INSTANCES; i++) {
-      this.shadowMesh.setMatrixAt(i, this.dummyObj.matrix);
     }
-    this.shadowMesh.instanceMatrix.needsUpdate = true;
 
-    for (let i = eliteIdx; i < MAX_ELITE_RINGS; i++) {
-      this.eliteRingMesh.setMatrixAt(i, this.dummyObj.matrix);
-    }
-    this.eliteRingMesh.instanceMatrix.needsUpdate = true;
-
-    for (let i = hpIdx; i < MAX_HP_BARS; i++) {
-      this.hpBgMesh.setMatrixAt(i, this.dummyObj.matrix);
-      this.hpFillMesh.setMatrixAt(i, this.dummyObj.matrix);
-    }
-    this.hpBgMesh.instanceMatrix.needsUpdate = true;
-    this.hpFillMesh.instanceMatrix.needsUpdate = true;
-    if (this.hpFillMesh.instanceColor) this.hpFillMesh.instanceColor.needsUpdate = true;
+    this.shadowMesh.count = shadowIdx;
+    this.eliteRingMesh.count = eliteIdx;
+    this.hpBgMesh.count = hpIdx;
+    this.hpFillMesh.count = hpIdx;
+    this.shadowMesh.instanceMatrix.needsUpdate = shadowIdx > 0;
+    this.eliteRingMesh.instanceMatrix.needsUpdate = eliteIdx > 0;
+    this.hpBgMesh.instanceMatrix.needsUpdate = hpIdx > 0;
+    this.hpFillMesh.instanceMatrix.needsUpdate = hpIdx > 0;
+    if (this.hpFillMesh.instanceColor) this.hpFillMesh.instanceColor.needsUpdate = hpIdx > 0;
 
     // Hide unused telegraph meshes
     for (let i = slamIdx; i < this.slamPool.length; i++) this.slamPool[i].mesh.visible = false;
@@ -564,9 +565,9 @@ export class EnemyVisualPool {
                         * step(0.84, r) * step(r, 0.94) * 0.55;
 
             float pulse = 0.88 + 0.12 * sin(uTime * (10.0 + prog * 18.0));
-            vec3 deepRed = vec3(0.62, 0.08, 0.05);
-            vec3 dangerOrange = vec3(1.0, 0.30, 0.08);
-            vec3 hotAmber = vec3(1.0, 0.72, 0.16);
+            vec3 deepRed = vec3(0.48, 0.016, 0.011);
+            vec3 dangerOrange = vec3(0.96, 0.085, 0.016);
+            vec3 hotAmber = vec3(1.0, 0.31, 0.035);
             vec3 col = mix(deepRed, dangerOrange, clamp(innerWash * 2.2 + outerHalo * 0.7, 0.0, 1.0));
             col = mix(col, hotAmber, clamp(outerBorder * 0.6 + chargeEdge * 0.9 + ticks * 0.6, 0.0, 1.0));
             float alpha = (baseWash + outerHalo * 0.45 + outerBorder * 0.95 + chargeEdge * 0.88 + innerWash + ticks) * pulse;

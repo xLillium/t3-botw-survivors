@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import {
   getTerrainHeight,
-  type EnemyKind,
   type GameplayEvent,
   type EnemySnapshot,
 } from '../types/contracts';
@@ -11,6 +10,7 @@ import {
   EnemyGeometryBank,
   type EnemyRigInstance,
 } from './EnemyRigs';
+import { InstancedEnemies, SWARM_CAPACITY, type SwarmKind } from './InstancedEnemies';
 import { getSharedContactShadowTexture } from './WorldTextures';
 
 interface SlamTelegraphSlot {
@@ -26,26 +26,13 @@ interface LaserTelegraphSlot {
   reticleMat: THREE.ShaderMaterial;
 }
 
-interface LungeTelegraphSlot {
-  mesh: THREE.Mesh;
-  mat: THREE.ShaderMaterial;
-}
-
 interface VolleyTelegraphSlot {
   mesh: THREE.Mesh;
   mat: THREE.ShaderMaterial;
 }
 
-const INITIAL_POOL_COUNTS: Record<EnemyKind, number> = {
-  chuchu: 28,
-  boko: 24,
-  keese: 20,
-  lizal: 14,
-  stalker: 4,
-  warden: 2,
-};
-
-const ENEMY_KINDS = Object.keys(INITIAL_POOL_COUNTS) as EnemyKind[];
+const SWARM_KINDS: readonly SwarmKind[] = ['chuchu', 'boko', 'keese', 'lizal'];
+const BOSSES = ['stalker', 'warden'] as const;
 
 const MAX_SHADOW_INSTANCES = 240;
 const MAX_ELITE_RINGS = 40;
@@ -55,22 +42,9 @@ export class EnemyVisualPool {
   public readonly root = new THREE.Group();
   private readonly geomBank = new EnemyGeometryBank();
 
-  private readonly pools: Record<EnemyKind, EnemyRigInstance[]> = {
-    chuchu: [],
-    boko: [],
-    keese: [],
-    lizal: [],
-    stalker: [],
-    warden: [],
-  };
-  private readonly usedCounts: Record<EnemyKind, number> = {
-    chuchu: 0,
-    boko: 0,
-    keese: 0,
-    lizal: 0,
-    stalker: 0,
-    warden: 0,
-  };
+  private readonly swarm: Record<SwarmKind, InstancedEnemies>;
+  private readonly pools: Record<'stalker' | 'warden', EnemyRigInstance[]> = { stalker: [], warden: [] };
+  private readonly usedCounts = { stalker: 0, warden: 0 };
 
   // Instanced ground shadows, elite golden halos, and minimal floating HP bars
   private readonly shadowMesh: THREE.InstancedMesh;
@@ -86,7 +60,8 @@ export class EnemyVisualPool {
   private readonly lungeLaneGeo: THREE.BufferGeometry;
   private readonly slamPool: SlamTelegraphSlot[] = [];
   private readonly laserPool: LaserTelegraphSlot[] = [];
-  private readonly lungePool: LungeTelegraphSlot[] = [];
+  private readonly lungeMesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  private readonly lungeProgress = new THREE.InstancedBufferAttribute(new Float32Array(SWARM_CAPACITY), 1).setUsage(THREE.DynamicDrawUsage);
   private readonly volleyPool: VolleyTelegraphSlot[] = [];
 
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
@@ -106,13 +81,14 @@ export class EnemyVisualPool {
     this.scene.add(this.root);
     this.root.add(this.telegraphGroup);
 
-    // Pre-warm articulated enemy rig pools
-    (Object.keys(INITIAL_POOL_COUNTS) as EnemyKind[]).forEach((kind) => {
-      const target = INITIAL_POOL_COUNTS[kind];
-      for (let i = 0; i < target; i++) {
-        this.allocateRig(kind);
-      }
-    });
+    this.swarm = {
+      chuchu: new InstancedEnemies('chuchu', this.geomBank, this.root),
+      boko: new InstancedEnemies('boko', this.geomBank, this.root),
+      keese: new InstancedEnemies('keese', this.geomBank, this.root),
+      lizal: new InstancedEnemies('lizal', this.geomBank, this.root),
+    };
+    for (let i = 0; i < 4; i++) this.allocateRig('stalker');
+    for (let i = 0; i < 2; i++) this.allocateRig('warden');
 
     // 1. Contact Ground Shadows (1 draw call for up to 240 enemies)
     const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(1.0, 1.0));
@@ -205,6 +181,7 @@ export class EnemyVisualPool {
     this.hpFillMesh.renderOrder = 21;
 
     this.hideAllInstances(this.hpBgMesh, MAX_HP_BARS);
+    this.hpFillMesh.setColorAt(0, this.tmpColor);
     this.hideAllInstances(this.hpFillMesh, MAX_HP_BARS);
     this.root.add(this.hpBgMesh, this.hpFillMesh);
 
@@ -218,16 +195,12 @@ export class EnemyVisualPool {
 
     for (let i = 0; i < 6; i++) this.allocateSlamSlot();
     for (let i = 0; i < 4; i++) this.allocateLaserSlot();
-    for (let i = 0; i < 10; i++) this.allocateLungeSlot();
-    for (let i = 0; i < 4; i++) this.allocateVolleySlot();
+    this.lungeMesh = this.buildLungeBatch();
+    for (let i = 0; i < 6; i++) this.allocateVolleySlot();
   }
 
   public update(elapsed: number, enemies: EnemySnapshot[], events: GameplayEvent[], climax: number): void {
     // Reset active pool cursors
-    this.usedCounts.chuchu = 0;
-    this.usedCounts.boko = 0;
-    this.usedCounts.keese = 0;
-    this.usedCounts.lizal = 0;
     this.usedCounts.stalker = 0;
     this.usedCounts.warden = 0;
 
@@ -245,12 +218,7 @@ export class EnemyVisualPool {
       const e = enemies[i];
       if (e.hp <= 0) continue;
 
-      const pool = this.pools[e.kind];
-      const useIdx = this.usedCounts[e.kind]++;
-      const rig = useIdx < pool.length ? pool[useIdx] : this.allocateRig(e.kind);
-
       const groundY = getTerrainHeight(e.x, e.z);
-      rig.root.visible = true;
       let crit = false;
       if (e.hitFlash > 0) {
         for (let j = 0; j < events.length; j++) {
@@ -261,7 +229,14 @@ export class EnemyVisualPool {
           }
         }
       }
-      animateEnemyRig(rig, e, elapsed, groundY, climax, crit);
+      if (e.kind === 'stalker' || e.kind === 'warden') {
+        const rigIdx = this.usedCounts[e.kind]++;
+        const rig = this.pools[e.kind][rigIdx] ?? this.allocateRig(e.kind);
+        rig.root.visible = true;
+        animateEnemyRig(rig, e, elapsed, groundY, climax, crit);
+      } else {
+        this.swarm[e.kind].add(e, elapsed, groundY, crit);
+      }
 
       // 1. Ground contact shadow
       if (shadowIdx < MAX_SHADOW_INSTANCES) {
@@ -318,7 +293,7 @@ export class EnemyVisualPool {
         this.dummyObj.updateMatrix();
         this.hpFillMesh.setMatrixAt(hpIdx, this.dummyObj.matrix);
 
-        this.tmpColor.set(e.isBoss ? '#ff9f1c' : e.isElite ? '#ffd154' : '#ff4d4d');
+        this.tmpColor.setHex(e.isBoss ? 0xff9f1c : e.isElite ? 0xffd154 : 0xff4d4d);
         this.hpFillMesh.setColorAt(hpIdx, this.tmpColor);
         hpIdx++;
       }
@@ -327,11 +302,7 @@ export class EnemyVisualPool {
       if (e.telegraphKind !== 'none' && e.telegraphProgress > 0.01) {
         const prog = THREE.MathUtils.clamp(e.telegraphProgress, 0, 1);
         if (e.telegraphKind === 'slam') {
-          const slot =
-            slamIdx < this.slamPool.length
-              ? this.slamPool[slamIdx]
-              : this.allocateSlamSlot();
-          slamIdx++;
+          const slot = this.slamPool[slamIdx++] ?? this.allocateSlamSlot();
           const tx = e.telegraphTargetX;
           const tz = e.telegraphTargetZ;
           const ty = getTerrainHeight(tx, tz);
@@ -343,11 +314,7 @@ export class EnemyVisualPool {
           slot.mat.uniforms.uProgress.value = prog;
           slot.mat.uniforms.uTime.value = elapsed;
         } else if (e.telegraphKind === 'laser') {
-          const slot =
-            laserIdx < this.laserPool.length
-              ? this.laserPool[laserIdx]
-              : this.allocateLaserSlot();
-          laserIdx++;
+          const slot = this.laserPool[laserIdx++] ?? this.allocateLaserSlot();
           slot.group.visible = true;
 
           const eyeHeight = e.kind === 'stalker' ? 1.88 : 1.65;
@@ -375,30 +342,21 @@ export class EnemyVisualPool {
           slot.reticleMat.uniforms.uProgress.value = prog;
           slot.reticleMat.uniforms.uTime.value = elapsed;
         } else if (e.telegraphKind === 'lunge') {
-          const slot =
-            lungeIdx < this.lungePool.length
-              ? this.lungePool[lungeIdx]
-              : this.allocateLungeSlot();
-          lungeIdx++;
-          slot.mesh.visible = true;
-
+          if (lungeIdx >= this.lungeProgress.count) continue;
           const dx = e.telegraphTargetX - e.x;
           const dz = e.telegraphTargetZ - e.z;
-          const dist = Math.max(1.8, Math.hypot(dx, dz));
+          const dist = Math.max(1.8, Math.sqrt(dx * dx + dz * dz));
           const yaw = Math.atan2(dx, dz);
           const width = Math.max(0.75, (e.telegraphRadius || 0.65) * 1.6);
 
-          slot.mesh.position.set(e.x, groundY + 0.04, e.z);
-          slot.mesh.rotation.set(0, yaw, 0);
-          slot.mesh.scale.set(width, 1, dist);
-          slot.mat.uniforms.uProgress.value = prog;
-          slot.mat.uniforms.uTime.value = elapsed;
+          this.dummyObj.position.set(e.x, groundY + 0.04, e.z);
+          this.dummyObj.rotation.set(0, yaw, 0);
+          this.dummyObj.scale.set(width, 1, dist);
+          this.dummyObj.updateMatrix();
+          this.lungeProgress.setX(lungeIdx, prog);
+          this.lungeMesh.setMatrixAt(lungeIdx++, this.dummyObj.matrix);
         } else if (e.telegraphKind === 'volley') {
-          const slot =
-            volleyIdx < this.volleyPool.length
-              ? this.volleyPool[volleyIdx]
-              : this.allocateVolleySlot();
-          volleyIdx++;
+          const slot = this.volleyPool[volleyIdx++] ?? this.allocateVolleySlot();
           slot.mesh.visible = true;
 
           const rad = Math.max(3.6, e.telegraphRadius || 5.5);
@@ -410,9 +368,11 @@ export class EnemyVisualPool {
       }
     }
 
+    for (let i = 0; i < SWARM_KINDS.length; i++) this.swarm[SWARM_KINDS[i]].submit(elapsed);
+
     // Hide unused rigs in each pool
-    for (let k = 0; k < ENEMY_KINDS.length; k++) {
-      const kind = ENEMY_KINDS[k];
+    for (let k = 0; k < BOSSES.length; k++) {
+      const kind = BOSSES[k];
       const pool = this.pools[kind];
       for (let i = this.usedCounts[kind]; i < pool.length; i++) {
         if (pool[i].root.visible) pool[i].root.visible = false;
@@ -432,7 +392,9 @@ export class EnemyVisualPool {
     // Hide unused telegraph meshes
     for (let i = slamIdx; i < this.slamPool.length; i++) this.slamPool[i].mesh.visible = false;
     for (let i = laserIdx; i < this.laserPool.length; i++) this.laserPool[i].group.visible = false;
-    for (let i = lungeIdx; i < this.lungePool.length; i++) this.lungePool[i].mesh.visible = false;
+    this.lungeMesh.count = lungeIdx;
+    this.lungeMesh.material.uniforms.uTime.value = elapsed;
+    this.lungeMesh.instanceMatrix.needsUpdate = this.lungeProgress.needsUpdate = lungeIdx > 0;
     for (let i = volleyIdx; i < this.volleyPool.length; i++) this.volleyPool[i].mesh.visible = false;
   }
 
@@ -441,8 +403,11 @@ export class EnemyVisualPool {
       if (obj instanceof THREE.InstancedMesh) obj.dispose();
     });
     this.scene.remove(this.root);
-    (Object.keys(this.pools) as EnemyKind[]).forEach((kind) => {
+    for (const kind of SWARM_KINDS) this.swarm[kind].dispose();
+    BOSSES.forEach((kind) => {
       for (const rig of this.pools[kind]) {
+        rig.skeleton?.dispose();
+        if (rig.batchedGeometries) for (const geometry of rig.batchedGeometries) geometry.dispose();
         for (const mat of rig.ownedMaterials) {
           mat.dispose();
         }
@@ -481,7 +446,7 @@ export class EnemyVisualPool {
     mesh.instanceMatrix.needsUpdate = true;
   }
 
-  private allocateRig(kind: EnemyKind): EnemyRigInstance {
+  private allocateRig(kind: 'stalker' | 'warden'): EnemyRigInstance {
     const rig = createEnemyRig(kind, this.geomBank);
     rig.root.visible = false;
     this.root.add(rig.root);
@@ -677,7 +642,7 @@ export class EnemyVisualPool {
     return slot;
   }
 
-  private allocateLungeSlot(): LungeTelegraphSlot {
+  private buildLungeBatch() {
     const mat = this.trackMat(
       new THREE.ShaderMaterial({
         transparent: true,
@@ -685,19 +650,21 @@ export class EnemyVisualPool {
         side: THREE.DoubleSide,
         blending: THREE.NormalBlending,
         uniforms: {
-          uProgress: { value: 0 },
           uTime: { value: 0 },
         },
         vertexShader: /* glsl */ `
+          attribute float progress;
+          varying float vProgress;
           varying vec2 vUv;
           void main() {
+            vProgress = progress;
             vUv = uv;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
           }
         `,
         fragmentShader: /* glsl */ `
+          varying float vProgress;
           varying vec2 vUv;
-          uniform float uProgress;
           uniform float uTime;
           void main() {
             // vUv.x across width [0..1], vUv.y along forward length [0..1]
@@ -706,7 +673,7 @@ export class EnemyVisualPool {
             // Saturated warm danger chevron stripes racing down the lane
             float chevron = fract(vUv.y * 5.0 - abs(vUv.x - 0.5) * 2.2 - uTime * 3.8);
             float chevBand = smoothstep(0.32, 0.5, chevron) * (1.0 - smoothstep(0.5, 0.68, chevron));
-            float fillMask = step(1.0 - vUv.y, clamp(uProgress, 0.0, 1.0));
+            float fillMask = step(1.0 - vUv.y, clamp(vProgress, 0.0, 1.0));
 
             vec3 darkDanger = vec3(0.58, 0.09, 0.06);
             vec3 warmOrange = vec3(1.0, 0.34, 0.09);
@@ -719,14 +686,13 @@ export class EnemyVisualPool {
         `,
       }),
     );
-    const mesh = new THREE.Mesh(this.lungeLaneGeo, mat);
-    mesh.visible = false;
+    this.lungeLaneGeo.setAttribute('progress', this.lungeProgress);
+    const mesh = new THREE.InstancedMesh(this.lungeLaneGeo, mat, this.lungeProgress.count);
+    mesh.count = 0;
+    mesh.frustumCulled = false;
     mesh.renderOrder = 5;
     this.telegraphGroup.add(mesh);
-
-    const slot = { mesh, mat };
-    this.lungePool.push(slot);
-    return slot;
+    return mesh;
   }
 
   private allocateVolleySlot(): VolleyTelegraphSlot {

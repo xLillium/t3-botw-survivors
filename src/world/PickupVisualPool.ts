@@ -22,6 +22,51 @@ const MAX_XP_MEDIUM = 180;
 const MAX_XP_LARGE = 90;
 const MAX_HEARTS = 48;
 const MAX_GROUND_HALOS = 460;
+const MAX_RARE_PICKUPS = 24;
+
+// Pose one authored template, then upload each part into a fixed GPU instance pool.
+class PickupParts {
+  private readonly parts: { source: THREE.Mesh; batch: THREE.InstancedMesh }[] = [];
+  constructor(
+    private readonly template: THREE.Group,
+    parent: THREE.Group,
+    capacity = MAX_RARE_PICKUPS,
+  ) {
+    template.traverse(source => {
+      if (!(source instanceof THREE.Mesh)) return;
+      const batch = new THREE.InstancedMesh(source.geometry, source.material, capacity);
+      batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      batch.count = 0;
+      batch.frustumCulled = false;
+      batch.castShadow = source.castShadow;
+      batch.receiveShadow = source.receiveShadow;
+      batch.renderOrder = source.renderOrder;
+      this.parts.push({ source, batch });
+      parent.add(batch);
+    });
+  }
+
+  write(index: number) {
+    this.template.updateMatrixWorld(true);
+    for (let i = 0; i < this.parts.length; i++) {
+      const part = this.parts[i];
+      part.batch.setMatrixAt(index, part.source.matrixWorld);
+    }
+  }
+
+  submit(count: number) {
+    for (let i = 0; i < this.parts.length; i++) {
+      const mesh = this.parts[i].batch;
+      mesh.count = count;
+      mesh.visible = count > 0;
+      mesh.instanceMatrix.needsUpdate = count > 0;
+    }
+  }
+
+  dispose() {
+    for (const part of this.parts) part.batch.dispose();
+  }
+}
 
 export class PickupVisualPool {
   public readonly root = new THREE.Group();
@@ -55,8 +100,10 @@ export class PickupVisualPool {
   private readonly chestGemGeo: THREE.BufferGeometry;
   private readonly chestRaysGeo: THREE.BufferGeometry;
 
-  private readonly magnetPool: MagnetVisualSlot[] = [];
-  private readonly chestPool: ChestVisualSlot[] = [];
+  private readonly magnet: MagnetVisualSlot;
+  private readonly chest: ChestVisualSlot;
+  private readonly magnetParts: PickupParts;
+  private readonly chestParts: PickupParts;
 
   // Scratch math objects
   private readonly dummyObj = new THREE.Object3D();
@@ -175,6 +222,7 @@ export class PickupVisualPool {
     this.groundHaloMesh = new THREE.InstancedMesh(haloGeo, haloMat, MAX_GROUND_HALOS);
     this.groundHaloMesh.frustumCulled = false;
     this.groundHaloMesh.renderOrder = 2;
+    this.groundHaloMesh.setColorAt(0, this.tmpColor);
     this.hideAllInstances(this.groundHaloMesh, MAX_GROUND_HALOS);
     this.root.add(this.groundHaloMesh);
 
@@ -209,8 +257,10 @@ export class PickupVisualPool {
     this.chestRaysGeo = this.trackGeo(new THREE.CylinderGeometry(1.18, 0.42, 4.2, 20, 1, true));
     this.chestRaysGeo.translate(0, 2.1, 0);
 
-    for (let i = 0; i < 6; i++) this.allocateMagnetSlot();
-    for (let i = 0; i < 6; i++) this.allocateChestSlot();
+    this.magnet = this.buildMagnet();
+    this.chest = this.buildChest();
+    this.magnetParts = new PickupParts(this.magnet.group, this.root);
+    this.chestParts = new PickupParts(this.chest.group, this.root);
   }
 
   public update(_dt: number, elapsed: number, pickups: PickupSnapshot[]): void {
@@ -284,31 +334,23 @@ export class PickupVisualPool {
           heartIdx++;
         }
       } else if (p.kind === 'magnet') {
-        const slot =
-          magnetIdx < this.magnetPool.length
-            ? this.magnetPool[magnetIdx]
-            : this.allocateMagnetSlot();
-        magnetIdx++;
-
-        slot.group.visible = true;
+        if (magnetIdx >= MAX_RARE_PICKUPS) continue;
+        const slot = this.magnet;
         slot.group.position.set(p.x, groundY + 0.72 + Math.sin(phase) * 0.14, p.z);
         slot.group.scale.setScalar(spawnPop);
         slot.core.scale.setScalar(1.0 + Math.sin(elapsed * 6.5 + p.id) * 0.12);
         slot.outerRing.rotation.set(elapsed * 2.4, elapsed * 1.7, 0);
         slot.innerRing.rotation.set(-elapsed * 1.9, 0, elapsed * 2.8);
+        this.magnetParts.write(magnetIdx++);
       } else if (p.kind === 'chest') {
-        const slot =
-          chestIdx < this.chestPool.length
-            ? this.chestPool[chestIdx]
-            : this.allocateChestSlot();
-        chestIdx++;
-
-        slot.group.visible = true;
+        if (chestIdx >= MAX_RARE_PICKUPS) continue;
+        const slot = this.chest;
         slot.group.position.set(p.x, groundY, p.z);
         slot.group.rotation.y = Math.sin(elapsed * 0.6 + p.id) * 0.08;
         slot.group.scale.setScalar(spawnPop);
         slot.lockGem.rotation.y = elapsed * 2.5;
         slot.raysMat.uniforms.uTime.value = elapsed;
+        this.chestParts.write(chestIdx++);
       }
     }
 
@@ -332,12 +374,8 @@ export class PickupVisualPool {
       if (this.groundHaloMesh.instanceColor) this.groundHaloMesh.instanceColor.needsUpdate = true;
     }
 
-    for (let i = magnetIdx; i < this.magnetPool.length; i++) {
-      this.magnetPool[i].group.visible = false;
-    }
-    for (let i = chestIdx; i < this.chestPool.length; i++) {
-      this.chestPool[i].group.visible = false;
-    }
+    this.magnetParts.submit(magnetIdx);
+    this.chestParts.submit(chestIdx);
   }
 
   public dispose(): void {
@@ -354,8 +392,8 @@ export class PickupVisualPool {
     this.ownedGeometries.length = 0;
     this.ownedMaterials.length = 0;
     this.ownedTextures.length = 0;
-    this.magnetPool.length = 0;
-    this.chestPool.length = 0;
+    this.magnetParts.dispose();
+    this.chestParts.dispose();
   }
 
   // ============================================================================
@@ -406,10 +444,8 @@ export class PickupVisualPool {
       bevelSegments: 1,
     });
     extruded.center();
-    const faceted = extruded.toNonIndexed();
-    extruded.dispose();
-    faceted.computeVertexNormals();
-    return faceted;
+    extruded.computeVertexNormals();
+    return extruded;
   }
 
   private createFacetedHeartGeometry(): THREE.BufferGeometry {
@@ -428,10 +464,8 @@ export class PickupVisualPool {
       bevelSegments: 1,
     });
     extruded.center();
-    const faceted = extruded.toNonIndexed();
-    extruded.dispose();
-    faceted.computeVertexNormals();
-    return faceted;
+    extruded.computeVertexNormals();
+    return extruded;
   }
 
   private createRadialGlowTexture(): THREE.CanvasTexture {
@@ -459,7 +493,7 @@ export class PickupVisualPool {
     return tex;
   }
 
-  private allocateMagnetSlot(): MagnetVisualSlot {
+  private buildMagnet(): MagnetVisualSlot {
     const group = new THREE.Group();
     group.visible = false;
 
@@ -468,14 +502,12 @@ export class PickupVisualPool {
     const innerRing = new THREE.Mesh(this.magnetInnerRingGeo, this.goldMat);
 
     group.add(core, outerRing, innerRing);
-    this.root.add(group);
 
     const slot = { group, core, outerRing, innerRing };
-    this.magnetPool.push(slot);
     return slot;
   }
 
-  private allocateChestSlot(): ChestVisualSlot {
+  private buildChest(): ChestVisualSlot {
     const group = new THREE.Group();
     group.visible = false;
 
@@ -522,8 +554,8 @@ export class PickupVisualPool {
           varying vec3 vViewDir;
           void main() {
             vUv = uv;
-            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-            vNormalV = normalize(normalMatrix * normal + vec3(1e-5));
+            vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+            vNormalV = normalize(normalMatrix * mat3(instanceMatrix) * normal + vec3(1e-5));
             vViewDir = normalize(-mvPos.xyz + vec3(1e-5));
             gl_Position = projectionMatrix * mvPos;
           }
@@ -552,9 +584,7 @@ export class PickupVisualPool {
     raysMesh.renderOrder = 4;
     group.add(raysMesh);
 
-    this.root.add(group);
     const slot = { group, lidGroup, lockGem, raysMesh, raysMat };
-    this.chestPool.push(slot);
     return slot;
   }
 }

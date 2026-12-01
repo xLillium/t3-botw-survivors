@@ -1568,9 +1568,8 @@ export class VfxSystem {
       switch (pr.kind) {
         case 'gale_slash':
         case 'tempest_wave': {
-          const slot =
-            slashIdx < this.slashProjPool.length ? this.slashProjPool[slashIdx] : this.allocateSlashProjectileSlot();
-          slashIdx++;
+          const slot = this.slashProjPool[slashIdx++];
+          if (!slot) break;
           this.renderSlash(slot, pr, lifeRatio, groundY, animTime, emit);
           break;
         }
@@ -1602,9 +1601,8 @@ export class VfxSystem {
         }
 
         case 'gale_pulse': {
-          const slot =
-            cycloneIdx < this.cycloneProjPool.length ? this.cycloneProjPool[cycloneIdx] : this.allocateCycloneProjectileSlot();
-          cycloneIdx++;
+          const slot = this.cycloneProjPool[cycloneIdx++];
+          if (!slot) break;
           this.renderGalePulse(slot, pr, lifeRatio, fadeOut, groundY, animTime, emit);
           break;
         }

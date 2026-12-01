@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   ARENA_RADIUS,
   getTerrainHeight,
@@ -66,6 +67,34 @@ const BUTTERCUP_COUNT = 105;
 const POPPY_COUNT = 70;
 const MAX_POTS = 64;
 const MOTE_COUNT = 68;
+
+// Bake fixed children in group-local coordinates; animated children are added afterwards.
+function mergeStaticChildren(group: THREE.Group): void {
+  group.updateWorldMatrix(true, true);
+  const inverse = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const transform = new THREE.Matrix4();
+  const batches = new Map<THREE.Material, { parts: THREE.BufferGeometry[]; source: THREE.Mesh }>();
+  group.traverse(object => {
+    if (!(object instanceof THREE.Mesh)) return;
+    let batch = batches.get(object.material);
+    if (!batch) {
+      batch = { parts: [], source: object };
+      batches.set(object.material, batch);
+    }
+    const source = object.geometry;
+    const geometry = source.index ? source.toNonIndexed() : source.clone();
+    geometry.applyMatrix4(transform.multiplyMatrices(inverse, object.matrixWorld));
+    batch.parts.push(geometry);
+  });
+  group.clear();
+  for (const [material, batch] of batches) {
+    const mesh = new THREE.Mesh(mergeGeometries(batch.parts)!, material);
+    mesh.castShadow = batch.source.castShadow;
+    mesh.receiveShadow = batch.source.receiveShadow;
+    group.add(mesh);
+    for (const part of batch.parts) part.dispose();
+  }
+}
 
 export class BotwWorld {
   public readonly root = new THREE.Group();
@@ -361,7 +390,9 @@ export class BotwWorld {
 
     // Clear previous ruin instances cleanly (geometries & materials are shared)
     while (this.obstaclesGroup.children.length > 0) {
-      this.obstaclesGroup.remove(this.obstaclesGroup.children[0]);
+      const mesh = this.obstaclesGroup.children[0] as THREE.Mesh;
+      mesh.geometry.dispose();
+      this.obstaclesGroup.remove(mesh);
     }
 
     const rng = createSeededRandom(88421);
@@ -386,6 +417,7 @@ export class BotwWorld {
       }
     }
 
+    mergeStaticChildren(this.obstaclesGroup);
     // Re-apply foliage placement culling around obstacle footprints
     this.refreshFoliageMatrices();
   }
@@ -509,6 +541,7 @@ export class BotwWorld {
     this.root.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) obj.dispose();
     });
+    for (const mesh of this.obstaclesGroup.children) (mesh as THREE.Mesh).geometry.dispose();
     this.sunLight.shadow.map?.dispose();
     this.scene.remove(this.root);
     for (const geo of this.ownedGeometries) {
@@ -639,8 +672,8 @@ export class BotwWorld {
           varying float vLocalY;
           void main() {
             vLocalY = position.y;
-            vec4 worldPos = modelMatrix * vec4(position, 1.0);
-            vNormalW = normalize(mat3(modelMatrix) * normal + vec3(1e-5));
+            vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+            vNormalW = normalize(mat3(modelMatrix * instanceMatrix) * normal + vec3(1e-5));
             vViewDir = normalize(cameraPosition - worldPos.xyz + vec3(1e-5));
             vec4 clipPos = projectionMatrix * viewMatrix * worldPos;
             // Clamp excess clip depth smoothly so distant clouds never vanish behind tight camera.far
@@ -685,19 +718,26 @@ export class BotwWorld {
     const rng = createSeededRandom(55123);
     const clusterCount = 14;
 
+    const clouds = new THREE.InstancedMesh(puffGeo, cloudMat, clusterCount * 8);
+    clouds.count = 0;
+    clouds.renderOrder = -900;
+    clouds.frustumCulled = false;
+    this.cloudGroup.add(clouds);
+    const cluster = new THREE.Object3D();
+    const puff = new THREE.Object3D();
+    const transform = new THREE.Matrix4();
     for (let c = 0; c < clusterCount; c++) {
-      const cluster = new THREE.Group();
       const angle = (c / clusterCount) * Math.PI * 2 + (rng() - 0.5) * 0.26;
       const dist = 82 + rng() * 38;
       const y = 19 + rng() * 18;
       cluster.position.set(Math.cos(angle) * dist, y, Math.sin(angle) * dist);
       cluster.lookAt(0, y * 0.8, 0);
 
+      cluster.updateMatrix();
       const puffCount = 5 + Math.floor(rng() * 4);
       const baseSpan = 6.5 + rng() * 5.5;
       for (let p = 0; p < puffCount; p++) {
         const t = (p / (puffCount - 1)) * 2 - 1;
-        const puff = new THREE.Mesh(puffGeo, cloudMat);
         const arch = (1 - t * t) * 2.8;
         puff.position.set(
           t * baseSpan,
@@ -708,11 +748,9 @@ export class BotwWorld {
         const sy = sx * (0.54 + rng() * 0.18);
         const sz = sx * 0.65;
         puff.scale.set(sx, sy, sz);
-        puff.frustumCulled = false;
-        puff.renderOrder = -900;
-        cluster.add(puff);
+        puff.updateMatrix();
+        clouds.setMatrixAt(clouds.count++, transform.multiplyMatrices(cluster.matrix, puff.matrix));
       }
-      this.cloudGroup.add(cluster);
     }
 
     return uniforms;
@@ -727,26 +765,24 @@ export class BotwWorld {
       uSunDir: { value: this.noonSunDir.clone() },
     };
 
-    const createMountainMat = (hazeStrength: number, clipClamp: number) =>
+    const mountainMaterial =
       this.trackMat(
         new THREE.ShaderMaterial({
-          uniforms: {
-            ...mountainUniforms,
-            uHazeStrength: { value: hazeStrength },
-            uClipClamp: { value: clipClamp },
-          },
+          uniforms: mountainUniforms,
           fog: false,
           side: THREE.DoubleSide,
           vertexShader: /* glsl */ `
             varying vec3 vNormalW;
             varying float vHeight;
-            uniform float uClipClamp;
+            attribute vec2 mountainLayer;
+            varying float vHaze;
             void main() {
               vHeight = position.y;
+              vHaze = mountainLayer.x;
               vec4 worldPos = modelMatrix * vec4(position, 1.0);
               vNormalW = normalize(mat3(modelMatrix) * normal + vec3(1e-5));
               vec4 clipPos = projectionMatrix * viewMatrix * worldPos;
-              float safeZ = min(clipPos.z, clipPos.w * uClipClamp);
+              float safeZ = min(clipPos.z, clipPos.w * mountainLayer.y);
               gl_Position = vec4(clipPos.xy, safeZ, clipPos.w);
             }
           `,
@@ -758,7 +794,7 @@ export class BotwWorld {
             uniform vec3 uSnowColor;
             uniform vec3 uHazeColor;
             uniform vec3 uSunDir;
-            uniform float uHazeStrength;
+            varying float vHaze;
 
             void main() {
               vec3 n = normalize(vNormalW + vec3(1e-5));
@@ -773,7 +809,7 @@ export class BotwWorld {
 
               // Atmospheric distance haze thicker near valley base, clearer at peaks
               float baseMist = 1.0 - smoothstep(-4.0, 14.0, vHeight);
-              float haze = clamp(uHazeStrength + baseMist * 0.42, 0.0, 0.94);
+              float haze = clamp(vHaze + baseMist * 0.42, 0.0, 0.94);
               vec3 finalCol = mix(rock, uHazeColor, haze);
 
               gl_FragColor = vec4(finalCol, 1.0);
@@ -782,25 +818,20 @@ export class BotwWorld {
         }),
       );
 
-    // Inner Foothill Ring (radius 72..88m)
-    const innerGeo = this.trackGeo(
-      this.createMountainCrownGeometry(76, 128, -9.0, 14.5, 31337, false),
-    );
-    const innerMat = createMountainMat(0.42, 0.9965);
-    const innerMesh = new THREE.Mesh(innerGeo, innerMat);
-    innerMesh.frustumCulled = false;
-    innerMesh.renderOrder = -820;
-    this.root.add(innerMesh);
-
-    // Outer Grand Hyrule Peaks Ring (radius 102..132m, featuring Dueling Peaks & Death Mtn silhouette!)
-    const outerGeo = this.trackGeo(
-      this.createMountainCrownGeometry(114, 160, -11.0, 27.5, 99173, true),
-    );
-    const outerMat = createMountainMat(0.66, 0.9978);
-    const outerMesh = new THREE.Mesh(outerGeo, outerMat);
-    outerMesh.frustumCulled = false;
-    outerMesh.renderOrder = -860;
-    this.root.add(outerMesh);
+    const inner = this.createMountainCrownGeometry(76, 128, -9.0, 14.5, 31337, false);
+    const outer = this.createMountainCrownGeometry(114, 160, -11.0, 27.5, 99173, true);
+    for (const geometry of [outer, inner]) {
+      const count = geometry.attributes.position.count;
+      const layer = new THREE.Float32BufferAttribute(new Float32Array(count * 2), 2);
+      for (let i = 0; i < count; i++) layer.setXY(i, geometry === inner ? 0.42 : 0.66, geometry === inner ? 0.9965 : 0.9978);
+      geometry.setAttribute('mountainLayer', layer);
+    }
+    const mountains = new THREE.Mesh(this.trackGeo(mergeGeometries([outer, inner])!), mountainMaterial);
+    outer.dispose();
+    inner.dispose();
+    mountains.frustumCulled = false;
+    mountains.renderOrder = -820;
+    this.root.add(mountains);
 
     // Sunlit Valley Cloud Sea surrounding the plateau cliff drop (radius 48..126m at y = -4.6m)
     const mistGeo = this.trackGeo(new THREE.RingGeometry(47.5, 126, 96, 4));
@@ -1560,10 +1591,8 @@ export class BotwWorld {
       }
       pos.setXYZ(i, delta[0], delta[1], delta[2]);
     }
-    const faceted = base.toNonIndexed();
-    base.dispose();
-    faceted.computeVertexNormals();
-    return faceted;
+    base.computeVertexNormals();
+    return base;
   }
 
   private buildRuinedPillar(
@@ -1768,6 +1797,9 @@ export class BotwWorld {
       conduit.rotation.z = Math.sin(a) === 0 ? (Math.cos(a) > 0 ? 0.18 : -0.18) : 0;
       group.add(conduit);
     }
+
+    mergeStaticChildren(group);
+    for (const mesh of group.children) this.trackGeo((mesh as THREE.Mesh).geometry);
 
     // Levitating rotating stone/gold ring halo + central crystal core above apex
     const haloRing = new THREE.Mesh(this.shrineHaloGeo, runeStripMat);
@@ -2115,8 +2147,9 @@ export class BotwWorld {
 
   private updatePots(animTime: number, pots: BreakablePotState[]): void {
     const count = Math.min(pots.length, MAX_POTS);
-    for (let i = 0; i < MAX_POTS; i++) {
-      if (i < count && !pots[i].broken) {
+    let active = 0;
+    for (let i = 0; i < count; i++) {
+      if (!pots[i].broken) {
         const p = pots[i];
         const y = getTerrainHeight(p.x, p.z);
         const seedRot = (p.id * 1.61803) % (Math.PI * 2);
@@ -2128,21 +2161,17 @@ export class BotwWorld {
         this.dummyObj.rotation.set(seedTilt + wobble, seedRot, -seedTilt);
         this.dummyObj.scale.setScalar(0.96 + (p.id % 3) * 0.06);
         this.dummyObj.updateMatrix();
-        this.potMesh.setMatrixAt(i, this.dummyObj.matrix);
+        this.potMesh.setMatrixAt(active, this.dummyObj.matrix);
 
         this.dummyObj.position.set(p.x, y + 0.025, p.z);
         this.dummyObj.rotation.set(0, 0, 0);
         this.dummyObj.scale.setScalar(1.0);
         this.dummyObj.updateMatrix();
-        this.potShadowMesh.setMatrixAt(i, this.dummyObj.matrix);
-      } else {
-        this.dummyObj.position.set(0, -30, 0);
-        this.dummyObj.scale.set(0, 0, 0);
-        this.dummyObj.updateMatrix();
-        this.potMesh.setMatrixAt(i, this.dummyObj.matrix);
-        this.potShadowMesh.setMatrixAt(i, this.dummyObj.matrix);
+        this.potShadowMesh.setMatrixAt(active, this.dummyObj.matrix);
+        active++;
       }
     }
+    this.potMesh.count = this.potShadowMesh.count = active;
     this.potMesh.instanceMatrix.needsUpdate = true;
     this.potShadowMesh.instanceMatrix.needsUpdate = true;
   }

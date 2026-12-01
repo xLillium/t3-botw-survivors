@@ -1,6 +1,20 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { EnemyKind, EnemySnapshot } from '../types/contracts';
-import { createBotwToonMaterial, createOutlineMesh } from '../utils/toonMaterial';
+import { createBotwToonMaterial as toon, createOutlineMesh as outline, type BotwToonOptions } from '../utils/toonMaterial';
+
+// Keep the build-time palette and hull width available when baking a swarm template.
+function createBotwToonMaterial(options: BotwToonOptions): THREE.MeshToonMaterial {
+  const material = toon(options);
+  material.userData.palette = options;
+  return material;
+}
+
+function createOutlineMesh(geometry: THREE.BufferGeometry, thickness: number, color?: string): THREE.Mesh {
+  const mesh = outline(geometry, thickness, color);
+  mesh.userData.hullWidth = thickness;
+  return mesh;
+}
 
 /**
  * Shared geometry bank and articulated cel-shaded 3D rig builders for all 6 EnemyKinds:
@@ -270,6 +284,8 @@ export interface EnemyRigInstance {
   glowMat?: THREE.MeshToonMaterial;
   ownedMaterials: THREE.Material[];
 
+  skeleton?: THREE.Skeleton;
+  batchedGeometries?: THREE.BufferGeometry[];
   basePrimaryHex: number;
   elitePrimaryHex: number;
   lastFlash: number;
@@ -287,10 +303,59 @@ export function createEnemyRig(kind: EnemyKind, bank: EnemyGeometryBank): EnemyR
     case 'lizal':
       return buildLizalRig(bank);
     case 'stalker':
-      return buildStalkerRig(bank);
+      return batchArticulatedRig(buildStalkerRig(bank));
     case 'warden':
-      return buildWardenRig(bank);
+      return batchArticulatedRig(buildWardenRig(bank));
   }
+}
+
+// Keep the original joint hierarchy as the animation driver. A rigid weight per vertex
+// makes all pieces with the same material and shadow flags a single skinned draw.
+function batchArticulatedRig(rig: EnemyRigInstance): EnemyRigInstance {
+  const sources: THREE.Mesh[] = [];
+  rig.root.traverse(node => { if (node instanceof THREE.Mesh) sources.push(node); });
+  rig.root.updateMatrixWorld(true);
+  const bones: THREE.Bone[] = [];
+  const batches = new Map<string, { source: THREE.Mesh; parts: THREE.BufferGeometry[] }>();
+  for (const mesh of sources) {
+    const bone = new THREE.Bone();
+    mesh.add(bone);
+    bone.updateWorldMatrix(true, false);
+    const boneIndex = bones.push(bone) - 1;
+    const geometry = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+    geometry.applyMatrix4(mesh.matrixWorld);
+    geometry.deleteAttribute('uv');
+    const count = geometry.attributes.position.count;
+    const indices = new Uint16Array(count * 4);
+    const weights = new Float32Array(count * 4);
+    for (let i = 0; i < count; i++) {
+      indices[i * 4] = boneIndex;
+      weights[i * 4] = 1;
+    }
+    geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(indices, 4));
+    geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+    const key = [(mesh.material as THREE.Material).uuid, mesh.castShadow, mesh.receiveShadow, mesh.renderOrder].join('/');
+    let batch = batches.get(key);
+    if (!batch) batches.set(key, batch = { source: mesh, parts: [] });
+    batch.parts.push(geometry);
+    mesh.visible = false;
+  }
+  const skeleton = new THREE.Skeleton(bones);
+  rig.skeleton = skeleton;
+  rig.batchedGeometries = [];
+  for (const { source, parts } of batches.values()) {
+    const geometry = mergeGeometries(parts)!;
+    const mesh = new THREE.SkinnedMesh(geometry, source.material);
+    rig.root.add(mesh);
+    mesh.bind(skeleton, new THREE.Matrix4());
+    mesh.frustumCulled = false;
+    mesh.castShadow = source.castShadow;
+    mesh.receiveShadow = source.receiveShadow;
+    mesh.renderOrder = source.renderOrder;
+    rig.batchedGeometries.push(geometry);
+    for (const part of parts) part.dispose();
+  }
+  return rig;
 }
 
 function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
@@ -1069,7 +1134,7 @@ export function animateEnemyRig(
   }
 
   const phase = e.walkPhase || elapsed * 5.0 + e.id * 1.3;
-  const speed = Math.hypot(e.vx, e.vz);
+  const speed = Math.sqrt(e.vx * e.vx + e.vz * e.vz);
   const moveFactor = THREE.MathUtils.clamp(speed / 3.5, 0.2, 1.2);
   const tele = THREE.MathUtils.clamp(e.telegraphProgress, 0, 1);
   let poseHeight = 1;

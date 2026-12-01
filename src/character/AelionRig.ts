@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { createBotwToonMaterial, createOutlineMesh } from '../utils/toonMaterial';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createBotwToonMaterial } from '../utils/toonMaterial';
 import {
   createBladeTexture,
   createLeatherTexture,
@@ -7,6 +8,119 @@ import {
   createTunicTexture,
   DynamicFaceCanvas,
 } from './HeroTextures';
+
+function createInflatedOutlineGeo(source: THREE.BufferGeometry, thickness: number): THREE.BufferGeometry {
+  const geo = source.index ? source.toNonIndexed() : source.clone();
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  for (let i = 0; i < pos.count; i++) {
+    const nx = norm.getX(i);
+    const ny = norm.getY(i);
+    const nz = norm.getZ(i);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    pos.setXYZ(
+      i,
+      pos.getX(i) + (nx / len) * thickness,
+      pos.getY(i) + (ny / len) * thickness,
+      pos.getZ(i) + (nz / len) * thickness,
+    );
+  }
+  geo.deleteAttribute('uv');
+  return geo;
+}
+
+function normalizeForMerge(geo: THREE.BufferGeometry, includeUv: boolean): THREE.BufferGeometry {
+  const out = geo.index ? geo.toNonIndexed() : geo.clone();
+  if (!out.attributes.normal) out.computeVertexNormals();
+  if (includeUv) {
+    if (!out.attributes.uv) {
+      out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(out.attributes.position.count * 2), 2));
+    }
+  } else if (out.attributes.uv) {
+    out.deleteAttribute('uv');
+  }
+  // Strip any extra non-standard attributes so mergeGeometries never rejects a pair
+  for (const name of Object.keys(out.attributes)) {
+    if (name !== 'position' && name !== 'normal' && name !== 'uv') {
+      out.deleteAttribute(name);
+    }
+  }
+  return out;
+}
+
+/**
+ * Merges rigid direct Mesh children of a bone group by (material, castShadow, receiveShadow, renderOrder).
+ * Preserves all nested child Groups/Object3Ds (articulated sub-bones, sockets, markers) untouched.
+ */
+function mergeBoneStaticMeshes(group: THREE.Object3D): void {
+  const directMeshes: THREE.Mesh[] = [];
+  for (let i = 0; i < group.children.length; i++) {
+    const child = group.children[i];
+    if (child instanceof THREE.Mesh && child.children.length === 0 && !Array.isArray(child.material)) {
+      directMeshes.push(child);
+    }
+  }
+  if (directMeshes.length < 2) return;
+
+  type Bucket = {
+    mat: THREE.Material;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    renderOrder: number;
+    meshes: THREE.Mesh[];
+  };
+  const buckets = new Map<string, Bucket>();
+  const matIds = new Map<THREE.Material, number>();
+  let nextMatId = 1;
+
+  for (const m of directMeshes) {
+    const mat = m.material as THREE.Material;
+    let mid = matIds.get(mat);
+    if (mid === undefined) {
+      mid = nextMatId++;
+      matIds.set(mat, mid);
+    }
+    const key = `${mid}|${m.castShadow ? 1 : 0}|${m.receiveShadow ? 1 : 0}|${m.renderOrder}`;
+    let b = buckets.get(key);
+    if (!b) {
+      b = {
+        mat,
+        castShadow: m.castShadow,
+        receiveShadow: m.receiveShadow,
+        renderOrder: m.renderOrder,
+        meshes: [],
+      };
+      buckets.set(key, b);
+    }
+    b.meshes.push(m);
+  }
+
+  for (const b of buckets.values()) {
+    if (b.meshes.length < 2) continue;
+    const includeUv = b.meshes.some((m) => Boolean(m.geometry.attributes.uv));
+    const baked: THREE.BufferGeometry[] = [];
+    for (const m of b.meshes) {
+      m.updateMatrix();
+      const g = normalizeForMerge(m.geometry, includeUv);
+      g.applyMatrix4(m.matrix);
+      baked.push(g);
+    }
+    const merged = mergeGeometries(baked, false);
+    for (const g of baked) g.dispose();
+    if (!merged) continue;
+
+    for (const m of b.meshes) {
+      group.remove(m);
+      m.geometry.dispose();
+    }
+    const combined = new THREE.Mesh(merged, b.mat);
+    combined.castShadow = b.castShadow;
+    combined.receiveShadow = b.receiveShadow;
+    combined.renderOrder = b.renderOrder;
+    group.add(combined);
+  }
+}
 
 /**
  * Continuous smooth cloth ribbon mesh driven by a multi-bone chain.
@@ -29,6 +143,7 @@ export class ContinuousScarfRibbon {
   constructor(material: THREE.Material, baseWidth: number, chainLen: number) {
     this.baseWidth = baseWidth;
     for (let i = 0; i < chainLen; i++) this.ctrlPoints.push(new THREE.Vector3());
+    for (let i = 0; i <= this.subdivisions; i++) this.curvePoints.push(new THREE.Vector3());
 
     const vertCount = (this.subdivisions + 1) * 2;
     this.positions = new Float32Array(vertCount * 3);
@@ -63,15 +178,29 @@ export class ContinuousScarfRibbon {
 
   /** Samples bone chain positions in `space` (usually rig.root local space) and rebuilds silky strip! */
   updateFromChain(bones: THREE.Object3D[], invRootMatrix: THREE.Matrix4): void {
-    for (let i = 0; i < bones.length; i++) {
+    const n = bones.length;
+    for (let i = 0; i < n; i++) {
       bones[i].getWorldPosition(this.ctrlPoints[i]).applyMatrix4(invRootMatrix);
     }
 
-    // Catmull-Rom smooth spline through all bone nodes!
-    const curve = new THREE.CatmullRomCurve3(this.ctrlPoints, false, 'centripetal', 0.5);
-    this.curvePoints.length = 0;
+    // Zero-alloc inline Catmull-Rom spline sampling into pre-allocated curvePoints
+    const segCount = Math.max(1, n - 1);
     for (let i = 0; i <= this.subdivisions; i++) {
-      this.curvePoints.push(curve.getPoint(i / this.subdivisions));
+      const u = (i / this.subdivisions) * segCount;
+      const seg = Math.min(segCount - 1, Math.floor(u));
+      const t = u - seg;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const p0 = this.ctrlPoints[Math.max(0, seg - 1)];
+      const p1 = this.ctrlPoints[seg];
+      const p2 = this.ctrlPoints[Math.min(n - 1, seg + 1)];
+      const p3 = this.ctrlPoints[Math.min(n - 1, seg + 2)];
+      const dst = this.curvePoints[i];
+      dst.set(
+        0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
+        0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+        0.5 * ((2 * p1.z) + (-p0.z + p2.z) * t + (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 + (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3),
+      );
     }
 
     for (let i = 0; i <= this.subdivisions; i++) {
@@ -272,18 +401,33 @@ export class AelionRig {
       cuffMat,
     );
 
+    // Shared BackSide ink outline materials (1 per palette -> merges cleanly per bone!)
+    const outlineDarkMat = new THREE.MeshBasicMaterial({ color: '#2A1D16', side: THREE.BackSide });
+    const outlineHairMat = new THREE.MeshBasicMaterial({ color: '#593616', side: THREE.BackSide });
+
+    // Track pending outline specs so we attach them as sibling meshes after transforms are set,
+    // allowing mergeBoneStaticMeshes() to collapse all outlines per bone into 1 draw call!
+    const pendingOutlines: Array<{
+      parent: THREE.Object3D;
+      source: THREE.Mesh;
+      thickness: number;
+      mat: THREE.Material;
+    }> = [];
+
     const addShadowMesh = (
       parent: THREE.Object3D,
       geo: THREE.BufferGeometry,
       mat: THREE.Material,
       outlineThickness = 0,
       receiveShadow = true,
+      castShadow = true,
+      outlineMat: THREE.Material = outlineDarkMat,
     ): THREE.Mesh => {
       const m = new THREE.Mesh(geo, mat);
-      m.castShadow = true;
+      m.castShadow = castShadow;
       m.receiveShadow = receiveShadow;
       if (outlineThickness > 0) {
-        m.add(createOutlineMesh(geo, outlineThickness, '#2A1D16'));
+        pendingOutlines.push({ parent, source: m, thickness: outlineThickness, mat: outlineMat });
       }
       parent.add(m);
       return m;
@@ -304,12 +448,12 @@ export class AelionRig {
     beltMesh.position.y = 0.05;
 
     const buckleGeo = new THREE.BoxGeometry(0.095, 0.078, 0.044);
-    const buckleMesh = addShadowMesh(pelvis, buckleGeo, goldMat);
+    const buckleMesh = addShadowMesh(pelvis, buckleGeo, goldMat, 0, true, false);
     buckleMesh.position.set(0, 0.05, 0.206);
 
     // Secondary leather pouch on right hip
     const pouchGeo = new THREE.BoxGeometry(0.085, 0.11, 0.07);
-    const pouchMesh = addShadowMesh(pelvis, pouchGeo, leatherMat);
+    const pouchMesh = addShadowMesh(pelvis, pouchGeo, leatherMat, 0, true, false);
     pouchMesh.position.set(-0.215, -0.02, 0.04);
     pouchMesh.rotation.z = 0.15;
 
@@ -343,7 +487,7 @@ export class AelionRig {
 
       if (isFrontCream) {
         const trimGeo = new THREE.BoxGeometry(width * 1.24, 0.032, 0.038);
-        const trim = addShadowMesh(pivot, trimGeo, goldMat);
+        const trim = addShadowMesh(pivot, trimGeo, goldMat, 0, true, false);
         trim.position.set(0, -height + 0.02, 0.046);
       }
       return pivot;
@@ -360,14 +504,14 @@ export class AelionRig {
     compassPivot.position.set(0.225, 0.03, 0.08);
     pelvis.add(compassPivot);
 
-    const strapLoop = addShadowMesh(compassPivot, new THREE.CylinderGeometry(0.012, 0.012, 0.075, 8), leatherMat);
+    const strapLoop = addShadowMesh(compassPivot, new THREE.CylinderGeometry(0.012, 0.012, 0.075, 8), leatherMat, 0, true, false);
     strapLoop.position.y = -0.035;
 
-    const compassRing = addShadowMesh(compassPivot, new THREE.TorusGeometry(0.068, 0.016, 10, 18), goldMat, 0.007);
+    const compassRing = addShadowMesh(compassPivot, new THREE.TorusGeometry(0.068, 0.016, 10, 18), goldMat, 0.007, true, false);
     compassRing.position.set(0, -0.125, 0);
     compassRing.rotation.y = Math.PI * 0.5;
 
-    const compassDisc = addShadowMesh(compassPivot, new THREE.OctahedronGeometry(0.056, 1), this.compassCoreMat);
+    const compassDisc = addShadowMesh(compassPivot, new THREE.OctahedronGeometry(0.056, 1), this.compassCoreMat, 0, false, false);
     compassDisc.position.set(0, -0.125, 0);
     compassDisc.scale.set(0.45, 1.0, 1.0);
 
@@ -404,20 +548,20 @@ export class AelionRig {
     // Cream undershirt front V-placket with subtle gold edge
     const placketGeo = new THREE.CylinderGeometry(0.082, 0.058, 0.27, 10);
     placketGeo.scale(1.0, 1.0, 0.34);
-    const placket = addShadowMesh(spineUpper, placketGeo, undershirtMat);
+    const placket = addShadowMesh(spineUpper, placketGeo, undershirtMat, 0, true, false);
     placket.position.set(0, 0.14, 0.155);
 
     // Diagonal leather cross-chest baldric strap
     const baldricGeo = new THREE.BoxGeometry(0.056, 0.46, 0.03);
-    const baldricFront = addShadowMesh(spineUpper, baldricGeo, leatherMat);
+    const baldricFront = addShadowMesh(spineUpper, baldricGeo, leatherMat, 0, true, false);
     baldricFront.position.set(0.0, 0.11, 0.175);
     baldricFront.rotation.z = -0.56;
 
-    const baldricBack = addShadowMesh(spineUpper, baldricGeo, leatherMat);
+    const baldricBack = addShadowMesh(spineUpper, baldricGeo, leatherMat, 0, true, false);
     baldricBack.position.set(0.0, 0.11, -0.175);
     baldricBack.rotation.z = 0.56;
 
-    const clasp = addShadowMesh(spineUpper, new THREE.OctahedronGeometry(0.032, 0), goldMat);
+    const clasp = addShadowMesh(spineUpper, new THREE.OctahedronGeometry(0.032, 0), goldMat, 0, true, false);
     clasp.position.set(0.06, 0.185, 0.19);
     clasp.scale.set(1, 1, 0.4);
 
@@ -472,7 +616,7 @@ export class AelionRig {
 
       const earGeo = new THREE.ConeGeometry(0.044, 0.175, 8);
       earGeo.scale(0.55, 1.0, 0.8);
-      const earMesh = addShadowMesh(earGroup, earGeo, skinMat, 0.008, false);
+      const earMesh = addShadowMesh(earGroup, earGeo, skinMat, 0.008, false, false);
       earMesh.position.set(side * 0.065, 0.025, -0.02);
       earMesh.rotation.z = -side * 1.18;
       earMesh.rotation.y = -side * 0.35;
@@ -489,13 +633,13 @@ export class AelionRig {
     // Hair cap sits high & tilted back slightly so forehead, brows, and big amber eyes shine clearly!
     const crownGeo = new THREE.SphereGeometry(0.226, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.48);
     crownGeo.scale(1.04, 1.08, 1.06);
-    const crownMesh = addShadowMesh(hairGroup, crownGeo, hairMat, 0.012, false);
+    const crownMesh = addShadowMesh(hairGroup, crownGeo, hairMat, 0.012, false, true);
     crownMesh.position.set(0, 0.055, -0.032);
     crownMesh.rotation.x = -0.34;
 
     // Back skull hair volume covering nape smoothly
     const backCapGeo = new THREE.SphereGeometry(0.218, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62);
-    const backCap = addShadowMesh(hairGroup, backCapGeo, hairMat, 0.011, false);
+    const backCap = addShadowMesh(hairGroup, backCapGeo, hairMat, 0.011, false, true);
     backCap.position.set(0, 0.01, -0.055);
     backCap.rotation.x = -1.12;
 
@@ -521,10 +665,8 @@ export class AelionRig {
         p.setXYZ(i, px, py, pz + bend);
       }
       geo.computeVertexNormals();
-      // Subtle warm dark-gold outline on properly wound hair locks!
-      const mesh = addShadowMesh(parent, geo, mat, 0, false);
-      mesh.add(createOutlineMesh(geo, 0.005, '#593616'));
-      return mesh;
+      // Subtle warm dark-gold outline on properly wound hair locks (merged per bone!)
+      return addShadowMesh(parent, geo, mat, 0.005, false, false, outlineHairMat);
     };
 
     // Parted Link-inspired BotW hero bangs: lush golden-chestnut fringe sweeping down to graze brows!
@@ -564,7 +706,7 @@ export class AelionRig {
 
     // 3-Segment Sculpted Smooth Overlapping Ponytail (with glowing turquoise tie!)
     const ponytail: THREE.Group[] = [];
-    const ponyTie = addShadowMesh(hairGroup, new THREE.TorusGeometry(0.046, 0.015, 8, 14), this.compassCoreMat, 0, false);
+    const ponyTie = addShadowMesh(hairGroup, new THREE.TorusGeometry(0.046, 0.015, 8, 14), this.compassCoreMat, 0, false, false);
     ponyTie.position.set(0, -0.025, -0.22);
     ponyTie.rotation.x = Math.PI * 0.35;
 
@@ -589,7 +731,7 @@ export class AelionRig {
       } else {
         geo.scale(1.0, 1.38, 0.92);
       }
-      const mesh = addShadowMesh(seg, geo, i === 1 ? hairDarkMat : hairMat, 0.008, false);
+      const mesh = addShadowMesh(seg, geo, i === 1 ? hairDarkMat : hairMat, 0.008, false, false);
       mesh.position.set(0, -ponySpecs[i].len * 0.42, -0.01);
       ponytail.push(seg);
       ponyParent = seg;
@@ -605,12 +747,12 @@ export class AelionRig {
     collarMain.rotation.x = Math.PI * 0.5 + 0.14;
     collarMain.scale.set(1.06, 1.0, 0.88);
 
-    const collarUpper = addShadowMesh(scarfCollar, new THREE.TorusGeometry(0.142, 0.05, 12, 22), scarfMat);
+    const collarUpper = addShadowMesh(scarfCollar, new THREE.TorusGeometry(0.142, 0.05, 12, 22), scarfMat, 0, true, false);
     collarUpper.position.set(0, 0.042, 0.015);
     collarUpper.rotation.x = Math.PI * 0.5 - 0.1;
     collarUpper.scale.set(1.02, 0.96, 0.82);
 
-    const knot = addShadowMesh(scarfCollar, new THREE.SphereGeometry(0.072, 12, 10), scarfMat);
+    const knot = addShadowMesh(scarfCollar, new THREE.SphereGeometry(0.072, 12, 10), scarfMat, 0, true, false);
     knot.position.set(-0.07, -0.01, -0.155);
     knot.scale.set(1.15, 0.9, 0.85);
 
@@ -658,11 +800,11 @@ export class AelionRig {
       const sleeveMesh = addShadowMesh(upperArm, sleeveGeo, tunicSolidMat, 0.010);
       sleeveMesh.position.y = -0.095;
 
-      const sleeveTrim = addShadowMesh(upperArm, new THREE.CylinderGeometry(0.088, 0.089, 0.026, 14), goldMat);
+      const sleeveTrim = addShadowMesh(upperArm, new THREE.CylinderGeometry(0.088, 0.089, 0.026, 14), goldMat, 0, true, false);
       sleeveTrim.position.y = -0.175;
 
       // Cream linen inner sleeve
-      const linenUpper = addShadowMesh(upperArm, new THREE.CylinderGeometry(0.064, 0.060, 0.135, 12), undershirtMat);
+      const linenUpper = addShadowMesh(upperArm, new THREE.CylinderGeometry(0.064, 0.060, 0.135, 12), undershirtMat, 0, true, false);
       linenUpper.position.y = -0.225;
 
       // Elbow / Forearm pivot
@@ -672,14 +814,14 @@ export class AelionRig {
       upperArm.add(forearm);
 
       // Soft rounded elbow joint bridge
-      addShadowMesh(forearm, new THREE.SphereGeometry(0.062, 10, 10), undershirtMat);
+      addShadowMesh(forearm, new THREE.SphereGeometry(0.062, 10, 10), undershirtMat, 0, true, false);
 
       // Sculpted leather archer bracer
       const bracerGeo = new THREE.CylinderGeometry(0.065, 0.052, 0.22, 14);
       const bracer = addShadowMesh(forearm, bracerGeo, leatherMat, 0.009);
       bracer.position.y = -0.115;
 
-      const bracerBand = addShadowMesh(forearm, new THREE.CylinderGeometry(0.067, 0.066, 0.022, 14), goldMat);
+      const bracerBand = addShadowMesh(forearm, new THREE.CylinderGeometry(0.067, 0.066, 0.022, 14), goldMat, 0, true, false);
       bracerBand.position.y = -0.03;
 
       // Wrist / Hand
@@ -688,13 +830,13 @@ export class AelionRig {
       hand.position.set(0, -0.24, 0);
       forearm.add(hand);
 
-      const palm = addShadowMesh(hand, new THREE.BoxGeometry(0.062, 0.08, 0.072), gloveMat, 0.008);
+      const palm = addShadowMesh(hand, new THREE.BoxGeometry(0.062, 0.08, 0.072), gloveMat, 0.008, true, false);
       palm.position.set(0, -0.038, 0.006);
 
-      const fingers = addShadowMesh(hand, new THREE.BoxGeometry(0.056, 0.044, 0.056), skinMat);
+      const fingers = addShadowMesh(hand, new THREE.BoxGeometry(0.056, 0.044, 0.056), skinMat, 0, true, false);
       fingers.position.set(0, -0.088, 0.014);
 
-      const thumb = addShadowMesh(hand, new THREE.BoxGeometry(0.028, 0.048, 0.03), gloveMat);
+      const thumb = addShadowMesh(hand, new THREE.BoxGeometry(0.028, 0.048, 0.03), gloveMat, 0, true, false);
       thumb.position.set(-side * 0.036, -0.042, 0.032);
       thumb.rotation.z = side * 0.45;
 
@@ -715,23 +857,23 @@ export class AelionRig {
     const swordGroup = new THREE.Group();
     swordGroup.name = 'RunicWindBlade';
 
-    const hilt = addShadowMesh(swordGroup, new THREE.CylinderGeometry(0.024, 0.022, 0.24, 10), leatherMat);
+    const hilt = addShadowMesh(swordGroup, new THREE.CylinderGeometry(0.024, 0.022, 0.24, 10), leatherMat, 0, true, false);
     hilt.position.y = -0.02;
 
-    const pommel = addShadowMesh(swordGroup, new THREE.OctahedronGeometry(0.042, 0), this.compassCoreMat);
+    const pommel = addShadowMesh(swordGroup, new THREE.OctahedronGeometry(0.042, 0), this.compassCoreMat, 0, false, false);
     pommel.position.y = -0.155;
     pommel.scale.set(0.85, 1.2, 0.85);
 
-    const guardCenter = addShadowMesh(swordGroup, new THREE.BoxGeometry(0.24, 0.052, 0.055), goldMat, 0.007);
+    const guardCenter = addShadowMesh(swordGroup, new THREE.BoxGeometry(0.24, 0.052, 0.055), goldMat, 0.007, true, false);
     guardCenter.position.y = 0.115;
-    const guardWingL = addShadowMesh(swordGroup, new THREE.ConeGeometry(0.036, 0.13, 6), goldMat);
+    const guardWingL = addShadowMesh(swordGroup, new THREE.ConeGeometry(0.036, 0.13, 6), goldMat, 0, true, false);
     guardWingL.position.set(0.145, 0.14, 0);
     guardWingL.rotation.z = -1.2;
-    const guardWingR = addShadowMesh(swordGroup, new THREE.ConeGeometry(0.036, 0.13, 6), goldMat);
+    const guardWingR = addShadowMesh(swordGroup, new THREE.ConeGeometry(0.036, 0.13, 6), goldMat, 0, true, false);
     guardWingR.position.set(-0.145, 0.14, 0);
     guardWingR.rotation.z = 1.2;
 
-    const guardGem = addShadowMesh(swordGroup, new THREE.OctahedronGeometry(0.038, 0), this.compassCoreMat);
+    const guardGem = addShadowMesh(swordGroup, new THREE.OctahedronGeometry(0.038, 0), this.compassCoreMat, 0, false, false);
     guardGem.position.set(0, 0.125, 0);
     guardGem.scale.set(0.85, 1.15, 0.85);
 
@@ -785,10 +927,10 @@ export class AelionRig {
       hip.add(shin);
 
       // Rounded knee cap bridge
-      addShadowMesh(shin, new THREE.SphereGeometry(0.074, 10, 10), trousersMat);
+      addShadowMesh(shin, new THREE.SphereGeometry(0.074, 10, 10), trousersMat, 0, true, false);
 
       const cuffGeo = new THREE.CylinderGeometry(0.088, 0.076, 0.12, 14);
-      const cuff = addShadowMesh(shin, cuffGeo, cuffMat, 0.009);
+      const cuff = addShadowMesh(shin, cuffGeo, cuffMat, 0.009, true, false);
       cuff.position.y = -0.09;
 
       const shaftGeo = new THREE.CylinderGeometry(0.068, 0.060, 0.25, 14);
@@ -803,11 +945,11 @@ export class AelionRig {
       const bootBody = addShadowMesh(foot, new THREE.BoxGeometry(0.115, 0.078, 0.215), leatherMat, 0.008);
       bootBody.position.set(0, -0.036, 0.048);
 
-      const toeCap = addShadowMesh(foot, new THREE.SphereGeometry(0.058, 12, 10), leatherMat);
+      const toeCap = addShadowMesh(foot, new THREE.SphereGeometry(0.058, 12, 10), leatherMat, 0, true, false);
       toeCap.position.set(0, -0.042, 0.145);
       toeCap.scale.set(0.98, 0.66, 1.15);
 
-      const sole = addShadowMesh(foot, new THREE.BoxGeometry(0.122, 0.024, 0.245), gloveMat);
+      const sole = addShadowMesh(foot, new THREE.BoxGeometry(0.122, 0.024, 0.245), gloveMat, 0, true, false);
       sole.position.set(0, -0.068, 0.062);
 
       return { hip, shin, foot };
@@ -815,6 +957,42 @@ export class AelionRig {
 
     const leftLeg = buildLeg(1);
     const rightLeg = buildLeg(-1);
+
+    // Emit pre-inflated BackSide ink outlines as direct sibling meshes on each bone,
+    // then merge rigid same-material static meshes per bone to slash hero draw calls!
+    for (const spec of pendingOutlines) {
+      const outlineGeo = createInflatedOutlineGeo(spec.source.geometry, spec.thickness);
+      const outlineMesh = new THREE.Mesh(outlineGeo, spec.mat);
+      outlineMesh.position.copy(spec.source.position);
+      outlineMesh.rotation.copy(spec.source.rotation);
+      outlineMesh.scale.copy(spec.source.scale);
+      outlineMesh.castShadow = false;
+      outlineMesh.receiveShadow = false;
+      outlineMesh.renderOrder = -1;
+      spec.parent.add(outlineMesh);
+    }
+
+    const staticBones: THREE.Object3D[] = [
+      pelvis,
+      spineUpper,
+      hairGroup,
+      scarfCollar,
+      compassPivot,
+      leftArm.upperArm,
+      leftArm.forearm,
+      leftArm.hand,
+      rightArm.upperArm,
+      rightArm.forearm,
+      rightArm.hand,
+      swordGroup,
+      leftLeg.shin,
+      leftLeg.foot,
+      rightLeg.shin,
+      rightLeg.foot,
+    ];
+    for (const bone of staticBones) {
+      mergeBoneStaticMeshes(bone);
+    }
 
     this.bones = {
       root: this.root,
@@ -891,12 +1069,14 @@ export class AelionRig {
     this.scarfRibbonA.dispose();
     this.scarfRibbonB.dispose();
     for (const t of this.ownedTextures) t.dispose();
+    const mats = new Set<THREE.Material>();
     this.root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
-        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-        else obj.material.dispose();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => mats.add(m));
+        else mats.add(obj.material);
       }
     });
+    for (const m of mats) m.dispose();
   }
 }

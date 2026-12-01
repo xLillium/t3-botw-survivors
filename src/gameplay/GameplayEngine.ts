@@ -1,4 +1,5 @@
 import type { InputIntent, WorldSnapshot, GameplayEvent } from '../types/contracts.js';
+import { ZERO_META_BONUSES, type MetaBonuses } from '../meta/types.js';
 import { createSeededRandom } from '../utils/random.js';
 import { applyUpgrade, draft, rank, weaponSlot } from './upgrades.js';
 import { clamp, distance, Simulation, slideActor, TAU } from './simulation.js';
@@ -11,6 +12,7 @@ type TestState = 'title' | 'playing' | 'levelup' | 'boss' | 'victory' | 'gameove
 export class GameplayEngine {
   private seed: number;
   private sim: Simulation;
+  private metaBonuses: Readonly<MetaBonuses> = ZERO_META_BONUSES;
   private waves = new Waves();
   private arsenal = new Arsenal();
   private accumulator = 0;
@@ -28,9 +30,13 @@ export class GameplayEngine {
     this.sim = new Simulation(createSeededRandom(seed));
     this.layout();
   }
+  /** Permanent upgrades take effect when the next run is initialized. */
+  setMetaBonuses(bonuses?: Partial<MetaBonuses>): void {
+    this.metaBonuses = { ...ZERO_META_BONUSES, ...bonuses };
+  }
   reset(seed = this.seed): void {
     this.seed = seed;
-    this.sim = new Simulation(createSeededRandom(seed));
+    this.sim = new Simulation(createSeededRandom(seed), this.metaBonuses);
     this.waves = new Waves();
     this.arsenal = new Arsenal();
     this.accumulator = this.dashLeft = this.combo = this.comboTimer = this.dashAngle = 0;
@@ -163,8 +169,9 @@ export class GameplayEngine {
     } else {
       p.isDashing = false;
       p.dashProgress = 0;
-      p.stamina = Math.min(p.maxStamina, p.stamina + 26 * (1 + 0.1 * feather) * dt);
-      const speed = 5.8 * (1 + 0.085 * feather);
+      const regen = 26 * (1 + 0.1 * feather) * s.metaBonuses.staminaRegenMultiplier;
+      p.stamina = Math.min(p.maxStamina, p.stamina + regen * dt);
+      const speed = 5.8 * s.metaBonuses.speedMultiplier * (1 + 0.085 * feather);
       const blend = 1 - Math.exp(-(p.hurtTimer > 0 ? 6 : magnitude > 0.02 ? 17 : 22) * dt);
       p.vx += ((mx / divisor) * speed - p.vx) * blend;
       p.vz += ((mz / divisor) * speed - p.vz) * blend;

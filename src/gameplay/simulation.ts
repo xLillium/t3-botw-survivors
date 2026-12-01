@@ -1,4 +1,5 @@
 import { ARENA_RADIUS } from '../types/contracts.js';
+import { ZERO_META_BONUSES, type MetaBonuses } from '../meta/types.js';
 import type {
   EnemySnapshot,
   ObstacleDef,
@@ -33,7 +34,7 @@ export function slideActor(actor: Vec2, radius: number, obstacles: ObstacleDef[]
   }
 }
 
-export function initialWorld(): WorldSnapshot {
+export function initialWorld(bonuses: Readonly<MetaBonuses> = ZERO_META_BONUSES): WorldSnapshot {
   return {
     phase: 'title',
     elapsed: 0,
@@ -51,10 +52,10 @@ export function initialWorld(): WorldSnapshot {
       vz: 0,
       facingAngle: 0,
       speed: 0,
-      hp: 100,
-      maxHp: 100,
-      stamina: 100,
-      maxStamina: 100,
+      hp: 100 + bonuses.bonusMaxHp,
+      maxHp: 100 + bonuses.bonusMaxHp,
+      stamina: 100 + bonuses.bonusMaxStamina,
+      maxStamina: 100 + bonuses.bonusMaxStamina,
       isDashing: false,
       dashProgress: 0,
       invulnTimer: 0,
@@ -62,7 +63,7 @@ export function initialWorld(): WorldSnapshot {
       level: 1,
       xp: 0,
       xpToNext: 6,
-      pickupRadius: 3.3,
+      pickupRadius: 3.3 * bonuses.pickupRadiusMultiplier,
       kills: 0,
       streak: 0,
       animState: 'idle',
@@ -86,7 +87,8 @@ export function initialWorld(): WorldSnapshot {
 }
 
 export class Simulation {
-  world = initialWorld();
+  world: WorldSnapshot;
+  readonly metaBonuses: Readonly<MetaBonuses>;
   random: () => number;
   nextId = 1;
   grid = new SpatialHash<EnemySnapshot>();
@@ -95,8 +97,10 @@ export class Simulation {
   killTimer = 0;
   hitstopCooldown = 0;
   chestDrafts = 0;
-  constructor(random: () => number) {
+  constructor(random: () => number, bonuses: Readonly<MetaBonuses> = ZERO_META_BONUSES) {
     this.random = random;
+    this.metaBonuses = bonuses;
+    this.world = initialWorld(bonuses);
   }
 
   drop(kind: PickupKind, position: Vec2, value: number) {
@@ -141,9 +145,8 @@ export class Simulation {
     const w = this.world;
     if (enemy.hp <= 0 || w.phase !== 'playing') return;
     const crit = !!slot && this.random() < 0.09;
-    const damage = Math.round(
-      base * (slot ? 1 + 0.14 * rank(w, 'hylian_whetstone') : 1) * (crit ? 1.8 : 1),
-    );
+    const power = slot ? (1 + 0.14 * rank(w, 'hylian_whetstone')) * this.metaBonuses.damageMultiplier : 1;
+    const damage = Math.round(base * power * (crit ? 1.8 : 1));
     if (slot) {
       slot.totalDamage += Math.min(damage, enemy.hp);
       w.events.push({

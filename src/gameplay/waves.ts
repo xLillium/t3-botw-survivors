@@ -1,5 +1,5 @@
 import { ARENA_RADIUS, VICTORY_TIME_SECONDS } from '../types/contracts.js';
-import type { EnemyKind, EnemySnapshot, Vec2 } from '../types/contracts.js';
+import type { EnemyKind, EnemySnapshot, ProjectileSnapshot } from '../types/contracts.js';
 import { bearing, clamp, distance, Simulation, slideActor, TAU } from './simulation.js';
 
 const profiles = {
@@ -17,10 +17,20 @@ interface Brain {
   burst: number;
   angle: number;
   sequence: number;
+  enraged: boolean;
+  volleys: number;
 }
+const windups = { lunge: 0.72, laser: 1.15, slam: 1.2, volley: 1.05 } as const;
+const patterns = {
+  stalker: ['laser', 'volley'],
+  warden: ['slam', 'volley'],
+  enraged: ['slam', 'volley', 'volley'],
+} as const;
+const laserLength = 22;
 const names = { stalker: 'Ancient Stalker', warden: 'Ancient Warden Colossus' } as const;
 export class Waves {
   private brains = new Map<number, Brain>();
+  private orbTurns = new WeakMap<ProjectileSnapshot, number>();
   private spawnIn = 1.25;
   private milestone = 0;
   private endlessBoss = 0;
@@ -82,6 +92,8 @@ export class Waves {
       burst: 0,
       angle,
       sequence: 0,
+      enraged: false,
+      volleys: 0,
     });
     if (kind === 'warden' || kind === 'stalker') {
       w.activeBoss = { id: e.id, kind, name: names[kind], hp, maxHp: hp };
@@ -132,28 +144,59 @@ export class Waves {
     }
   }
 
-  private shoot(sim: Simulation, from: Vec2, angle: number, speed: number, radius: number) {
-    sim.world.projectiles.push({
+  private shoot(
+    sim: Simulation, x: number, z: number, angle: number, speed: number, radius: number, duration = 3.3,
+  ) {
+    const orb: ProjectileSnapshot = {
       id: sim.nextId++,
       kind: 'enemy_orb',
-      x: from.x,
+      x,
       y: 0.85,
-      z: from.z,
+      z,
       vx: Math.sin(angle) * speed,
       vz: Math.cos(angle) * speed,
       vy: 0,
       angle,
       radius,
       age: 0,
-      duration: 3.3,
+      duration,
       evolved: false,
       fromEnemy: true,
-    });
+    };
+    sim.world.projectiles.push(orb);
+    return orb;
+  }
+  private volley(sim: Simulation, e: EnemySnapshot, b: Brain) {
+    const radial = e.kind === 'warden';
+    const count = radial ? (b.enraged ? 16 : 14) : 7;
+    const stagger = b.volleys % 2;
+    b.volleys++;
+    for (let i = 0; i < count; i++) {
+      const flank = i - 3;
+      const angle = b.angle + (radial ? TAU * (i + 0.5 * stagger) / count : flank * 0.19);
+      const speed = radial ? (b.enraged ? 8.2 : 6.5) : 8 + Math.abs(flank) * 0.32;
+      const x = e.x + e.radius * Math.sin(angle);
+      const z = e.z + e.radius * Math.cos(angle);
+      const orb = this.shoot(sim, x, z, angle, speed, 0.38);
+      if (radial) this.orbTurns.set(orb, (stagger ? -1 : 1) * (b.enraged ? 0.36 : 0.24));
+    }
+  }
+  private aimLaser(e: EnemySnapshot, angle: number) {
+    e.facingAngle = angle;
+    e.telegraphTargetX = e.x + Math.sin(angle) * laserLength;
+    e.telegraphTargetZ = e.z + Math.cos(angle) * laserLength;
   }
   private special(sim: Simulation, e: EnemySnapshot, b: Brain, dt: number): boolean {
     const w = sim.world,
       p = w.player;
     if (!e.isBoss && e.kind !== 'lizal') return false;
+    if (e.kind === 'warden' && !b.enraged && e.hp <= e.maxHp / 2) {
+      b.enraged = true;
+      b.sequence = 0;
+      b.wait = Math.min(b.wait, 1.85);
+      w.bannerText = 'Ancient Warden surges with malice!';
+      w.bannerTimer = 2.4;
+    }
     if (b.burst > 0) {
       b.burst -= dt;
       e.vx = 14 * Math.sin(b.angle);
@@ -163,10 +206,16 @@ export class Waves {
     if (b.charge > 0) {
       b.charge = Math.max(0, b.charge - dt);
       e.telegraphProgress = 1 - b.charge / b.windup;
+      if (e.telegraphKind === 'laser' && e.telegraphProgress <= 0.58) {
+        const delta = bearing(e, p) - b.angle;
+        b.angle += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-10 * dt));
+        this.aimLaser(e, b.angle);
+      }
       e.facingAngle = b.angle;
       e.vx *= 0.8;
       e.vz *= 0.8;
-      if (b.charge > 0) return true;
+      if (b.charge > 1e-9) return true;
+      b.charge = 0;
       if (e.telegraphKind === 'slam') {
         const center = { x: e.telegraphTargetX, z: e.telegraphTargetZ };
         w.events.push({
@@ -177,7 +226,7 @@ export class Waves {
           evolved: false,
         });
         w.cameraTrauma = Math.max(w.cameraTrauma, 0.55);
-        if (distance(center, p) <= e.telegraphRadius + 0.35) sim.hurt(27, e);
+        if (distance(center, p) <= e.telegraphRadius) sim.hurt(27, e);
       } else if (e.telegraphKind === 'lunge') b.burst = 0.48;
       else if (e.telegraphKind === 'laser') {
         // Resolve the locked beam against the hero's current position, so moving
@@ -186,57 +235,47 @@ export class Waves {
           dz = p.z - e.z;
         const along = dx * Math.sin(b.angle) + dz * Math.cos(b.angle);
         const across = Math.abs(dx * Math.cos(b.angle) - dz * Math.sin(b.angle));
-        if (along >= 0 && along <= 22 && across <= e.telegraphRadius + 0.42) sim.hurt(20, e);
+        if (along >= 0 && along <= laserLength && across <= e.telegraphRadius + 0.42) sim.hurt(20, e);
         for (const offset of [0, 0.45, 0.9])
           this.shoot(
             sim,
-            { x: e.x - offset * Math.sin(b.angle), z: e.z - offset * Math.cos(b.angle) },
+            e.x - offset * Math.sin(b.angle),
+            e.z - offset * Math.cos(b.angle),
             b.angle,
             24,
             0.34,
+            laserLength / 24,
           );
-      } else {
-        const radial = e.kind === 'warden',
-          n = radial ? 14 : 5;
-        for (let i = 0; i < n; i++) {
-          const angle = b.angle + (radial ? (TAU * i) / n : (i - 2) * 0.21);
-          const muzzle = { x: e.x + e.radius * Math.sin(angle), z: e.z + e.radius * Math.cos(angle) };
-          this.shoot(sim, muzzle, angle, radial ? 6.5 : 8, 0.38);
-        }
-      }
+      } else this.volley(sim, e, b);
       e.telegraphKind = 'none';
       e.telegraphProgress = 0;
       e.telegraphRadius = 0;
-      b.wait = e.kind === 'lizal' ? 3.2 : 2.4;
+      b.wait = e.kind === 'warden' ? (b.enraged ? 1.85 : 2.35) : e.kind === 'lizal' ? 3.2 : 2.4;
       return true;
     }
     b.wait -= dt;
     const d = distance(e, p);
     if (b.wait > 0 || d > (e.kind === 'lizal' ? 8 : 18)) return false;
-    e.telegraphKind =
-      e.kind === 'lizal'
-        ? 'lunge'
-        : e.kind === 'stalker'
-          ? b.sequence % 2
-            ? 'volley'
-            : 'laser'
-          : b.sequence % 2
-            ? 'volley'
-            : 'slam';
+    const pattern = e.kind === 'stalker' ? patterns.stalker : b.enraged ? patterns.enraged : patterns.warden;
+    e.telegraphKind = e.kind === 'lizal' ? 'lunge' : pattern[b.sequence % pattern.length];
     b.sequence++;
-    b.windup = e.kind === 'lizal' ? 0.72 : 1.15;
+    b.windup = e.telegraphKind === 'volley' && e.kind === 'stalker' ? 0.95 : windups[e.telegraphKind];
     b.charge = b.windup;
     b.angle = bearing(e, p);
     e.telegraphProgress = 0.001;
+    e.telegraphRadius = 1;
     if (e.telegraphKind === 'laser') {
-      // Publish exact 22m laser lane endpoint so the rendered beam matches the hitbox 1:1
-      e.telegraphTargetX = e.x + Math.sin(b.angle) * 22;
-      e.telegraphTargetZ = e.z + Math.cos(b.angle) * 22;
+      e.telegraphRadius = 0.65;
+      this.aimLaser(e, b.angle);
+    } else if (e.telegraphKind === 'slam') {
+      e.telegraphRadius = b.enraged ? 4.5 : 4.1;
+      const lead = Math.min(0.28, 3.5 / (Math.hypot(p.vx, p.vz) || 1));
+      e.telegraphTargetX = p.x + p.vx * lead;
+      e.telegraphTargetZ = p.z + p.vz * lead;
     } else {
       e.telegraphTargetX = p.x;
       e.telegraphTargetZ = p.z;
     }
-    e.telegraphRadius = e.telegraphKind === 'slam' ? 3.8 : e.telegraphKind === 'laser' ? 0.65 : 1;
     return true;
   }
   tick(sim: Simulation, dt: number) {
@@ -285,6 +324,8 @@ export class Waves {
       }
       recoil.x *= recoilDecay;
       recoil.z *= recoilDecay;
+      // The Stalker braces its legs, keeping the locked lane fixed even under knockback.
+      if (e.telegraphKind === 'laser') e.vx = e.vz = recoil.x = recoil.z = 0;
       e.vx += recoil.x;
       e.vz += recoil.z;
       e.x += e.vx * dt;
@@ -301,6 +342,13 @@ export class Waves {
     for (const orb of w.projectiles) {
       if (!orb.fromEnemy || orb.age >= orb.duration) continue;
       orb.age += dt;
+      const turn = this.orbTurns.get(orb);
+      if (turn !== undefined) {
+        orb.angle += turn * dt;
+        const speed = Math.hypot(orb.vx, orb.vz);
+        orb.vx = Math.sin(orb.angle) * speed;
+        orb.vz = Math.cos(orb.angle) * speed;
+      }
       orb.x += orb.vx * dt;
       orb.z += orb.vz * dt;
       if (distance(orb, p) <= orb.radius + 0.42) {

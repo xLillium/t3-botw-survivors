@@ -13,9 +13,23 @@
       <div id="ui-root"></div>
       <div id="touch-controls" aria-hidden="true">
         <div id="touch-stick">
-          <div id="touch-knob"></div>
+          <span class="touch-stick__ring" aria-hidden="true">
+            <i class="touch-stick__tick touch-stick__tick--n"></i>
+            <i class="touch-stick__tick touch-stick__tick--e"></i>
+            <i class="touch-stick__tick touch-stick__tick--s"></i>
+            <i class="touch-stick__tick touch-stick__tick--w"></i>
+          </span>
+          <div id="touch-knob"><span class="touch-knob__core" aria-hidden="true"></span></div>
         </div>
-        <button id="dash-button" type="button">Dash</button>
+        <button id="dash-button" type="button" aria-label="Wind-Dash" data-stamina-ready="true">
+          <span class="dash-button__ring" aria-hidden="true"></span>
+          <svg class="dash-button__glyph" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <path d="M5 16.5 H26.5 C31.4 16.5 34.6 13.6 34.6 10 C34.6 7 32.2 4.8 29.4 4.8 C26.8 4.8 25 6.8 25 9" fill="none" stroke="#F5EEDB" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M3 24.5 H36 C40.6 24.5 43.6 27.6 43.6 31.6 C43.6 35.2 41 37.8 37.8 37.8 C35 37.8 33 35.8 33 33.4" fill="none" stroke="#4CE8D6" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M9 32.5 H24" fill="none" stroke="#F5EEDB" stroke-width="3.2" stroke-linecap="round" opacity=".7" />
+          </svg>
+          <span class="dash-button__label">Dash</span>
+        </button>
       </div>
     </main>
     <script type="module" src="/src/main.ts"></script>

@@ -5,8 +5,12 @@ type PointerState = {
   id: number | null;
   centerX: number;
   centerY: number;
+  /** Max knob travel in px (and full-deflection radius), from the live stick width. */
   radius: number;
 };
+
+/** Knob travel as a fraction of the stick's rendered width, so every phone width feels identical. */
+const KNOB_TRAVEL_RATIO = 0.34;
 
 export class InputController {
   private readonly keys = new Set<string>();
@@ -21,6 +25,7 @@ export class InputController {
   };
 
   private dashDown = false;
+  private dashPointerId: number | null = null;
 
   private readonly onKeyDown = (event: KeyboardEvent) => {
     this.keys.add(event.code);
@@ -32,18 +37,26 @@ export class InputController {
   private readonly onKeyUp = (event: KeyboardEvent) => {
     this.keys.delete(event.code);
     if (event.code === 'Space' || event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
-      this.dashDown = false;
+      this.dashDown =
+        this.dashPointerId !== null ||
+        this.keys.has('Space') ||
+        this.keys.has('ShiftLeft') ||
+        this.keys.has('ShiftRight');
     }
   };
 
   private readonly onStickDown = (event: PointerEvent) => {
+    if (!isPrimaryButton(event)) return;
     event.preventDefault();
+    // A second finger on the stick never steals it from the first.
+    if (this.pointerState.active && this.pointerState.id !== event.pointerId) return;
     const rect = this.stick.getBoundingClientRect();
     this.pointerState.active = true;
     this.pointerState.id = event.pointerId;
     this.pointerState.centerX = rect.left + rect.width / 2;
     this.pointerState.centerY = rect.top + rect.height / 2;
-    this.pointerState.radius = rect.width * 0.42;
+    this.pointerState.radius = Math.max(1, rect.width * KNOB_TRAVEL_RATIO);
+    this.stick.dataset.active = 'true';
     try {
       this.stick.setPointerCapture(event.pointerId);
     } catch {
@@ -60,21 +73,41 @@ export class InputController {
 
   private readonly onStickUp = (event: PointerEvent) => {
     if (event.pointerId !== this.pointerState.id) return;
-    event.preventDefault();
-    this.pointerState.active = false;
-    this.pointerState.id = null;
-    this.pointer.set(0, 0);
-    this.updateKnob();
+    if (event.cancelable) event.preventDefault();
+    this.releaseStick();
   };
 
   private readonly onDashDown = (event: PointerEvent) => {
+    if (!isPrimaryButton(event)) return;
     event.preventDefault();
-    this.dashDown = true;
+    this.dashPointerId = event.pointerId;
+    try {
+      // Capture keeps the press alive while a thumb rolls slightly off the emblem.
+      this.dashButton.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic test events do not always have a capturable pointer id.
+    }
+    this.setDash(true);
   };
 
   private readonly onDashUp = (event: PointerEvent) => {
+    if (this.dashPointerId !== null && event.pointerId !== this.dashPointerId) return;
+    if (event.cancelable) event.preventDefault();
+    this.dashPointerId = null;
+    this.setDash(false);
+  };
+
+  private readonly onDashLeave = (event: PointerEvent) => {
+    // With pointer capture active the press survives leaving the button; without it, release.
+    if (this.dashPointerId !== event.pointerId) return;
+    if (this.dashButton.hasPointerCapture?.(event.pointerId)) return;
+    this.dashPointerId = null;
+    this.setDash(false);
+  };
+
+  private readonly onContextMenu = (event: Event) => {
+    // Long-press on touch screens must not open the browser context menu mid-fight.
     event.preventDefault();
-    this.dashDown = false;
   };
 
   private readonly onBlur = () => {
@@ -93,10 +126,14 @@ export class InputController {
     this.stick.addEventListener('pointermove', this.onStickMove);
     this.stick.addEventListener('pointerup', this.onStickUp);
     this.stick.addEventListener('pointercancel', this.onStickUp);
+    this.stick.addEventListener('lostpointercapture', this.onStickUp);
+    this.stick.addEventListener('contextmenu', this.onContextMenu);
     this.dashButton.addEventListener('pointerdown', this.onDashDown);
     this.dashButton.addEventListener('pointerup', this.onDashUp);
     this.dashButton.addEventListener('pointercancel', this.onDashUp);
-    this.dashButton.addEventListener('pointerleave', this.onDashUp);
+    this.dashButton.addEventListener('lostpointercapture', this.onDashUp);
+    this.dashButton.addEventListener('pointerleave', this.onDashLeave);
+    this.dashButton.addEventListener('contextmenu', this.onContextMenu);
   }
 
   readMovement(target: THREE.Vector2): THREE.Vector2 {
@@ -117,11 +154,9 @@ export class InputController {
 
   clearInputs(): void {
     this.keys.clear();
-    this.dashDown = false;
-    this.pointerState.active = false;
-    this.pointerState.id = null;
-    this.pointer.set(0, 0);
-    this.updateKnob();
+    this.dashPointerId = null;
+    this.setDash(false);
+    this.releaseStick();
   }
 
   dispose(): void {
@@ -132,10 +167,16 @@ export class InputController {
     this.stick.removeEventListener('pointermove', this.onStickMove);
     this.stick.removeEventListener('pointerup', this.onStickUp);
     this.stick.removeEventListener('pointercancel', this.onStickUp);
+    this.stick.removeEventListener('lostpointercapture', this.onStickUp);
+    this.stick.removeEventListener('contextmenu', this.onContextMenu);
     this.dashButton.removeEventListener('pointerdown', this.onDashDown);
     this.dashButton.removeEventListener('pointerup', this.onDashUp);
     this.dashButton.removeEventListener('pointercancel', this.onDashUp);
-    this.dashButton.removeEventListener('pointerleave', this.onDashUp);
+    this.dashButton.removeEventListener('lostpointercapture', this.onDashUp);
+    this.dashButton.removeEventListener('pointerleave', this.onDashLeave);
+    this.dashButton.removeEventListener('contextmenu', this.onContextMenu);
+    delete this.stick.dataset.active;
+    delete this.dashButton.dataset.pressed;
   }
 
   private updatePointer(clientX: number, clientY: number): void {
@@ -146,8 +187,30 @@ export class InputController {
     this.updateKnob();
   }
 
-  private updateKnob(): void {
-    const distance = 38;
-    this.knob.style.transform = `translate(calc(-50% + ${this.pointer.x * distance}px), calc(-50% + ${this.pointer.y * distance}px))`;
+  private releaseStick(): void {
+    this.pointerState.active = false;
+    this.pointerState.id = null;
+    this.pointer.set(0, 0);
+    delete this.stick.dataset.active;
+    this.updateKnob();
   }
+
+  private setDash(down: boolean): void {
+    // Keyboard dash keeps working while a touch press is released, and vice versa.
+    this.dashDown = down || this.keys.has('Space') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    if (down) this.dashButton.dataset.pressed = 'true';
+    else delete this.dashButton.dataset.pressed;
+  }
+
+  private updateKnob(): void {
+    const travel = this.pointerState.radius;
+    const x = (this.pointer.x * travel).toFixed(1);
+    const y = (this.pointer.y * travel).toFixed(1);
+    this.knob.style.transform = `translate(calc(-50% + ${x}px), calc(-50% + ${y}px))`;
+  }
+}
+
+function isPrimaryButton(event: PointerEvent): boolean {
+  // Touch and pen always qualify; mouse only with the main button (no right-click drags).
+  return event.pointerType !== 'mouse' || event.button === 0;
 }

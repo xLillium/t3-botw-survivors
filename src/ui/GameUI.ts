@@ -14,7 +14,16 @@ import type {
   WeaponSlotState,
   WorldSnapshot,
 } from '../types/contracts';
+import type { CodexCategory, MetaSnapshot, MetaUpgradeId, RunRewardSummary } from '../meta/types';
 import { blessingIcon, heartIcon, ICONS, weaponIcon, type HeartFill } from './icons';
+import {
+  CODEX_TABS,
+  formatNumber,
+  renderCodexPanel,
+  renderRunReward,
+  renderShrinePanel,
+  type MetaModal,
+} from './MetaPanels';
 
 export interface GameUICallbacks {
   onStartRun: () => void;
@@ -28,6 +37,10 @@ export interface GameUICallbacks {
   onOpenHeroShowcase?: () => void;
   /** Optional hook so the host can route UI chimes to the SoundEngine. */
   onUiSound?: (kind: 'hover' | 'click' | 'confirm') => void;
+  /** Shrine of Blessings purchase; returns true when the Rupees were spent. */
+  onBuyMetaUpgrade?: (id: MetaUpgradeId) => boolean;
+  /** Refunds every Rupee offered at the Shrine of Blessings. */
+  onResetMetaUpgrades?: () => void;
 }
 
 const HP_PER_HEART = 20;
@@ -35,6 +48,19 @@ const END_SCREEN_ARM_MS = 750;
 const LEVELUP_ARM_MS = 280;
 const STAMINA_EXHAUSTED_RATIO = 0.25;
 const STAMINA_RADIUS = 17;
+/** Matches GameplayEngine's dash gate (`p.stamina >= 35`). */
+const DASH_STAMINA_COST = 35;
+const PURCHASE_FLASH_MS = 900;
+const RESET_ARM_MS = 3200;
+
+/** Phases from which each meta modal may be opened (and stays open). */
+const MODAL_PHASES: Record<MetaModal, ReadonlySet<GamePhase>> = {
+  shrine: new Set<GamePhase>(['title', 'victory', 'gameover']),
+  codex: new Set<GamePhase>(['title', 'paused', 'victory', 'gameover']),
+};
+
+/** Actions that stay live while a Shrine/Codex modal covers the screen. */
+const MODAL_ACTIONS: ReadonlySet<string> = new Set(['close-modal', 'codex-tab', 'buy-upgrade', 'reset-upgrades']);
 
 const HUD_PHASES: ReadonlySet<GamePhase> = new Set<GamePhase>(['playing', 'levelup', 'paused']);
 
@@ -145,6 +171,11 @@ export class GameUI {
   private readonly pauseQualityBtn: HTMLButtonElement;
   private readonly pauseAudioBtn: HTMLButtonElement;
   private readonly endEl: HTMLElement;
+  private readonly shrineEl: HTMLElement;
+  private readonly codexEl: HTMLElement;
+  private readonly titleRupeeEl: HTMLElement;
+  private readonly titleCodexEl: HTMLElement;
+  private readonly dashButtonEl: HTMLElement | null;
 
   // State caches
   private phase: GamePhase | null = null;
@@ -187,6 +218,20 @@ export class GameUI {
   private lastElapsed = 0;
   private lastHoverSound = 0;
 
+  // Meta progression (Shrine of Blessings / Relic Codex / run reward)
+  private meta: MetaSnapshot | null = null;
+  private runReward: RunRewardSummary | null = null;
+  private modal: MetaModal | null = null;
+  private codexTab: CodexCategory = 'weapons';
+  private titleMetaSig = '';
+  private purchaseFlash: { id: string; kind: 'bought' | 'denied'; at: number } | null = null;
+  private resetArmedUntil = 0;
+  private resetTimer: number | null = null;
+  private endArmTimer: number | null = null;
+  private bossKills = new Set<string>();
+  private dashReady = '';
+  private dashFill = '';
+
   constructor(container: HTMLElement, callbacks: GameUICallbacks) {
     this.callbacks = callbacks;
     this.root = el('div', 'ws-ui');
@@ -218,6 +263,11 @@ export class GameUI {
     this.pauseQualityBtn = q<HTMLButtonElement>(this.root, '[data-action="quality"]');
     this.pauseAudioBtn = q<HTMLButtonElement>(this.root, '[data-action="pause-mute"]');
     this.endEl = q(this.root, '.ws-end');
+    this.shrineEl = q(this.root, '.ws-shrine');
+    this.codexEl = q(this.root, '.ws-codex');
+    this.titleRupeeEl = q(this.root, '.ws-title__meta [data-badge="rupees"]');
+    this.titleCodexEl = q(this.root, '.ws-title__meta [data-badge="codex"]');
+    this.dashButtonEl = document.getElementById('dash-button');
 
     this.root.addEventListener('click', this.onClick);
     this.root.addEventListener('pointerover', this.onPointerOver);
@@ -226,6 +276,7 @@ export class GameUI {
     document.body.dataset.wsUi = 'mounted';
     this.applyPhase('title');
     this.setMuted(false);
+    this.renderTitleMeta();
   }
 
   /* ---------------------------------------------------------------- */
@@ -242,6 +293,8 @@ export class GameUI {
     // A fresh run (restart from pause, etc.) rewinds the clock: clear transient HUD state.
     if (snapshot.elapsed + 0.5 < this.lastElapsed) this.resetHudCaches();
     this.lastElapsed = snapshot.elapsed;
+
+    if (snapshot.events.length) this.trackBossKills(snapshot);
 
     if (HUD_PHASES.has(snapshot.phase)) {
       this.updateVitals(snapshot);
@@ -276,6 +329,48 @@ export class GameUI {
     return this.muted;
   }
 
+  /** Latest persistent progression state (Rupees, Shrine ranks, Codex). */
+  setMetaSnapshot(meta: MetaSnapshot): void {
+    if (this.disposed) return;
+    this.meta = meta;
+    this.renderTitleMeta();
+    if (this.modal === 'shrine') this.renderShrine();
+    else if (this.modal === 'codex') this.renderCodex();
+  }
+
+  /** Rupees earned by the run that just ended (null clears the summary block). */
+  setRunReward(reward: RunRewardSummary | null): void {
+    if (this.disposed) return;
+    this.runReward = reward;
+  }
+
+  openModal(modal: 'shrine' | 'codex' | null): void {
+    if (this.disposed) return;
+    if (modal === this.modal) {
+      if (modal) this.focusModal();
+      return;
+    }
+    this.disarmReset();
+    this.modal = modal;
+    if (modal) {
+      this.root.dataset.modal = modal;
+      document.body.dataset.wsModal = modal;
+      if (modal === 'shrine') this.renderShrine();
+      else this.renderCodex();
+      this.focusModal();
+    } else {
+      delete this.root.dataset.modal;
+      delete document.body.dataset.wsModal;
+      this.purchaseFlash = null;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && this.root.contains(active)) active.blur();
+    }
+  }
+
+  isModalOpen(): boolean {
+    return this.modal !== null;
+  }
+
   setHidden(hidden: boolean): void {
     this.hidden = hidden;
     this.root.classList.toggle('is-hidden', hidden);
@@ -289,10 +384,17 @@ export class GameUI {
     this.root.removeEventListener('click', this.onClick);
     this.root.removeEventListener('pointerover', this.onPointerOver);
     window.removeEventListener('keydown', this.onKeyDown);
+    if (this.resetTimer !== null) window.clearTimeout(this.resetTimer);
+    if (this.endArmTimer !== null) window.clearTimeout(this.endArmTimer);
+    if (this.dashButtonEl) {
+      delete this.dashButtonEl.dataset.staminaReady;
+      this.dashButtonEl.style.removeProperty('--ws-stamina');
+    }
     this.root.remove();
     delete document.body.dataset.wsUi;
     delete document.body.dataset.wsPhase;
     delete document.body.dataset.wsUiHidden;
+    delete document.body.dataset.wsModal;
   }
 
   /* ---------------------------------------------------------------- */
@@ -315,6 +417,16 @@ export class GameUI {
     <button type="button" class="ws-btn ws-btn--primary" data-action="start">
       <span>Begin Journey</span><kbd>Enter</kbd>
     </button>
+    <div class="ws-title__meta">
+      <button type="button" class="ws-btn ws-btn--ghost ws-btn--meta" data-action="open-shrine" aria-label="Shrine of Blessings">
+        <span class="ws-btn__glyph">${ICONS.shrine}</span><span>Shrine of Blessings</span>
+        <span class="ws-pill ws-pill--rupee" data-badge="rupees" hidden></span>
+      </button>
+      <button type="button" class="ws-btn ws-btn--ghost ws-btn--meta" data-action="open-codex" aria-label="Relic Codex">
+        <span class="ws-btn__glyph">${ICONS.codex}</span><span>Relic Codex</span>
+        <span class="ws-pill ws-pill--codex" data-badge="codex" hidden></span>
+      </button>
+    </div>
     <button type="button" class="ws-btn ws-btn--ghost" data-action="showcase">
       <span>Hero Animation Studio</span>
     </button>
@@ -399,6 +511,7 @@ export class GameUI {
     <div class="ws-pause__actions">
       <button type="button" class="ws-btn ws-btn--primary" data-action="resume">${ICONS.play}<span>Resume</span><kbd>Esc</kbd></button>
       <button type="button" class="ws-btn ws-btn--ghost" data-action="restart">${ICONS.restart}<span>Restart Journey</span></button>
+      <button type="button" class="ws-btn ws-btn--ghost" data-action="open-codex">${ICONS.codex}<span>Relic Codex</span></button>
       <div class="ws-pause__settings">
         <button type="button" class="ws-btn ws-btn--ghost" data-action="pause-mute"></button>
         <button type="button" class="ws-btn ws-btn--ghost" data-action="quality">Graphics: High</button>
@@ -418,6 +531,9 @@ export class GameUI {
 </section>
 
 <section class="ws-screen ws-modal ws-end" role="dialog" aria-modal="true" aria-labelledby="ws-end-title"></section>
+
+<section class="ws-screen ws-modal ws-meta ws-shrine" role="dialog" aria-modal="true" aria-labelledby="ws-shrine-title"></section>
+<section class="ws-screen ws-modal ws-meta ws-codex" role="dialog" aria-modal="true" aria-labelledby="ws-codex-title"></section>
 `;
   }
 
@@ -438,14 +554,16 @@ export class GameUI {
     }
     if (phase !== 'victory' && phase !== 'gameover') this.endSig = '';
     if (phase === 'playing' && (prev === 'title' || prev === 'gameover' || prev === 'victory')) {
-      this.resetHudCaches();
+      this.resetHudCaches(prev === 'victory');
+      this.runReward = null;
     }
+    if (this.modal && !MODAL_PHASES[this.modal].has(phase)) this.openModal(null);
     // Drop any keyboard focus left on a now-hidden control so Space/Enter never re-triggers it.
     const active = document.activeElement;
     if (active instanceof HTMLElement && this.root.contains(active)) active.blur();
   }
 
-  private resetHudCaches(): void {
+  private resetHudCaches(keepBossKills = false): void {
     this.heartCount = -1;
     this.lastStamina = -1;
     this.bossLag = 1;
@@ -456,6 +574,9 @@ export class GameUI {
     this.bannerEl.classList.remove('is-shown');
     this.weaponsSig = '';
     this.blessingsSig = '';
+    if (!keepBossKills) this.bossKills.clear();
+    this.dashReady = '';
+    this.dashFill = '';
   }
 
   private isArmed(ms: number): boolean {
@@ -529,6 +650,7 @@ export class GameUI {
       this.staminaState = state;
       this.staminaEl.dataset.state = state;
     }
+    this.updateDashButton(p.stamina, ratio);
 
     const lv = `${p.level}`;
     if (lv !== this.levelText) {
@@ -741,35 +863,53 @@ export class GameUI {
   /* ---------------------------------------------------------------- */
 
   private updateEndScreen(s: WorldSnapshot): void {
-    const sig = `${s.phase}#${s.player.kills}#${s.player.level}#${Math.floor(s.elapsed)}#${s.weapons.length}`;
+    const reward = this.runReward;
+    const rewardSig = reward ? `${reward.rupeesEarned}:${reward.totalRupees}:${reward.newCodexUnlocks.length}` : '-';
+    const sig = `${s.phase}#${s.player.kills}#${s.player.level}#${Math.floor(s.elapsed)}#${s.weapons.length}#${rewardSig}#${this.meta?.rupees ?? -1}#${this.meta?.codexUnlockedCount ?? -1}`;
     if (sig === this.endSig) return;
     this.endSig = sig;
     const victory = s.phase === 'victory';
     this.endEl.dataset.variant = victory ? 'victory' : 'defeat';
 
-    const weapons = [...s.weapons].sort((a, b) => b.totalDamage - a.totalDamage);
-    const maxDamage = Math.max(1, ...weapons.map((w) => w.totalDamage));
-    const totalDamage = weapons.reduce((sum, w) => sum + w.totalDamage, 0);
+    const elapsed = Number.isFinite(s.elapsed) ? Math.max(0, s.elapsed) : 0;
+    const dmgOf = (w: WeaponSlotState): number => (Number.isFinite(w.totalDamage) ? Math.max(0, w.totalDamage) : 0);
+    const weapons = [...s.weapons].sort((a, b) => dmgOf(b) - dmgOf(a));
+    const totalDamage = weapons.reduce((sum, w) => sum + dmgOf(w), 0);
+    const maxDamage = weapons.length ? dmgOf(weapons[0]) : 0;
     const rows = weapons
-      .map((w) => {
-        const pct = Math.max(2, (w.totalDamage / maxDamage) * 100);
-        const share = totalDamage > 0 ? Math.round((w.totalDamage / totalDamage) * 100) : 0;
+      .map((w, i) => {
+        const dmg = dmgOf(w);
+        const scale = maxDamage > 0 ? Math.max(dmg > 0 ? 0.02 : 0, dmg / maxDamage) : 0;
+        const share = totalDamage > 0 ? Math.round((dmg / totalDamage) * 100) : 0;
+        const dps = dmg / Math.max(1, elapsed);
         const name = w.evolved ? w.evolvedName || w.name : w.name;
-        return `<li class="ws-dmg${w.evolved ? ' is-evolved' : ''}">
+        const evoBadge = w.evolved ? '<span class="ws-dmg__evo">Evolved</span>' : '';
+        return `<li class="ws-dmg${w.evolved ? ' is-evolved' : ''}" style="--i:${i}">
   <span class="ws-dmg__icon">${weaponIcon(w.id)}</span>
   <span class="ws-dmg__main">
-    <span class="ws-dmg__name">${escapeHtml(name)} <em>LV ${w.level}</em></span>
-    <span class="ws-dmg__bar"><i style="transform:scaleX(${(pct / 100).toFixed(3)})"></i></span>
+    <span class="ws-dmg__name"><span class="ws-dmg__label">${escapeHtml(name)}</span>${evoBadge}<em>LV ${w.level}</em></span>
+    <span class="ws-dmg__bar"><i style="transform:scaleX(${scale.toFixed(3)})"></i></span>
   </span>
-  <span class="ws-dmg__val">${formatCompact(w.totalDamage)}<small>${share}%</small></span>
+  <span class="ws-dmg__val"><strong>${formatCompact(dmg)}</strong><small>${formatCompact(dps)} DPS · ${share}%</small></span>
 </li>`;
       })
       .join('');
 
-    const actions = victory
-      ? `<button type="button" class="ws-btn ws-btn--primary" data-action="endless"><span>Enter Endless Wilds</span><kbd>E</kbd></button>
-         <button type="button" class="ws-btn ws-btn--ghost" data-action="restart"><span>Play Again</span><kbd>Enter</kbd></button>`
-      : `<button type="button" class="ws-btn ws-btn--primary" data-action="restart">${ICONS.restart}<span>Rise Again</span><kbd>Enter</kbd></button>`;
+    const shrines = s.shrines.reduce((n, sh) => n + (sh.status === 'completed' ? 1 : 0), 0);
+    const bosses = Math.max(this.bossKills.size, victory ? 1 : 0);
+    const armed = this.isArmed(END_SCREEN_ARM_MS) ? '' : ' data-arming="true"';
+    const meta = this.meta;
+    const rupeeBadge = meta && meta.rupees > 0 ? `<span class="ws-pill ws-pill--rupee">${ICONS.rupee}<b>${formatNumber(meta.rupees)}</b></span>` : '';
+    const codexBadge = meta ? `<span class="ws-pill ws-pill--codex">${meta.codexUnlockedCount}/${meta.codexTotalCount}</span>` : '';
+    const actions = `
+      ${
+        victory
+          ? `<button type="button" class="ws-btn ws-btn--primary ws-end__wide" data-action="endless"><span>Endless Wilds</span><kbd>E</kbd></button>
+             <button type="button" class="ws-btn ws-btn--ghost ws-end__wide" data-action="restart">${ICONS.restart}<span>Play Again</span><kbd>Enter</kbd></button>`
+          : `<button type="button" class="ws-btn ws-btn--primary ws-end__wide" data-action="restart">${ICONS.restart}<span>Play Again</span><kbd>Enter</kbd></button>`
+      }
+      <button type="button" class="ws-btn ws-btn--ghost ws-btn--meta" data-action="open-shrine"><span class="ws-btn__glyph">${ICONS.shrine}</span><span>Shrine of Blessings</span>${rupeeBadge}</button>
+      <button type="button" class="ws-btn ws-btn--ghost ws-btn--meta" data-action="open-codex"><span class="ws-btn__glyph">${ICONS.codex}</span><span>Relic Codex</span>${codexBadge}</button>`;
 
     this.endEl.innerHTML = `
 <div class="ws-panel ws-end__panel">
@@ -780,17 +920,30 @@ export class GameUI {
     <p class="ws-end__sub">${victory ? 'The Ancient Warden has been vanquished' : 'Aelion kneels as the ancient song fades'}</p>
   </header>
   <dl class="ws-stats">
-    <div class="ws-stat">${ICONS.hourglass}<dt>Time Survived</dt><dd>${formatTime(s.elapsed)}</dd></div>
+    <div class="ws-stat">${ICONS.hourglass}<dt>Time Survived</dt><dd>${formatTime(elapsed)}</dd></div>
+    <div class="ws-stat">${ICONS.swords}<dt>Foes Felled</dt><dd>${formatCompact(s.player.kills)}</dd></div>
     <div class="ws-stat">${ICONS.spark}<dt>Level Reached</dt><dd>${s.player.level}</dd></div>
-    <div class="ws-stat">${ICONS.swords}<dt>Foes Vanquished</dt><dd>${formatCompact(s.player.kills)}</dd></div>
+    <div class="ws-stat">${ICONS.shrine}<dt>Shrines · Bosses</dt><dd>${shrines}<i>·</i>${bosses}</dd></div>
   </dl>
+  ${reward ? renderRunReward(reward, meta) : ''}
   ${
     rows
-      ? `<section class="ws-breakdown"><h3>Relic Damage</h3><ol>${rows}</ol></section>`
+      ? `<section class="ws-breakdown"><h3>Damage per Relic</h3><ol>${rows}</ol>
+         <p class="ws-breakdown__total">Total <b>${formatCompact(totalDamage)}</b> · ${formatCompact(totalDamage / Math.max(1, elapsed))} DPS</p></section>`
       : ''
   }
-  <div class="ws-end__actions">${actions}</div>
+  <div class="ws-end__actions"${armed}>${actions}</div>
 </div>`;
+    if (this.endArmTimer !== null) {
+      window.clearTimeout(this.endArmTimer);
+      this.endArmTimer = null;
+    }
+    if (armed) {
+      this.endArmTimer = window.setTimeout(() => {
+        this.endArmTimer = null;
+        this.endEl.querySelector('.ws-end__actions')?.removeAttribute('data-arming');
+      }, Math.max(0, END_SCREEN_ARM_MS - (performance.now() - this.phaseEnteredAt)));
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -801,6 +954,12 @@ export class GameUI {
     if (this.hidden) return;
     const target = event.target as HTMLElement | null;
     if (!target) return;
+    // Tapping the dimmed backdrop around a Shrine/Codex panel closes it.
+    if (this.modal && (target === this.shrineEl || target === this.codexEl)) {
+      this.callbacks.onUiSound?.('click');
+      this.openModal(null);
+      return;
+    }
     const card = target.closest<HTMLElement>('[data-choice-index]');
     if (card && this.root.contains(card)) {
       card.blur();
@@ -809,8 +968,11 @@ export class GameUI {
     }
     const btn = target.closest<HTMLElement>('[data-action]');
     if (!btn || !this.root.contains(btn)) return;
-    btn.blur();
-    this.runAction(btn.dataset.action ?? '');
+    if (btn instanceof HTMLButtonElement && btn.disabled) return;
+    const action = btn.dataset.action ?? '';
+    // Keep focus inside an open modal (tabs, purchases) for keyboard users.
+    if (!this.modal || action === 'close-modal') btn.blur();
+    this.runAction(action, btn);
   };
 
   private readonly onPointerOver = (event: PointerEvent): void => {
@@ -826,9 +988,38 @@ export class GameUI {
     this.callbacks.onUiSound?.('hover');
   };
 
-  private runAction(action: string): void {
+  private runAction(action: string, btn?: HTMLElement): void {
     const phase = this.phase;
+    if (this.modal && !action.startsWith('mute') && !MODAL_ACTIONS.has(action)) return;
     switch (action) {
+      case 'open-shrine':
+      case 'open-codex': {
+        const modal: MetaModal = action === 'open-shrine' ? 'shrine' : 'codex';
+        if (!phase || !MODAL_PHASES[modal].has(phase)) return;
+        if ((phase === 'victory' || phase === 'gameover') && !this.isArmed(END_SCREEN_ARM_MS)) return;
+        this.callbacks.onUiSound?.('click');
+        this.openModal(modal);
+        return;
+      }
+      case 'close-modal':
+        if (!this.modal) return;
+        this.callbacks.onUiSound?.('click');
+        this.openModal(null);
+        return;
+      case 'codex-tab': {
+        const tab = btn?.dataset.tab as CodexCategory | undefined;
+        if (this.modal !== 'codex' || !tab || tab === this.codexTab) return;
+        this.setCodexTab(tab, true);
+        return;
+      }
+      case 'buy-upgrade': {
+        const id = btn?.dataset.upgradeId as MetaUpgradeId | undefined;
+        if (this.modal === 'shrine' && id) this.buyUpgrade(id);
+        return;
+      }
+      case 'reset-upgrades':
+        if (this.modal === 'shrine') this.resetUpgrades();
+        return;
       case 'start':
         if (phase !== 'title') return;
         this.callbacks.onUiSound?.('confirm');
@@ -900,6 +1091,26 @@ export class GameUI {
       return;
     }
 
+    // An open Shrine/Codex modal swallows navigation keys: Esc closes it first.
+    if (this.modal) {
+      if (key === 'Escape') {
+        event.preventDefault();
+        if (!event.repeat) {
+          this.callbacks.onUiSound?.('click');
+          this.openModal(null);
+        }
+      } else if (this.modal === 'codex' && (key === 'ArrowLeft' || key === 'ArrowRight') && !event.repeat) {
+        event.preventDefault();
+        const idx = CODEX_TABS.findIndex((t) => t.id === this.codexTab);
+        const step = key === 'ArrowLeft' ? -1 : 1;
+        const next = CODEX_TABS[(idx + step + CODEX_TABS.length) % CODEX_TABS.length];
+        this.setCodexTab(next.id, true);
+      } else if (code === 'KeyP' || code === 'KeyE') {
+        event.preventDefault();
+      }
+      return;
+    }
+
     if (phase === 'levelup') {
       const digit =
         code === 'Digit1' || code === 'Numpad1' || key === '1'
@@ -944,6 +1155,156 @@ export class GameUI {
       this.runAction('endless');
     }
   };
+
+  /* ---------------------------------------------------------------- */
+  /* Meta progression: Shrine of Blessings & Relic Codex               */
+  /* ---------------------------------------------------------------- */
+
+  private renderTitleMeta(): void {
+    const meta = this.meta;
+    const sig = meta ? `${meta.rupees}|${meta.codexUnlockedCount}/${meta.codexTotalCount}` : '-';
+    if (sig === this.titleMetaSig) return;
+    const prevRupees = this.titleMetaSig.split('|')[0];
+    this.titleMetaSig = sig;
+    if (!meta) {
+      this.titleRupeeEl.hidden = true;
+      this.titleCodexEl.hidden = true;
+      return;
+    }
+    this.titleRupeeEl.hidden = meta.rupees <= 0;
+    this.titleRupeeEl.innerHTML = `${ICONS.rupee}<b>${formatNumber(meta.rupees)}</b>`;
+    if (prevRupees !== '' && prevRupees !== '-' && prevRupees !== String(meta.rupees)) {
+      this.retrigger(this.titleRupeeEl, 'is-bump');
+    }
+    this.titleCodexEl.hidden = false;
+    this.titleCodexEl.textContent = `${meta.codexUnlockedCount}/${meta.codexTotalCount}`;
+  }
+
+  private renderShrine(): void {
+    const now = performance.now();
+    const flash = this.purchaseFlash && now - this.purchaseFlash.at < PURCHASE_FLASH_MS ? this.purchaseFlash : null;
+    const focusedId = this.focusedUpgradeId();
+    this.shrineEl.innerHTML = renderShrinePanel(this.meta, {
+      canBuy: !!this.callbacks.onBuyMetaUpgrade,
+      canReset: !!this.callbacks.onResetMetaUpgrades,
+      resetArmed: now < this.resetArmedUntil,
+      flashId: flash?.id ?? null,
+      flashKind: flash?.kind ?? null,
+    });
+    if (focusedId) this.restoreFocus(`.ws-boon[data-upgrade-id="${focusedId}"] .ws-boon__buy`, this.shrineEl);
+  }
+
+  private renderCodex(): void {
+    this.codexEl.innerHTML = renderCodexPanel(this.meta, this.codexTab);
+  }
+
+  private setCodexTab(tab: CodexCategory, focusTab: boolean): void {
+    if (!CODEX_TABS.some((t) => t.id === tab)) return;
+    this.codexTab = tab;
+    this.callbacks.onUiSound?.('click');
+    if (this.modal !== 'codex') return;
+    this.renderCodex();
+    if (focusTab) this.restoreFocus(`.ws-codex__tab[data-tab="${tab}"]`, this.codexEl);
+  }
+
+  private focusModal(): void {
+    const host = this.modal === 'shrine' ? this.shrineEl : this.modal === 'codex' ? this.codexEl : null;
+    host?.scrollTo?.({ top: 0 });
+    const panel = host?.querySelector<HTMLElement>('.ws-meta__panel');
+    try {
+      panel?.focus({ preventScroll: true });
+    } catch {
+      panel?.focus();
+    }
+  }
+
+  private focusedUpgradeId(): string | null {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !this.shrineEl.contains(active)) return null;
+    return active.closest<HTMLElement>('[data-upgrade-id]')?.dataset.upgradeId ?? null;
+  }
+
+  private restoreFocus(selector: string, scope: HTMLElement): void {
+    const target = scope.querySelector<HTMLElement>(selector);
+    if (!target || (target instanceof HTMLButtonElement && target.disabled)) return;
+    try {
+      target.focus({ preventScroll: true });
+    } catch {
+      target.focus();
+    }
+  }
+
+  private buyUpgrade(id: MetaUpgradeId): void {
+    const view = this.meta?.upgrades.find((u) => u.id === id);
+    const buy = this.callbacks.onBuyMetaUpgrade;
+    if (!view || !buy || view.nextCost === null || view.rank >= view.maxRank) return;
+    this.disarmReset();
+    const ok = buy(id);
+    this.purchaseFlash = { id, kind: ok ? 'bought' : 'denied', at: performance.now() };
+    this.callbacks.onUiSound?.(ok ? 'confirm' : 'click');
+    // The host usually pushes a fresh MetaSnapshot synchronously; re-render either way
+    // so the glow (or the denied shake) lands on the newest card markup.
+    if (this.modal === 'shrine') this.renderShrine();
+    const purse = this.shrineEl.querySelector<HTMLElement>('.ws-shrine__purse');
+    if (ok && purse) this.retrigger(purse, 'is-spent');
+  }
+
+  private resetUpgrades(): void {
+    const reset = this.callbacks.onResetMetaUpgrades;
+    if (!reset || !this.meta || this.meta.totalSpentRupees <= 0) return;
+    if (performance.now() >= this.resetArmedUntil) {
+      // First tap arms the refund; a second tap within the window confirms it.
+      this.resetArmedUntil = performance.now() + RESET_ARM_MS;
+      this.callbacks.onUiSound?.('click');
+      if (this.resetTimer !== null) window.clearTimeout(this.resetTimer);
+      this.resetTimer = window.setTimeout(() => {
+        this.resetTimer = null;
+        this.resetArmedUntil = 0;
+        if (this.modal === 'shrine') this.renderShrine();
+      }, RESET_ARM_MS);
+      this.renderShrine();
+      this.restoreFocus('.ws-shrine__reset', this.shrineEl);
+      return;
+    }
+    this.disarmReset();
+    reset();
+    this.purchaseFlash = null;
+    this.callbacks.onUiSound?.('confirm');
+    if (this.modal === 'shrine') this.renderShrine();
+    const purse = this.shrineEl.querySelector<HTMLElement>('.ws-shrine__purse');
+    if (purse) this.retrigger(purse, 'is-refund');
+  }
+
+  private disarmReset(): void {
+    this.resetArmedUntil = 0;
+    if (this.resetTimer !== null) {
+      window.clearTimeout(this.resetTimer);
+      this.resetTimer = null;
+    }
+  }
+
+  private trackBossKills(s: WorldSnapshot): void {
+    for (const e of s.events) {
+      if (e.type !== 'boss_defeated') continue;
+      // Snapshots can be re-read within a frame; key on kind + position to dedupe.
+      this.bossKills.add(`${e.kind}@${e.x.toFixed(1)},${e.z.toFixed(1)}`);
+    }
+  }
+
+  private updateDashButton(stamina: number, ratio: number): void {
+    const btn = this.dashButtonEl;
+    if (!btn) return;
+    const ready = stamina >= DASH_STAMINA_COST ? 'true' : 'false';
+    if (ready !== this.dashReady) {
+      this.dashReady = ready;
+      btn.dataset.staminaReady = ready;
+    }
+    const fill = (Math.round(ratio * 24) / 24).toFixed(3);
+    if (fill !== this.dashFill) {
+      this.dashFill = fill;
+      btn.style.setProperty('--ws-stamina', fill);
+    }
+  }
 
   /* ---------------------------------------------------------------- */
   /* Helpers                                                           */

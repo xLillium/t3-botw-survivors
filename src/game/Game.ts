@@ -9,6 +9,8 @@ import { setGlobalClimaxRim } from '../utils/toonMaterial';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { GameplayEngine } from '../gameplay/GameplayEngine';
+import { MetaStore } from '../meta/MetaStore';
+import { ZERO_META_BONUSES, type MetaSnapshot, type MetaUpgradeId } from '../meta/types';
 import { getTerrainHeight, type InputIntent, type WorldSnapshot } from '../types/contracts';
 import { GameUI } from '../ui/GameUI';
 import { VfxSystem } from '../vfx/VfxSystem';
@@ -30,6 +32,8 @@ declare global {
       stepManual: (dt: number, input?: Partial<InputIntent>) => WorldSnapshot;
       chooseUpgradeIndex: (index: number) => boolean;
       setManualMode: (enabled: boolean) => void;
+      getMeta?: () => MetaSnapshot;
+      openModal?: (modal: 'shrine' | 'codex' | null) => void;
     };
   }
 }
@@ -63,6 +67,8 @@ export class Game {
   private readonly tmpHeroHead = new THREE.Vector3();
 
   private readonly engine = new GameplayEngine(0x57494c44);
+  private readonly meta = new MetaStore();
+  private runActive = false;
   private readonly world: BotwWorld;
   private readonly enemyPool: EnemyVisualPool;
   private readonly pickupPool: PickupVisualPool;
@@ -140,6 +146,7 @@ export class Game {
         this.sound.unlock();
         this.engine.chooseUpgrade(choiceId);
         this.snapshot = this.engine.getSnapshot();
+        this.processMetaProgress(this.snapshot);
         this.ui.update(this.snapshot);
       },
       onTogglePause: () => {
@@ -151,6 +158,8 @@ export class Game {
       },
       onContinueEndless: () => {
         this.sound.unlock();
+        this.ui.setRunReward(null);
+        this.runActive = this.explicitSeed === null;
         this.engine.continueEndless();
         this.snapshot = this.engine.getSnapshot();
         this.ui.update(this.snapshot);
@@ -162,9 +171,28 @@ export class Game {
         this.sound.setMuted(nextMuted);
         return nextMuted;
       },
+      onBuyMetaUpgrade: (id: MetaUpgradeId) => {
+        this.sound.unlock();
+        const ok = this.meta.buyUpgrade(id);
+        if (ok) {
+          this.syncMetaBonuses();
+          this.ui.setMetaSnapshot(this.meta.getSnapshot());
+        }
+        return ok;
+      },
+      onResetMetaUpgrades: () => {
+        this.sound.unlock();
+        const refunded = this.meta.resetUpgrades();
+        if (refunded > 0) {
+          this.syncMetaBonuses();
+          this.ui.setMetaSnapshot(this.meta.getSnapshot());
+        }
+      },
       onOpenHeroShowcase: options.onOpenHeroShowcase,
       onUiSound: (kind) => this.sound.playUi(kind),
     });
+    this.syncMetaBonuses();
+    this.ui.setMetaSnapshot(this.meta.getSnapshot());
     this.ui.setQuality(this.qualityLevel);
     this.ui.setMuted(this.sound.isMuted());
 
@@ -205,19 +233,42 @@ export class Game {
     window.__WILDSONG_DEBUG__ = undefined;
   }
 
+  private syncMetaBonuses(): void {
+    this.engine.setMetaBonuses(this.explicitSeed === null ? this.meta.getBonuses() : ZERO_META_BONUSES);
+  }
+
+  private processMetaProgress(snap: WorldSnapshot): void {
+    if (!this.runActive) return;
+    if (snap.phase === 'playing' || snap.phase === 'levelup') {
+      const unlocks = this.meta.recordRunTick(snap);
+      if (unlocks.length > 0) this.ui.setMetaSnapshot(this.meta.getSnapshot());
+    } else if (snap.phase === 'victory' || snap.phase === 'gameover') {
+      const reward = this.meta.finalizeRun(snap);
+      this.runActive = false;
+      this.ui.setRunReward(reward);
+      this.ui.setMetaSnapshot(this.meta.getSnapshot());
+    }
+  }
+
   private startNewRun(): void {
     this.input.clearInputs();
+    this.ui.openModal(null);
+    this.ui.setRunReward(null);
     if (this.explicitSeed === null) {
       this.activeSeed = (Date.now() ^ Math.floor(performance.now() * 1000)) >>> 0;
     } else {
       this.activeSeed = this.explicitSeed >>> 0;
     }
+    this.syncMetaBonuses();
+    this.runActive = this.explicitSeed === null;
+    if (this.runActive) this.meta.beginRun();
     this.engine.reset(this.activeSeed);
     this.sound.setSeed(this.activeSeed);
     this.engine.startRun();
     this.vfx.reset();
     this.heroAnimator.reset();
     this.snapshot = this.engine.getSnapshot();
+    this.processMetaProgress(this.snapshot);
     this.world.syncObstacles(this.snapshot.obstacles);
     this.smoothFacing = this.snapshot.player.facingAngle;
     this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z);
@@ -241,12 +292,19 @@ export class Game {
 
     this.wallElapsed += delta;
 
-    this.input.readMovement(this.moveVec);
-    this.inputIntent.moveX = this.moveVec.x;
-    this.inputIntent.moveZ = this.moveVec.y;
-    this.inputIntent.dashPressed = this.input.isDashHeld();
+    if (this.ui.isModalOpen()) {
+      this.inputIntent.moveX = 0;
+      this.inputIntent.moveZ = 0;
+      this.inputIntent.dashPressed = false;
+    } else {
+      this.input.readMovement(this.moveVec);
+      this.inputIntent.moveX = this.moveVec.x;
+      this.inputIntent.moveZ = this.moveVec.y;
+      this.inputIntent.dashPressed = this.input.isDashHeld();
+    }
 
     this.snapshot = this.engine.step(delta, this.inputIntent);
+    this.processMetaProgress(this.snapshot);
     this.syncVisuals(delta, this.snapshot);
     this.sound.processEvents(this.snapshot.events);
     this.sound.update(delta, this.snapshot);
@@ -339,6 +397,9 @@ export class Game {
     const applyState = (
       state: 'title' | 'playing' | 'levelup' | 'boss' | 'victory' | 'gameover',
     ): WorldSnapshot => {
+      this.runActive = false;
+      this.ui.openModal(null);
+      this.ui.setRunReward(null);
       this.vfx.reset();
       this.heroAnimator.reset();
       this.snapshot = this.engine.forceTestState(state);
@@ -362,6 +423,8 @@ export class Game {
       setManualMode: (enabled: boolean) => {
         this.manualMode = enabled;
       },
+      getMeta: () => this.meta.getSnapshot(),
+      openModal: (modal) => this.ui.openModal(modal),
       chooseUpgradeIndex: (index: number) => {
         const choice = this.snapshot.upgradeChoices[index];
         if (!choice) return false;
@@ -388,6 +451,8 @@ export class Game {
       seed: (value: number) => {
         this.explicitSeed = value >>> 0;
         this.activeSeed = this.explicitSeed;
+        this.runActive = false;
+        this.syncMetaBonuses();
         this.engine.reset(this.activeSeed);
         this.sound.setSeed(this.activeSeed);
         this.snapshot = this.engine.getSnapshot();

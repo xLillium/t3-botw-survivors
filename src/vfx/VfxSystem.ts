@@ -1795,8 +1795,8 @@ export class VfxSystem {
       this.dashTrailCooldown = 0;
     }
 
-    // 3. Active projectiles + enemy status auras (+ end-of-life choreography)
-    this.updateProjectiles(stepDt, animTime, snapshot.projectiles, snapshot.enemies, reducedMotion);
+    // 3. Active projectiles + enemy/hero status auras (+ end-of-life choreography)
+    this.updateProjectiles(stepDt, animTime, snapshot.projectiles, snapshot.enemies, Boolean(snapshot.player.windShield), reducedMotion);
 
     // 4. Transient pools + batches
     this.strips.finish(stepDt, this.seed, animTime, reducedMotion);
@@ -1990,6 +1990,7 @@ export class VfxSystem {
     animTime: number,
     projectiles: ProjectileSnapshot[],
     enemies: EnemySnapshot[],
+    hasWindShield: boolean,
     reducedMotion: boolean,
   ): void {
     let slashIdx = 0;
@@ -2144,6 +2145,18 @@ export class VfxSystem {
           break;
         }
 
+        case 'wind_shard': {
+          this.renderWindShard(pr);
+          break;
+        }
+
+        case 'zephyr_cyclone': {
+          const slot = this.cycloneProjPool[cycloneIdx++];
+          if (!slot) break;
+          this.renderZephyrCyclone(slot, pr, groundY, animTime, emit);
+          break;
+        }
+
         case 'enemy_orb': {
           this.renderEnemyOrb(pr);
           break;
@@ -2155,6 +2168,21 @@ export class VfxSystem {
     for (let i = cycloneIdx; i < this.cycloneProjPool.length; i++) this.cycloneProjPool[i].group.visible = false;
 
     this.renderEnemyStatusAuras(enemies, animTime, emit);
+    if (hasWindShield) {
+      // Zephyr Dominion protective wind shield hugging Aelion (BotW Daruk/Revali wind barrier)
+      const pulse = 1 + 0.05 * Math.sin(animTime * 6.5);
+      this.dummyObj.position.set(this.px, this.py + 0.98, this.pz);
+      this.dummyObj.rotation.set(0, animTime * 1.4, 0);
+      this.dummyObj.scale.setScalar(2.65 * pulse);
+      this.dummyObj.updateMatrix();
+      this.pushGlow(C_PULSE_WALL_EVO, 1.35);
+
+      this.dummyObj.position.set(this.px, this.py + 0.92, this.pz);
+      this.dummyObj.rotation.set(0.32, animTime * 2.8, 0.18);
+      this.dummyObj.scale.setScalar(1.38 * pulse);
+      this.dummyObj.updateMatrix();
+      this.pushRune(R_BRAID, 0.5, animTime * 0.8, 0.85, C_PULSE_WALL, 1.65);
+    }
     this.updateSocketCharges(stepDt);
     commitInstances(this.boomerangMesh, this.boomIdx);
     commitInstances(this.chakramMesh, this.chakramIdx);
@@ -2667,6 +2695,19 @@ export class VfxSystem {
           this.tmpColor.copy(C_LANCE_GOLD).multiplyScalar(1.3);
           this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
           this.arrowIdx++;
+        }
+      }
+      // Gale Pulse Lv3+ Updraft: emerald wind updraft vortex under airborne enemies (+30% damage vulnerability)
+      if ((e.airborneTimer ?? 0) > 0) {
+        this.dummyObj.position.set(e.x, gy + 0.08, e.z);
+        this.dummyObj.rotation.set(0, animTime * 4.5 + e.id, 0);
+        this.dummyObj.scale.setScalar(Math.max(0.95, e.radius * 1.75));
+        this.dummyObj.updateMatrix();
+        this.pushRune(R_WAKE, 0.72, animTime * 0.9, 0.92, C_PULSE_WALL_EVO, 1.9);
+        if (emit && !this.curReduced && (i & 1) === 0) {
+          const g = this.glints.spawn(G_LEAF, e.x + (this.rng() - 0.5) * 0.7, gy + 0.5, e.z + (this.rng() - 0.5) * 0.7, 0.36, 0.16, 0.28, C_PULSE_WALL_EVO, 1.8);
+          g.vy = 3.8;
+          g.spin = 9;
         }
       }
     }
@@ -3233,6 +3274,99 @@ export class VfxSystem {
     }
   }
 
+  private renderWindShard(pr: ProjectileSnapshot): void {
+    const groundY = this.curGround;
+    const y = groundY + 0.88;
+    const fade = 1 - smoothstep(0.75, 1, this.curLife);
+    if (this.arrowIdx < MAX_SKYFALL_ARROWS) {
+      this.tmpDir.set(Math.sin(pr.angle), 0, Math.cos(pr.angle)).normalize();
+      this.tmpNegDir.copy(this.tmpDir).negate();
+      this.tmpQuat.setFromUnitVectors(this.upAxis, this.tmpNegDir);
+      this.dummyObj.position.set(pr.x, y, pr.z);
+      this.dummyObj.quaternion.copy(this.tmpQuat);
+      const s = 0.82 * fade;
+      this.dummyObj.scale.set(s * 0.95, s * 0.9, s * 0.95);
+      this.dummyObj.updateMatrix();
+      this.skyfallLanceMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
+      this.tmpColor.copy(pr.evolved ? C_PULSE_WALL_EVO : C_PULSE_WALL).multiplyScalar(2.5);
+      this.skyfallLanceMesh.setColorAt(this.arrowIdx, this.tmpColor);
+
+      this.dummyObj.scale.set(s * 0.7, s * 0.6, s * 0.7);
+      this.dummyObj.updateMatrix();
+      this.skyfallStreakMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
+      this.tmpColor.copy(C_SLASH_BODY).multiplyScalar(1.4);
+      this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
+      this.arrowIdx++;
+    }
+    this.strips.trail(pr, y, pr.evolved, this.curReduced);
+    if (this.curEmit && !this.curReduced) {
+      this.glints.spawn(G_LEAF, pr.x, y, pr.z, 0.36, 0.12, 0.18, C_PULSE_WALL_EVO, 2.0).rot = pr.angle;
+    }
+  }
+
+  private renderZephyrCyclone(
+    slot: CycloneProjectileSlot,
+    pr: ProjectileSnapshot,
+    groundY: number,
+    animTime: number,
+    emit: boolean,
+  ): void {
+    const rad = Math.max(2.4, pr.radius);
+    slot.group.visible = true;
+    slot.group.position.set(pr.x, groundY + 0.04, pr.z);
+    slot.group.scale.set(rad, 1, rad);
+    slot.outerRibbon.scale.y = 0.95;
+    slot.innerRibbon.scale.y = 1.15;
+    slot.outerRibbon.rotation.y = animTime * 7.2;
+    slot.innerRibbon.rotation.y = -animTime * 9.5;
+
+    // Subtle translucent perimeter gust wall so Aelion stays 100% readable inside
+    slot.wallMesh.scale.set(1.0, 0.95, 1.0);
+    const wm = slot.wallMat.uniforms;
+    wm.uProgress.value = 0.38 + 0.08 * Math.sin(animTime * 3.5);
+    wm.uTime.value = animTime * 1.4;
+    wm.uIntensity.value = 0.95;
+    wm.uDensity.value = 12;
+    (wm.uColor.value as THREE.Color).copy(C_PULSE_WALL_EVO);
+    (wm.uCoreColor.value as THREE.Color).copy(C_PULSE_GOLD);
+
+    slot.innerWallMesh.scale.set(0.76, 0.65, 0.76);
+    const iw = slot.innerWallMat.uniforms;
+    iw.uProgress.value = 0.45;
+    iw.uTime.value = -animTime * 1.7;
+    iw.uIntensity.value = 0.75;
+    iw.uDensity.value = 9;
+    (iw.uColor.value as THREE.Color).copy(C_PULSE_WALL);
+
+    // Perimeter emerald-gold wind rune ring on the ground
+    this.dummyObj.position.set(pr.x, groundY + 0.06, pr.z);
+    this.dummyObj.rotation.set(0, animTime * 0.85, 0);
+    this.dummyObj.scale.setScalar(rad * 0.98);
+    this.dummyObj.updateMatrix();
+    this.pushRune(R_RING, 0.5, animTime * 0.5, 0.65, C_PULSE_WALL_EVO, 1.45);
+
+    if (emit && !this.curReduced) {
+      for (let k = 0; k < 2; k++) {
+        const a = animTime * 4.5 + k * Math.PI + this.rng() * 0.5;
+        const g = this.glints.spawn(
+          G_LEAF,
+          pr.x + Math.cos(a) * rad * 0.95,
+          groundY + 0.3 + this.rng() * 0.9,
+          pr.z + Math.sin(a) * rad * 0.95,
+          0.36,
+          0.18,
+          0.3,
+          k === 0 ? C_PULSE_WALL_EVO : C_PULSE_GOLD,
+          1.5,
+        );
+        g.vx = -Math.sin(a) * 5.2;
+        g.vz = Math.cos(a) * 5.2;
+        g.vy = 1.2;
+        g.spin = 8;
+      }
+    }
+  }
+
   private onProjectileEnded(
     kind: number,
     x: number,
@@ -3751,6 +3885,45 @@ export class VfxSystem {
       case 'divine_barrage': {
         this.opticalCallback?.('shrine', ev.x, ev.z, 0.72);
         this.spawnShockRing(ev.x, ev.z, 0.6, rad * 1.15, 0.52, '#ffe26a', false, 0.08, 0, RS_SHOCK, 1.85);
+        break;
+      }
+      case 'echo_ring': {
+        this.spawnShockRing(ev.x, ev.z, 0.4, rad * 1.12, 0.36, ev.evolved ? '#b8ff85' : '#6cf5d8', false, 0.1, 0, RS_CHIME, 1.45);
+        break;
+      }
+      case 'updraft': {
+        this.spawnShockRing(ev.x, ev.z, Math.max(0.8, rad * 0.7), rad * 1.15, 0.35, '#9dff7a', false, 0.18, 1.6, RS_HALO, 1.45);
+        break;
+      }
+      case 'return_to_sender': {
+        this.glints.spawn(G_FLASH, ev.x, y + 0.15, ev.z, 0.55, 1.6, 0.12, C_PULSE_WALL_EVO, 2.5);
+        this.glints.spawn(G_STAR, ev.x, y + 0.15, ev.z, 1.4, 0.25, 0.18, C_WHITE, 2.4).rot = ang;
+        this.spawnShockRing(ev.x, ev.z, 0.2, 1.8, 0.25, '#7affb8', false, 0.85, 0, RS_CHIME, 1.6);
+        if (!reducedMotion) this.spawnSparkBurst(ev.x, y + 0.15, ev.z, 8, 5.8, 2.2, -5, 0.3, '#88ffce', 2.0);
+        break;
+      }
+      case 'second_wind': {
+        // Lush BotW emerald-gold healing breeze rising around Aelion!
+        this.spawnShockRing(ev.x, ev.z, 0.4, 2.4, 0.48, '#6cf598', true, 0.25, 1.4, RS_CHIME, 1.75);
+        this.spawnShockRing(ev.x, ev.z, 0.3, 1.9, 0.52, '#ffe47a', true, 0.55, 1.8, RS_HALO, 1.45, 0.08);
+        this.spawnFlashLight(ev.x, gy + 1.5, ev.z, '#6cf598', 4.0, 0.4);
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * TAU;
+          const g = this.glints.spawn(G_STAR, Math.cos(a) * 1.1, 0.5 + (i % 2) * 0.4, Math.sin(a) * 1.1, 0.56, 0.14, 0.48, i % 2 === 0 ? C_PULSE_WALL_EVO : C_PULSE_GOLD, 2.1);
+          g.follow = true;
+          g.vy = 2.6;
+        }
+        break;
+      }
+      case 'wind_shield_gain': {
+        this.spawnShockRing(ev.x, ev.z, 2.0, 0.8, 0.28, '#8effa8', true, 0.85, 0, RS_SUCTION, 1.55);
+        break;
+      }
+      case 'wind_shield_absorb': {
+        this.opticalCallback?.('bubble_lens', ev.x, ev.z, 0.55);
+        this.spawnShockRing(ev.x, ev.z, 0.5, 3.2, 0.36, '#8effa8', true, 0.85, 0, RS_SHOCK, 1.9);
+        this.glints.spawn(G_FLASH, ev.x, gy + 1.0, ev.z, 0.8, 2.4, 0.16, C_PULSE_WALL_EVO, 2.7);
+        if (!reducedMotion) this.spawnSparkBurst(ev.x, gy + 0.9, ev.z, 14, 7.2, 3.4, -6, 0.4, '#b8ff9a', 2.1);
         break;
       }
       default:

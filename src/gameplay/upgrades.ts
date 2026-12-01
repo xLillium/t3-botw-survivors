@@ -98,6 +98,14 @@ export const weaponRankDescriptions: Partial<
     evolution:
       'EVOLVE: Divine Barrage - a sky rune circle pulls nearby foes together for 1 s, then rains 12 arrows on them.',
   },
+  gale_pulse: {
+    2: 'NEW: Echo Ring - a smaller second wind ring follows 0.4 s after each pulse.',
+    3: 'NEW: Updraft - launches enemies at the ring edge airborne for 0.6 s (+30% damage taken).',
+    4: 'NEW: Return to Sender - reflects enemy projectiles back at enemies as wind shards.',
+    5: 'NEW: Second Wind - a pulse hitting 8 or more enemies restores health.',
+    evolution:
+      'EVOLVE: Zephyr Dominion - permanent push-back cyclone, pulses grow with max HP, and each pulse grants a wind shield.',
+  },
 };
 
 export function describeWeaponUpgrade(

@@ -861,3 +861,98 @@ test('skyfall_arrows levels unlock Marked Prey, Rain Line, Shatterfall, Sky Pin,
     assert.ok(sawBarrage && maxArrows >= 12, 'Divine Barrage should rain 12 arrows onto the group');
   }
 });
+
+test('gale_pulse levels unlock Echo Ring, Updraft, Return to Sender, Second Wind, and Zephyr Dominion', () => {
+  // Lv2 Echo Ring: smaller second ring follows 0.4 s after each pulse
+  {
+    const { engine, world } = fixture(71);
+    world.weapons = [weaponSlot('gale_pulse', 2)];
+    const events = run(engine, 0.6);
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'echo_ring'));
+  }
+
+  // Lv3 Updraft: enemies at ring edge launch airborne for 0.6 s and take +30% damage from every weapon
+  {
+    const { engine, world, sim } = fixture(72);
+    world.weapons = [weaponSlot('gale_pulse', 3)];
+    const foe = spawn(engine, 'lizal', 4.6);
+    foe.hp = foe.maxHp = 1000;
+    run(engine, 0.55);
+    assert.ok((foe.airborneTimer ?? 0) > 0, 'Lv3 Updraft should launch edge enemy airborne');
+    const hpBeforeAir = foe.hp;
+    sim.hit(foe, 100, undefined, 0);
+    const airDamage = hpBeforeAir - foe.hp;
+    foe.airborneTimer = 0;
+    const hpBeforeGround = foe.hp;
+    sim.hit(foe, 100, undefined, 0);
+    const groundDamage = hpBeforeGround - foe.hp;
+    assert.equal(airDamage, 130, 'Airborne enemies should take +30% damage from every weapon');
+    assert.equal(groundDamage, 100);
+  }
+
+  // Lv4 Return to Sender: enemy projectiles caught by the ring reflect back as wind shards
+  {
+    const { engine, world, sim } = fixture(73);
+    world.weapons = [weaponSlot('gale_pulse', 4)];
+    const foe = spawn(engine, 'boko', 7.0);
+    foe.hp = foe.maxHp = 500;
+    world.projectiles.push({
+      id: sim.nextId++,
+      kind: 'enemy_orb',
+      x: 0,
+      y: 0.9,
+      z: 2.2,
+      vx: 0,
+      vy: 0,
+      vz: -4,
+      angle: 0,
+      radius: 0.4,
+      age: 0,
+      duration: 4,
+      evolved: false,
+      fromEnemy: true,
+    });
+    let sawShard = false;
+    for (let i = 0; i < 45; i++) {
+      const snap = engine.step(frame, idle);
+      if (snap.projectiles.some((p) => p.kind === 'wind_shard')) sawShard = true;
+    }
+    assert.ok(sawShard, 'Lv4 Return to Sender should reflect enemy orb as wind_shard');
+    assert.ok(foe.hp < 500, 'Reflected wind shard should damage enemy');
+  }
+
+  // Lv5 Second Wind: hitting 8 or more enemies restores health
+  {
+    const { engine, world } = fixture(74);
+    world.weapons = [weaponSlot('gale_pulse', 5)];
+    world.player.hp = 60;
+    for (let i = 0; i < 10; i++) {
+      const f = engine['waves'].spawn(engine['sim'], 'boko', 3.2, (i / 10) * Math.PI * 2);
+      f.hp = f.maxHp = 500;
+    }
+    const events = run(engine, 0.55);
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'second_wind'));
+    assert.ok(world.player.hp > 60, 'Lv5 Second Wind should restore health when hitting >= 8 foes');
+  }
+
+  // Evolution Zephyr Dominion: permanent push-back cyclone, pulses grow with max HP, grants hit-absorbing wind shield
+  {
+    const { engine, world, sim } = fixture(75);
+    const slot = weaponSlot('gale_pulse', 5);
+    slot.evolved = true;
+    world.weapons = [slot];
+    world.player.maxHp = 220;
+    world.player.hp = 220;
+    const foe = spawn(engine, 'boko', 2.0);
+    foe.hp = foe.maxHp = 1000;
+    const snap = engine.step(frame, idle);
+    assert.ok(snap.projectiles.some((p) => p.kind === 'zephyr_cyclone'), 'Zephyr Dominion should spawn permanent cyclone');
+    assert.equal(snap.player.windShield, true, 'Zephyr Dominion pulse should grant wind shield');
+    const castEv = snap.events.find((e) => e.type === 'weapon_cast' && e.weaponId === 'gale_pulse');
+    assert.ok(castEv && castEv.type === 'weapon_cast' && castEv.radius > 12, 'Zephyr Dominion pulse should grow with max HP');
+    // Wind shield absorbs one hit completely
+    sim.hurt(40, foe);
+    assert.equal(world.player.hp, 220, 'Wind shield should absorb one hit without losing HP');
+    assert.equal(world.player.windShield, false, 'Wind shield should be consumed after absorbing a hit');
+  }
+});

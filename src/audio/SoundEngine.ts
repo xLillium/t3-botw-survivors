@@ -1127,6 +1127,29 @@ export class SoundEngine {
       case 'divine_barrage':
         [86, 88, 90, 93, 98].forEach((m, i) => this.bell(g, m, t + i * 0.05, 0.35, out, 0.9));
         break;
+      case 'echo_ring':
+        this.noise(g, { t, attack: 0.04, release: 0.32, peak: 0.14, out, filter: 'bandpass', freq: 920, freqEnd: 3400, q: 1.3 });
+        this.tone(g, { freq: 240, freqEnd: 460, t, attack: 0.02, release: 0.24, peak: 0.05, out });
+        break;
+      case 'updraft':
+        this.noise(g, { t, attack: 0.02, release: 0.28, peak: 0.16, out, filter: 'bandpass', freq: 700, freqEnd: 4200, q: 1.8 });
+        this.tone(g, { freq: 380, freqEnd: 980, t, attack: 0.015, release: 0.22, peak: 0.055, out });
+        break;
+      case 'return_to_sender':
+        this.chime(g, mtof(90), t, 0.065, out, 0.32);
+        this.noise(g, { t, attack: 0.005, release: 0.16, peak: 0.16, out, filter: 'bandpass', freq: 1800, freqEnd: 5600, q: 1.9 });
+        break;
+      case 'second_wind':
+        [74, 78, 81, 86].forEach((m, i) => this.chime(g, mtof(m), t + i * 0.045, 0.06, out, 0.55));
+        this.ocarina(g, 81, t + 0.06, 0.35, 0.65, g.reverbIn);
+        break;
+      case 'wind_shield_gain':
+        this.chime(g, mtof(83), t, 0.045, g.reverbIn, 0.55);
+        break;
+      case 'wind_shield_absorb':
+        this.chime(g, mtof(93), t, 0.08, out, 0.45);
+        this.noise(g, { t, attack: 0.005, release: 0.28, peak: 0.22, out, filter: 'bandpass', freq: 1200, freqEnd: 4800, q: 1.1 });
+        break;
       default:
         break;
     }

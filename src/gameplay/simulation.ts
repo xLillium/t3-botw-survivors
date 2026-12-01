@@ -119,6 +119,22 @@ export class Simulation {
     const w = this.world,
       p = w.player;
     if (p.invulnTimer > 0 || w.phase !== 'playing') return;
+    // Zephyr Dominion wind shield absorbs one hit completely
+    if (p.windShield) {
+      p.windShield = false;
+      p.invulnTimer = 0.55;
+      w.cameraTrauma = Math.max(0.28, w.cameraTrauma);
+      w.events.push({
+        type: 'weapon_ability',
+        weaponId: 'gale_pulse',
+        ability: 'wind_shield_absorb',
+        x: p.x,
+        z: p.z,
+        radius: 2.8,
+        evolved: true,
+      });
+      return;
+    }
     p.hp = Math.max(0, p.hp - amount);
     p.hurtTimer = 0.25;
     p.invulnTimer = 0.85;
@@ -148,7 +164,9 @@ export class Simulation {
     const critChance = critChanceOverride ?? 0.09;
     const crit = !!slot && this.random() < critChance;
     const power = slot ? (1 + 0.14 * rank(w, 'hylian_whetstone')) * this.metaBonuses.damageMultiplier : 1;
-    const damage = Math.round(base * power * (crit ? 1.8 : 1));
+    // Gale Pulse Lv3 Updraft: airborne enemies take +30% damage from every weapon
+    const airborneMult = (enemy.airborneTimer ?? 0) > 0 ? 1.3 : 1;
+    const damage = Math.round(base * power * airborneMult * (crit ? 1.8 : 1));
     if (slot) {
       slot.totalDamage += Math.min(damage, enemy.hp);
       w.events.push({

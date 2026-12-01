@@ -55,6 +55,9 @@ interface Flight {
   seekerStart?: Vec2;
   seekerEnd?: Vec2;
   chainDepth?: number;
+  pulseHitCount?: number;
+  didSecondWind?: boolean;
+  isEcho?: boolean;
 }
 
 export class Arsenal {
@@ -76,6 +79,13 @@ export class Arsenal {
   private seekerCooldown = 1.4;
   private skyfallCastCount = 0;
   private lastMarkedPreyId = -1;
+  private pendingEchoRings: Array<{
+    delay: number;
+    slot: WeaponSlotState;
+    reach: number;
+    damage: number;
+    evolved: boolean;
+  }> = [];
 
   private spawnCuttingGust(sim: Simulation, slot: WeaponSlotState, at: Vec2, baseDamage: number) {
     const w = sim.world;
@@ -119,6 +129,60 @@ export class Arsenal {
       z: at.z,
       radius,
       evolved: true,
+    });
+  }
+
+  private spawnWindShard(
+    sim: Simulation,
+    slot: WeaponSlotState,
+    orb: ProjectileSnapshot,
+    damage: number,
+    scale: number,
+    evolved: boolean,
+  ) {
+    const w = sim.world;
+    const target = w.enemies
+      .filter((e) => e.hp > 0 && distance(orb, e) < 20)
+      .sort((a, b) => distance(orb, a) - distance(orb, b))[0];
+    const angle = target ? bearing(orb, target) : Math.atan2(-orb.vx, -orb.vz);
+    const speed = 18.5;
+    const id = sim.nextId++;
+    w.projectiles.push({
+      id,
+      kind: 'wind_shard',
+      x: orb.x,
+      y: 0.9,
+      z: orb.z,
+      vx: Math.sin(angle) * speed,
+      vy: 0,
+      vz: Math.cos(angle) * speed,
+      angle,
+      radius: 0.72 * scale,
+      age: 0,
+      duration: 0.85,
+      evolved,
+      fromEnemy: false,
+    });
+    this.flights.set(id, {
+      slot,
+      origin: { x: orb.x, z: orb.z },
+      target: { x: orb.x + Math.sin(angle) * speed * 0.85, z: orb.z + Math.cos(angle) * speed * 0.85 },
+      direction: angle,
+      phase: 0,
+      reach: speed * 0.85,
+      damage,
+      contacts: new Map(),
+      level: slot.level,
+    });
+    w.events.push({
+      type: 'weapon_ability',
+      weaponId: 'gale_pulse',
+      ability: 'return_to_sender',
+      x: orb.x,
+      z: orb.z,
+      angle,
+      radius: 1.4,
+      evolved,
     });
   }
 
@@ -408,8 +472,101 @@ export class Arsenal {
     const galeSlot = w.weapons.find((s) => s.id === 'gale_blade');
     const boomSlot = w.weapons.find((s) => s.id === 'rune_boomerang');
     const skySlot = w.weapons.find((s) => s.id === 'skyfall_arrows');
+    const pulseSlot = w.weapons.find((s) => s.id === 'gale_pulse');
     const scale = 1 + 0.09 * rank(w, 'echo_prism');
     const dashJustStarted = p.isDashing && !this.wasDashing;
+
+    // Gale Pulse Lv2+ Echo Ring delayed spawns (0.4 s after primary pulse)
+    for (let i = this.pendingEchoRings.length - 1; i >= 0; i--) {
+      const echo = this.pendingEchoRings[i];
+      echo.delay -= dt;
+      if (echo.delay <= 0) {
+        this.pendingEchoRings.splice(i, 1);
+        const id = sim.nextId++;
+        w.projectiles.push({
+          id,
+          kind: 'gale_pulse',
+          x: p.x,
+          y: 1,
+          z: p.z,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          angle: 0,
+          radius: 0,
+          age: 0,
+          duration: 0.42,
+          evolved: echo.evolved,
+          fromEnemy: false,
+        });
+        this.flights.set(id, {
+          slot: echo.slot,
+          origin: { x: p.x, z: p.z },
+          target: { x: p.x, z: p.z },
+          direction: 0,
+          phase: 0,
+          reach: echo.reach,
+          damage: echo.damage,
+          contacts: new Map(),
+          level: echo.slot.level,
+          pulseHitCount: 0,
+          didSecondWind: false,
+          isEcho: true,
+        });
+        w.events.push({
+          type: 'weapon_ability',
+          weaponId: 'gale_pulse',
+          ability: 'echo_ring',
+          x: p.x,
+          z: p.z,
+          radius: echo.reach,
+          evolved: echo.evolved,
+        });
+      }
+    }
+
+    // Evolution Zephyr Dominion: maintain a permanent push-back cyclone around Aelion
+    if (pulseSlot?.evolved) {
+      const hpBonus = Math.max(0, (p.maxHp - 100) / 100) * 0.35;
+      const cycR = 3.15 * (1 + hpBonus * 0.42) * scale;
+      let cyc = w.projectiles.find((s) => s.kind === 'zephyr_cyclone');
+      if (!cyc) {
+        const id = sim.nextId++;
+        const baseDmg = 17 * (1 + 0.16 * (pulseSlot.level - 1)) * 1.42;
+        cyc = {
+          id,
+          kind: 'zephyr_cyclone',
+          x: p.x,
+          y: 0.5,
+          z: p.z,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          angle: 0,
+          radius: cycR,
+          age: 0,
+          duration: 999999,
+          evolved: true,
+          fromEnemy: false,
+        };
+        w.projectiles.push(cyc);
+        this.flights.set(id, {
+          slot: pulseSlot,
+          origin: { x: p.x, z: p.z },
+          target: { x: p.x, z: p.z },
+          direction: 0,
+          phase: 0,
+          reach: cycR,
+          damage: baseDmg * 0.28,
+          contacts: new Map(),
+          level: pulseSlot.level,
+        });
+      } else {
+        cyc.radius = cycR;
+        const fl = this.flights.get(cyc.id);
+        if (fl) fl.reach = cycR;
+      }
+    }
 
     // Skyfall Arrows Lv2+ Marked Prey: keep the strongest on-screen enemy marked with a glowing sky mark
     if (skySlot && skySlot.level >= 2) {
@@ -1262,10 +1419,102 @@ export class Arsenal {
           break;
         }
         case 'gale_pulse': {
+          const level = f.level ?? f.slot.level;
           shot.radius = t * f.reach;
-          sim.area(shot, shot.radius, f.damage, f.slot, 22, oneHit);
+          const res = sim.area(shot, shot.radius, f.damage, f.slot, f.isEcho ? 15 : 22, oneHit);
+          f.pulseHitCount = (f.pulseHitCount ?? 0) + res.hits.length;
+
+          // Lv3 Updraft: enemies caught near the ring's outer edge launch airborne for 0.6 s (+30% damage taken)
+          if (level >= 3 && res.hits.length > 0) {
+            let launched = false;
+            for (const enemy of res.hits) {
+              if (enemy.hp <= 0) continue;
+              const d = distance(shot, enemy);
+              if (d >= f.reach * 0.48 || t >= 0.48) {
+                enemy.airborneTimer = Math.max(enemy.airborneTimer ?? 0, 0.6);
+                enemy.airborneDuration = 0.6;
+                launched = true;
+              }
+            }
+            if (launched) {
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'gale_pulse',
+                ability: 'updraft',
+                x: shot.x,
+                z: shot.z,
+                radius: shot.radius,
+                evolved: shot.evolved,
+              });
+            }
+          }
+
+          // Lv5 Second Wind: a pulse that hits 8 or more enemies restores a small amount of health
+          if (level >= 5 && !f.didSecondWind && (f.pulseHitCount ?? 0) >= 8) {
+            f.didSecondWind = true;
+            const heal = Math.round(Math.max(8, p.maxHp * 0.08));
+            p.hp = Math.min(p.maxHp, p.hp + heal);
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'gale_pulse',
+              ability: 'second_wind',
+              x: p.x,
+              z: p.z,
+              radius: 2.2,
+              evolved: shot.evolved,
+            });
+          }
+
+          // Lv1 clears enemy orbs; Lv4+ Return to Sender reflects them back at enemies as wind shards!
           for (const orb of w.projectiles) {
-            if (orb.fromEnemy && distance(shot, orb) <= shot.radius + orb.radius) orb.age = orb.duration;
+            if (orb.fromEnemy && orb.age < orb.duration && distance(shot, orb) <= shot.radius + orb.radius) {
+              orb.age = orb.duration;
+              if (level >= 4) {
+                this.spawnWindShard(sim, f.slot, orb, f.damage * 1.8, scale, shot.evolved);
+              }
+            }
+          }
+          break;
+        }
+        case 'wind_shard': {
+          shot.x = f.origin.x + (f.target.x - f.origin.x) * t;
+          shot.z = f.origin.z + (f.target.z - f.origin.z) * t;
+          shot.y = 0.9;
+          sim.area(shot, shot.radius, f.damage, f.slot, 10, oneHit);
+          break;
+        }
+        case 'zephyr_cyclone': {
+          if (shot.age > shot.duration - 10) shot.duration += 999999;
+          shot.x = p.x;
+          shot.z = p.z;
+          shot.angle += dt * 7.5;
+          const cycR = shot.radius;
+          // Continuously push enemies away from Aelion
+          for (const e of sim.grid.nearby(p.x, p.z, cycR + 1.4)) {
+            if (e.hp <= 0) continue;
+            const dx = e.x - p.x;
+            const dz = e.z - p.z;
+            const d = Math.hypot(dx, dz);
+            if (d < cycR + e.radius && d > 0.01) {
+              const push = (e.isBoss ? 1.15 : 6.4) * dt;
+              e.x += (dx / d) * push;
+              e.z += (dz / d) * push;
+            }
+          }
+          // Periodic gentle wind shear damage inside the permanent cyclone
+          const cycHit = (_pt: Vec2, id: number) => {
+            const next = f.contacts.get(id) ?? 0;
+            if (w.elapsed < next) return false;
+            f.contacts.set(id, w.elapsed + 0.44);
+            return true;
+          };
+          sim.area(p, cycR, f.damage, f.slot, 4, cycHit);
+          // Also reflect enemy orbs touching the permanent cyclone
+          for (const orb of w.projectiles) {
+            if (orb.fromEnemy && orb.age < orb.duration && distance(p, orb) <= cycR + orb.radius) {
+              orb.age = orb.duration;
+              this.spawnWindShard(sim, f.slot, orb, f.damage * 4.2, scale, true);
+            }
           }
           break;
         }
@@ -1744,9 +1993,38 @@ export class Arsenal {
           }
           break;
         }
-        case 'gale_pulse':
-          reach = (5 + 0.43 * level + (evo ? 3 : 0)) * scale;
-          spawn('gale_pulse', p, p, 0.52, 0, 17);
+        case 'gale_pulse': {
+          // Evolution Zephyr Dominion: pulses grow with your max HP and each pulse gives a hit-absorbing wind shield
+          const hpGrowth = evo ? 1 + Math.max(0, (p.maxHp - 100) / 100) * 0.38 : 1;
+          reach = (5 + 0.43 * level + (evo ? 2.4 : 0)) * hpGrowth * scale;
+          spawn('gale_pulse', p, p, 0.52, 0, 17, 0, direction, reach, {
+            level,
+            pulseHitCount: 0,
+            didSecondWind: false,
+            isEcho: false,
+          });
+          // Lv2+ Echo Ring: smaller second ring follows 0.4 s later
+          if (level >= 2) {
+            this.pendingEchoRings.push({
+              delay: 0.4,
+              slot,
+              reach: reach * 0.68,
+              damage: damage(17) * 0.72,
+              evolved: evo,
+            });
+          }
+          if (evo) {
+            p.windShield = true;
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'gale_pulse',
+              ability: 'wind_shield_gain',
+              x: p.x,
+              z: p.z,
+              radius: 1.5,
+              evolved: true,
+            });
+          }
           w.events.push({
             type: 'explosion',
             kind: 'gale',
@@ -1756,6 +2034,7 @@ export class Arsenal {
             evolved: evo,
           });
           break;
+        }
       }
       if (sim.attackTimer <= 0 || p.attackKind === 'cast') p.attackKind = 'cast';
     }

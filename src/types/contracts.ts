@@ -92,6 +92,8 @@ export type ProjectileKind =
   | 'skyfall_shard'
   | 'sky_vortex'
   | 'gale_pulse'
+  | 'wind_shard'
+  | 'zephyr_cyclone'
   | 'enemy_orb';
 
 export interface InputIntent {
@@ -189,6 +191,8 @@ export interface PlayerSnapshot {
   animState: HeroAnimState;
   attackSequence: number; // increments each time hero attacks
   attackKind: 'slash_left' | 'slash_right' | 'spin_attack' | 'cast';
+  /** True when Zephyr Dominion's protective wind shield is ready to absorb one hit. */
+  windShield?: boolean;
 }
 
 export interface EnemySnapshot {
@@ -216,6 +220,8 @@ export interface EnemySnapshot {
   amberTimer?: number;
   pinTimer?: number;
   markedPrey?: boolean;
+  airborneTimer?: number;
+  airborneDuration?: number;
 }
 
 export interface ProjectileSnapshot {

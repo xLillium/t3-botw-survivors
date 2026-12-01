@@ -291,6 +291,13 @@ export class EnemyVisualPool {
       if (e.hp <= 0) continue;
 
       const groundY = getTerrainHeight(e.x, e.z);
+      // Gale Pulse Lv3 Updraft: visually launch airborne enemies smoothly into the air above their ground shadow!
+      const airRatio =
+        e.airborneTimer && e.airborneTimer > 0
+          ? THREE.MathUtils.clamp(e.airborneTimer / Math.max(0.1, e.airborneDuration ?? 0.6), 0, 1)
+          : 0;
+      const airLift = airRatio > 0 ? Math.sin(airRatio * Math.PI) * (e.isBoss ? 0.55 : 2.35) : 0;
+      const bodyY = groundY + airLift;
       let crit = false;
       if (e.hitFlash > 0) {
         for (let j = 0; j < events.length; j++) {
@@ -316,20 +323,21 @@ export class EnemyVisualPool {
           this.usedCounts[e.kind]++;
           if (!rig.root.parent) this.root.add(rig.root);
           rig.root.visible = true;
-          animateEnemyRig(rig, e, elapsed, groundY, climax, crit);
+          animateEnemyRig(rig, e, elapsed, bodyY, climax, crit);
         }
       } else {
-        this.swarm[e.kind].add(e, elapsed, groundY, crit);
+        this.swarm[e.kind].add(e, elapsed, bodyY, crit);
       }
 
-      // 1. Ground contact shadow
+      // 1. Ground contact shadow (shrinks subtly while enemy is launched airborne!)
       if (shadowIdx < MAX_SHADOW_INSTANCES) {
         const shadowDiameter =
-          e.kind === 'warden'
+          (e.kind === 'warden'
             ? 3.6
             : e.kind === 'stalker'
               ? 2.6
-              : Math.max(0.95, e.radius * 2.25) * (e.isElite ? 1.22 : 1.0);
+              : Math.max(0.95, e.radius * 2.25) * (e.isElite ? 1.22 : 1.0)) *
+          Math.max(0.55, 1 - airLift * 0.16);
         this.dummyObj.position.set(e.x, groundY + 0.025, e.z);
         this.dummyObj.rotation.set(0, 0, 0);
         this.dummyObj.scale.setScalar(shadowDiameter);

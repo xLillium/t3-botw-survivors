@@ -323,6 +323,18 @@ export class Waves {
         recoil.z = 0;
         continue;
       }
+      // Gale Pulse Lv3 Updraft: enemies launched into the air drift on knockback and deal no ground contact damage
+      if ((e.airborneTimer ?? 0) > 0) {
+        e.airborneTimer = Math.max(0, (e.airborneTimer ?? 0) - dt);
+        recoil.x *= recoilDecay;
+        recoil.z *= recoilDecay;
+        e.vx = recoil.x;
+        e.vz = recoil.z;
+        e.x += e.vx * dt;
+        e.z += e.vz * dt;
+        slideActor(e, e.radius, e.kind === 'keese' ? [] : w.obstacles);
+        continue;
+      }
       e.walkPhase += dt * (e.kind === 'keese' ? 8 : 4);
       if (!this.special(sim, e, b, dt)) {
         let angle = bearing(e, p),

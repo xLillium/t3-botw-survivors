@@ -370,4 +370,35 @@ export class GameplayEngine {
     }
     return this.getSnapshot();
   }
+  forceVfxShowcase(evolved = false): WorldSnapshot {
+    this.startRun();
+    const s = this.sim,
+      w = s.world,
+      p = w.player;
+    w.elapsed = evolved ? 270 : 120;
+    w.waveLabel = evolved ? 'The Ancient Warden' : 'Wilds Arsenal Showcase';
+    w.waveNumber = evolved ? 4 : 3;
+    w.sunWarmth = evolved ? 1 : 0.35;
+    p.level = evolved ? 22 : 12;
+    p.kills = evolved ? 240 : 95;
+    p.hp = p.maxHp = 220;
+    w.weapons = [
+      weaponSlot('gale_blade', 5),
+      weaponSlot('rune_boomerang', 5),
+      weaponSlot('spirit_orbs', 5),
+      weaponSlot('ember_bombs', 5),
+      weaponSlot('skyfall_arrows', 5),
+      weaponSlot('gale_pulse', 5),
+    ];
+    if (evolved) {
+      for (const slot of w.weapons) slot.evolved = true;
+    }
+    w.blessings = [
+      { id: 'hylian_whetstone', name: 'Hylian Whetstone', level: 3, maxLevel: 5 },
+      { id: 'chrono_amber', name: 'Chrono Amber', level: 3, maxLevel: 5 },
+      { id: 'echo_prism', name: 'Echo Prism', level: 2, maxLevel: 5 },
+    ];
+    this.waves.presetBoss(s);
+    return this.getSnapshot();
+  }
 }

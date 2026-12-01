@@ -13,6 +13,7 @@ import { MetaStore } from '../meta/MetaStore';
 import { ZERO_META_BONUSES, type MetaSnapshot, type MetaUpgradeId } from '../meta/types';
 import { getTerrainHeight, type InputIntent, type WorldSnapshot } from '../types/contracts';
 import { GameUI } from '../ui/GameUI';
+import { makeDepthUniforms } from '../vfx/DepthShared';
 import { VfxSystem } from '../vfx/VfxSystem';
 import { BotwWorld } from '../world/BotwWorld';
 import { EnemyVisualPool } from '../world/EnemyVisualPool';
@@ -28,7 +29,10 @@ declare global {
     __WILDSONG_DEBUG__?: {
       getSnapshot: () => WorldSnapshot;
       setQuality: (quality: GraphicsQuality) => void;
+      setBloomEnabled: (enabled: boolean) => void;
+      setDepthPassEnabled: (enabled: boolean) => void;
       forceState: (state: 'title' | 'playing' | 'levelup' | 'boss' | 'victory' | 'gameover') => WorldSnapshot;
+      forceVfxShowcase: (evolved?: boolean) => WorldSnapshot;
       stepManual: (dt: number, input?: Partial<InputIntent>) => WorldSnapshot;
       chooseUpgradeIndex: (index: number) => boolean;
       setManualMode: (enabled: boolean) => void;
@@ -53,6 +57,9 @@ export class Game {
   private explicitSeed: number | null = null;
   private activeSeed = 0x57494c44;
   private qualityLevel: GraphicsQuality = 'high';
+  private readonly depthUniforms = makeDepthUniforms();
+  private bloomEnabled = true;
+  private depthPassEnabled = true;
   private postPipeline: PostPipeline;
   private readonly previousAutoClear: boolean;
   private readonly previousAutoReset: boolean;
@@ -114,7 +121,7 @@ export class Game {
     } catch { /* Storage can be unavailable in private browsing. */ }
     this.maxDpr = this.computeMaxDpr();
     resizeRenderer(this.renderer, this.camera, this.maxDpr);
-    this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, this.qualityLevel);
+    this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, this.qualityLevel, this.depthUniforms);
 
     const stick = this.getElement('#touch-stick');
     const knob = this.getElement('#touch-knob');
@@ -126,27 +133,83 @@ export class Game {
     this.world.setQuality(this.effectiveWorldQuality());
     this.enemyPool = new EnemyVisualPool(this.scene);
     this.pickupPool = new PickupVisualPool(this.scene);
-    this.vfx = new VfxSystem(this.scene);
-    this.vfx.setOpticalCallback((kind, worldX, worldZ, strength) => {
+    this.vfx = new VfxSystem(this.scene, this.depthUniforms);
+    this.vfx.setSeed(this.activeSeed);
+    this.vfx.setOpticalCallback((kind, worldX, worldZ, strength, angle) => {
       if (this.reducedMotion) return;
       if (kind === 'crit') {
         this.postPipeline.triggerImpactFlash(strength * 0.55);
+        this.postPipeline.pulseBloom(strength * 0.09, 0.14);
         return;
       }
       this.camera.updateMatrixWorld();
       const y = getTerrainHeight(worldX, worldZ) + 0.85;
       this.tmpOpticalPos.set(worldX, y, worldZ).project(this.camera);
-      if (this.tmpOpticalPos.z >= -1 && this.tmpOpticalPos.z <= 1) {
-        const sx = this.tmpOpticalPos.x * 0.5 + 0.5;
-        const sy = this.tmpOpticalPos.y * 0.5 + 0.5;
-        this.postPipeline.triggerShockwave(sx, sy, strength);
+      const inFront = this.tmpOpticalPos.z >= -1 && this.tmpOpticalPos.z <= 1;
+      const sx = this.tmpOpticalPos.x * 0.5 + 0.5;
+      const sy = this.tmpOpticalPos.y * 0.5 + 0.5;
+
+      switch (kind) {
+        case 'heat_haze':
+          if (inFront) this.postPipeline.triggerHeatHaze(sx, sy, strength, 0.95);
+          break;
+        case 'bubble_lens':
+          if (inFront) this.postPipeline.triggerBubbleLens(sx, sy, 0.28, strength, 0.46);
+          break;
+        case 'tempest_slash':
+          if (inFront) this.postPipeline.triggerImpactFrame(sx, sy, 1, angle ?? -0.45, Math.min(0.65, strength * 0.72), 0.055);
+          this.postPipeline.pulseBloom(strength * 0.14, 0.16);
+          break;
+        case 'boss_slam':
+          if (inFront) {
+            this.postPipeline.triggerShockwave(sx, sy, strength);
+            this.postPipeline.triggerHeatHaze(sx, sy, strength * 0.92, 1.05);
+            this.postPipeline.triggerImpactFrame(sx, sy, 2, 0, Math.min(0.68, strength * 0.72), 0.065);
+          }
+          this.postPipeline.triggerImpactFlash(strength * 0.65);
+          this.postPipeline.pulseBloom(0.18, 0.24);
+          break;
+        case 'shrine':
+          if (inFront) {
+            this.postPipeline.triggerShockwave(sx, sy, strength);
+            this.postPipeline.triggerBubbleLens(sx, sy, 0.34, strength * 0.85, 0.52);
+            this.postPipeline.triggerImpactFrame(sx, sy, 0, 0, Math.min(0.62, strength * 0.68), 0.065);
+          }
+          this.postPipeline.triggerImpactFlash(strength * 0.55);
+          this.postPipeline.pulseBloom(0.16, 0.24);
+          break;
+        case 'evolution':
+          if (inFront) {
+            this.postPipeline.triggerShockwave(sx, sy, strength);
+            this.postPipeline.triggerImpactFrame(sx, sy, 0, 0, Math.min(0.68, strength * 0.72), 0.07);
+          }
+          this.postPipeline.triggerImpactFlash(strength * 0.6);
+          this.postPipeline.pulseBloom(0.18, 0.28);
+          break;
+        default:
+          if (inFront) this.postPipeline.triggerShockwave(sx, sy, strength);
+          this.postPipeline.triggerImpactFlash(strength * 0.6);
+          this.postPipeline.pulseBloom(strength * 0.12, 0.18);
+          break;
       }
-      this.postPipeline.triggerImpactFlash(strength * 0.65);
     });
 
     this.heroAnimator = new AelionAnimator(this.heroRig);
+    this.vfx.setHeroSockets(
+      {
+        handL: this.heroRig.bones.handL,
+        handR: this.heroRig.bones.handR,
+        swordTip: this.heroRig.bones.swordTipMarker,
+        compass: this.heroRig.bones.compassPivot,
+      },
+      {
+        onWindImpulse: (strength, inward) => this.heroAnimator.triggerWindImpulse(strength, inward),
+        onCastRim: (hexColor, intensity, duration) => this.heroAnimator.triggerCastRimFlash(hexColor, intensity, duration),
+      },
+    );
     this.scene.add(this.heroRig.root);
     this.scene.add(this.heroAnimator.bladeTrail.mesh);
+    this.postPipeline.setDepthExclusions([this.vfx.root, this.heroAnimator.bladeTrail.mesh]);
 
     this.cameraRig = new HeroCameraRig(this.camera);
 
@@ -283,6 +346,7 @@ export class Game {
     if (this.runActive) this.meta.beginRun();
     this.engine.reset(this.activeSeed);
     this.sound.setSeed(this.activeSeed);
+    this.vfx.setSeed(this.activeSeed);
     this.engine.startRun();
     this.vfx.reset();
     this.postPipeline.reset();
@@ -362,6 +426,7 @@ export class Game {
     motion.attackKind = p.attackKind;
     motion.reducedMotion = this.reducedMotion;
     this.heroAnimator.update(animDt || 1 / 60, animElapsed, motion);
+    this.heroRig.root.updateMatrixWorld(true);
 
     const warmth = snap.sunWarmth;
     this.climax = snap.activeBoss?.kind === 'warden' ? 1 : THREE.MathUtils.smoothstep(warmth, 0.6, 1);
@@ -372,7 +437,7 @@ export class Game {
     this.enemyPool.update(animElapsed, snap.enemies, snap.events, this.climax);
     this.pickupPool.update(animDt, animElapsed, snap.pickups);
     // Advance VFX lifetimes with real dt even during reducedMotion so transient effects expire cleanly
-    this.vfx.update(dt, animElapsed, snap, this.reducedMotion);
+    this.vfx.update(dt, animElapsed, snap, this.reducedMotion, this.camera);
 
     this.cameraRig.update(
       dt,
@@ -420,7 +485,10 @@ export class Game {
     this.world.setQuality(this.effectiveWorldQuality());
     this.postPipeline.dispose();
     resizeRenderer(this.renderer, this.camera, this.maxDpr);
-    this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, quality);
+    this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, quality, this.depthUniforms);
+    this.postPipeline.setDepthExclusions([this.vfx.root, this.heroAnimator.bladeTrail.mesh]);
+    this.postPipeline.setBloomEnabled(this.bloomEnabled);
+    this.postPipeline.setDepthPassEnabled(this.depthPassEnabled);
     this.postPipeline.setPhase(this.snapshot.sunWarmth, this.climax);
     this.postPipeline.setReducedMotion(this.reducedMotion);
     this.ui.setQuality(quality);
@@ -438,6 +506,7 @@ export class Game {
       this.ui.openModal(null);
       this.ui.setRunReward(null);
       this.vfx.reset();
+      this.postPipeline.reset();
       this.heroAnimator.reset();
       this.snapshot = this.engine.forceTestState(state);
       this.world.syncObstacles(this.snapshot.obstacles);
@@ -453,10 +522,41 @@ export class Game {
       return this.snapshot;
     };
 
+    const applyVfxShowcase = (evolved = false): WorldSnapshot => {
+      this.runActive = false;
+      this.ui.openModal(null);
+      this.ui.setRunReward(null);
+      this.vfx.reset();
+      this.postPipeline.reset();
+      this.heroAnimator.reset();
+      this.snapshot = this.engine.forceVfxShowcase(evolved);
+      this.world.syncObstacles(this.snapshot.obstacles);
+      this.smoothFacing = this.snapshot.player.facingAngle;
+      this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z, false);
+      for (let i = 0; i < 4; i++) {
+        this.wallElapsed += 1 / 60;
+        this.syncVisuals(1 / 60, this.snapshot);
+      }
+      this.ui.update(this.snapshot);
+      this.render();
+      return this.snapshot;
+    };
+
     window.__WILDSONG_DEBUG__ = {
       getSnapshot: () => this.snapshot,
       setQuality: (quality) => this.setQuality(quality),
+      setBloomEnabled: (enabled) => {
+        this.bloomEnabled = enabled;
+        this.postPipeline.setBloomEnabled(enabled);
+        this.render();
+      },
+      setDepthPassEnabled: (enabled) => {
+        this.depthPassEnabled = enabled;
+        this.postPipeline.setDepthPassEnabled(enabled);
+        this.render();
+      },
       forceState: applyState,
+      forceVfxShowcase: applyVfxShowcase,
       setManualMode: (enabled: boolean) => {
         this.manualMode = enabled;
       },
@@ -492,6 +592,7 @@ export class Game {
         this.syncMetaBonuses();
         this.engine.reset(this.activeSeed);
         this.sound.setSeed(this.activeSeed);
+        this.vfx.setSeed(this.activeSeed);
         this.snapshot = this.engine.getSnapshot();
         this.world.syncObstacles(this.snapshot.obstacles);
         this.publishDiagnostics();
@@ -503,6 +604,14 @@ export class Game {
         }
         if (name === 'complete' || name === 'victory') {
           applyState('victory');
+          return { state: name };
+        }
+        if (name === 'vfx-arsenal') {
+          applyVfxShowcase(false);
+          return { state: name };
+        }
+        if (name === 'vfx-evolved') {
+          applyVfxShowcase(true);
           return { state: name };
         }
         if (name === 'title' || name === 'levelup' || name === 'boss' || name === 'gameover') {
@@ -573,6 +682,20 @@ export class Game {
     d.canvas.width = this.canvas.width;
     d.canvas.height = this.canvas.height;
     d.canvas.dpr = this.renderer.getPixelRatio();
+    const vfxDiag = this.vfx.getDiagnostics();
+    const v = d.vfx ??= {
+      depthPassActive: false, bloomEnabled: true, bloomThreshold: 1.08, opticalActive: false,
+      activeParticles: 0, activeEffects: 0, activeTrails: 0, activeArcs: 0, activeLights: 0,
+    };
+    v.depthPassActive = this.postPipeline.isDepthPassActive();
+    v.bloomEnabled = this.postPipeline.isBloomEnabled();
+    v.bloomThreshold = this.postPipeline.bloomThreshold;
+    v.opticalActive = this.postPipeline.isOpticalActive();
+    v.activeParticles = vfxDiag.activeParticles;
+    v.activeEffects = vfxDiag.activeEffects;
+    v.activeTrails = vfxDiag.activeTrails;
+    v.activeArcs = vfxDiag.activeArcs;
+    v.activeLights = vfxDiag.activeLights;
   }
 
   private getElement(selector: string): HTMLElement {

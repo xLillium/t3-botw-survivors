@@ -82,6 +82,14 @@ export const weaponRankDescriptions: Partial<
     evolution:
       'EVOLVE: Sanctuary Ring - 5 spirits form a closed light ring that turns blocked projectiles into enemy-seeking beams.',
   },
+  ember_bombs: {
+    2: 'NEW: Scatter Sparks - each explosion throws 3 small embers that bounce once and pop.',
+    3: 'NEW: Fuse Chain - enemies killed by a blast explode themselves in chain reactions.',
+    4: 'NEW: Scorched Earth - the crater burns for 2 s, damaging enemies and breaking pots.',
+    5: 'NEW: Twin Lob - throws a second bomb at the second-densest enemy cluster.',
+    evolution:
+      'EVOLVE: Calamity Meteor - freezes foes in amber for 0.6 s, then a meteor shatters them and leaves a burning ember storm.',
+  },
 };
 
 export function describeWeaponUpgrade(

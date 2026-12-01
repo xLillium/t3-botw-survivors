@@ -1077,6 +1077,32 @@ export class SoundEngine {
         this.tone(g, { type: 'sawtooth', freq: 1180, freqEnd: 460, t, attack: 0.005, release: 0.22, peak: 0.075, out });
         this.noise(g, { t, attack: 0.004, release: 0.2, peak: 0.16, out, filter: 'bandpass', freq: 2800, freqEnd: 5400, q: 2.2 });
         break;
+      case 'scatter_pop':
+        this.tone(g, { freq: 260, freqEnd: 80, t, attack: 0.002, release: 0.12, peak: 0.18, out });
+        this.noise(g, { t, attack: 0.002, release: 0.12, peak: 0.15, out, filter: 'bandpass', freq: 1900, freqEnd: 480, q: 1.5 });
+        break;
+      case 'fuse_chain':
+        this.tone(g, { freq: 180, freqEnd: 52, t, attack: 0.003, release: 0.26, peak: 0.26, out });
+        this.noise(g, { t, attack: 0.002, release: 0.22, peak: 0.2, out, filter: 'lowpass', freq: 1800, freqEnd: 240 });
+        break;
+      case 'scorched_earth':
+      case 'ember_storm':
+        this.noise(g, { t, attack: 0.04, hold: 0.22, release: 0.45, peak: ability === 'ember_storm' ? 0.16 : 0.11, out, filter: 'bandpass', freq: 900, freqEnd: 1800, q: 1.2 });
+        break;
+      case 'twin_lob':
+        this.tone(g, { freq: 380, freqEnd: 190, t: t + 0.07, attack: 0.004, release: 0.09, peak: 0.11, out });
+        break;
+      case 'amber_freeze':
+        this.bell(g, 86, t, 0.5, out, 1.1);
+        this.chime(g, mtof(93), t + 0.04, 0.07, g.reverbIn, 0.8);
+        this.tone(g, { freq: 640, freqEnd: 320, t, attack: 0.01, release: 0.35, peak: 0.08, out });
+        break;
+      case 'amber_shatter':
+        for (let i = 0; i < 4; i++) {
+          this.chime(g, mtof(86 + i * 3), t + i * 0.025, 0.055, out, 0.3);
+        }
+        this.noise(g, { t, attack: 0.002, release: 0.25, peak: 0.24, out, filter: 'highpass', freq: 3000, freqEnd: 1400 });
+        break;
       default:
         break;
     }

@@ -84,6 +84,9 @@ export type ProjectileKind =
   | 'chakram'
   | 'spirit_orb'
   | 'ember_bomb'
+  | 'scatter_ember'
+  | 'fuse_chain'
+  | 'scorched_crater'
   | 'meteor_bomb'
   | 'skyfall_arrow'
   | 'gale_pulse'
@@ -207,6 +210,8 @@ export interface EnemySnapshot {
   telegraphTargetX: number;
   telegraphTargetZ: number;
   telegraphRadius: number;
+  /** Optional status effect timers driven by upgraded weapon abilities. */
+  amberTimer?: number;
 }
 
 export interface ProjectileSnapshot {

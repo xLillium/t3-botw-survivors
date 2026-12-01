@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   getTerrainHeight,
   type EnemyKind,
+  type EnemySnapshot,
   type GameplayEvent,
   type PickupKind,
   type ProjectileKind,
@@ -1794,8 +1795,8 @@ export class VfxSystem {
       this.dashTrailCooldown = 0;
     }
 
-    // 3. Active projectiles (+ end-of-life choreography)
-    this.updateProjectiles(stepDt, animTime, snapshot.projectiles, reducedMotion);
+    // 3. Active projectiles + enemy status auras (+ end-of-life choreography)
+    this.updateProjectiles(stepDt, animTime, snapshot.projectiles, snapshot.enemies, reducedMotion);
 
     // 4. Transient pools + batches
     this.strips.finish(stepDt, this.seed, animTime, reducedMotion);
@@ -1988,6 +1989,7 @@ export class VfxSystem {
     stepDt: number,
     animTime: number,
     projectiles: ProjectileSnapshot[],
+    enemies: EnemySnapshot[],
     reducedMotion: boolean,
   ): void {
     let slashIdx = 0;
@@ -2104,6 +2106,22 @@ export class VfxSystem {
           break;
         }
 
+        case 'scatter_ember': {
+          this.renderScatterEmber(pr);
+          break;
+        }
+
+        case 'fuse_chain': {
+          this.renderFuseChain(pr);
+          break;
+        }
+
+        case 'scorched_crater': {
+          const slot = pr.evolved ? this.cycloneProjPool[cycloneIdx++] : undefined;
+          this.renderScorchedCrater(pr, slot);
+          break;
+        }
+
         case 'skyfall_arrow': {
           this.renderSkyfall(pr);
           break;
@@ -2126,6 +2144,7 @@ export class VfxSystem {
     for (let i = slashIdx; i < this.slashProjPool.length; i++) this.slashProjPool[i].group.visible = false;
     for (let i = cycloneIdx; i < this.cycloneProjPool.length; i++) this.cycloneProjPool[i].group.visible = false;
 
+    this.renderEnemyStatusAuras(enemies, animTime, emit);
     this.updateSocketCharges(stepDt);
     commitInstances(this.boomerangMesh, this.boomIdx);
     commitInstances(this.chakramMesh, this.chakramIdx);
@@ -2437,6 +2456,163 @@ export class VfxSystem {
           setHexColor(this.tmpColor2, (pr.id + Math.floor(animTime * 30)) % 3 === 0 ? '#ffd24d' : '#ff6a1f');
           const f = this.glints.spawn(G_FLASH, pr.x, by + 0.1, pr.z, 0.95, 0.35, 0.26, this.tmpColor2, 1.9);
           f.vy = 0.8;
+        }
+      }
+    }
+  }
+
+  private renderScatterEmber(pr: ProjectileSnapshot): void {
+    const groundY = this.curGround;
+    const animTime = this.curAnim;
+    const ey = Math.max(groundY + 0.18, pr.y || groundY + 0.4);
+    if (this.bombIdx < MAX_BOMBS) {
+      this.dummyObj.position.set(pr.x, ey, pr.z);
+      this.dummyObj.rotation.set(animTime * 11 + pr.id, animTime * 9, 0);
+      this.dummyObj.scale.setScalar(0.56);
+      this.dummyObj.updateMatrix();
+      this.bombShellMesh.setMatrixAt(this.bombIdx++, this.dummyObj.matrix);
+    }
+    this.dummyObj.position.set(pr.x, ey, pr.z);
+    this.dummyObj.rotation.set(0, 0, 0);
+    this.dummyObj.scale.setScalar(0.88 + 0.25 * this.curLife);
+    this.dummyObj.updateMatrix();
+    this.pushGlow(pr.evolved ? C_METEOR_FUSE : C_BOMB_FUSE, 2.35);
+    if (this.curEmit && !this.curReduced) {
+      const g = this.glints.spawn(G_EMBER, pr.x, ey, pr.z, 0.34, 0.1, 0.22, C_METEOR_FUSE, 2.2);
+      g.vy = 0.7;
+    }
+  }
+
+  private renderFuseChain(pr: ProjectileSnapshot): void {
+    const t = this.curLife;
+    const groundY = this.curGround;
+    const y = groundY + 0.72;
+    this.dummyObj.position.set(pr.x, y, pr.z);
+    this.dummyObj.rotation.set(0, 0, 0);
+    this.dummyObj.scale.setScalar(0.85 + 0.9 * t);
+    this.dummyObj.updateMatrix();
+    this.pushGlow(C_BOMB_FUSE, 2.2 + 1.4 * t);
+
+    this.dummyObj.position.set(pr.x, groundY + 0.08, pr.z);
+    this.dummyObj.scale.setScalar(1.8 * (1.1 - 0.25 * t));
+    this.dummyObj.updateMatrix();
+    this.pushRune(R_SIGIL, t, pr.id * 0.2, 0.95, C_BOMB_FUSE, 2.2);
+  }
+
+  private renderScorchedCrater(pr: ProjectileSnapshot, cycloneSlot?: CycloneProjectileSlot): void {
+    const t = this.curLife;
+    const appear = smoothstep(0, 0.08, t);
+    const fade = 1 - smoothstep(0.75, 1, t);
+    const env = appear * fade;
+    const groundY = this.curGround;
+    const animTime = this.curAnim;
+    const rad = Math.max(1.4, pr.radius);
+    const evo = pr.evolved;
+
+    // Glowing magma-cracked scorched earth perimeter rune
+    this.dummyObj.position.set(pr.x, groundY + 0.06, pr.z);
+    this.dummyObj.rotation.set(0, pr.angle + animTime * (evo ? 0.55 : 0.18), 0);
+    this.dummyObj.scale.setScalar(rad * 1.02);
+    this.dummyObj.updateMatrix();
+    this.pushRune(R_SIGIL, 0.65 + 0.2 * Math.sin(animTime * 8 + pr.id), animTime * 0.35, 0.85 * env, evo ? C_METEOR_FUSE : C_BOMB_FUSE, evo ? 1.85 : 1.5);
+
+    // Evolved Calamity Meteor leaves a raging swirling Ember Storm inside the crater!
+    if (evo && cycloneSlot) {
+      cycloneSlot.group.visible = true;
+      cycloneSlot.group.position.set(pr.x, groundY + 0.05, pr.z);
+      cycloneSlot.group.scale.set(rad * 0.9, 1, rad * 0.9);
+      cycloneSlot.outerRibbon.scale.y = 1.6 * env + 0.2;
+      cycloneSlot.innerRibbon.scale.y = 2.0 * env + 0.2;
+      cycloneSlot.outerRibbon.rotation.y = animTime * 9.5 + pr.id;
+      cycloneSlot.innerRibbon.rotation.y = -animTime * 13.0 - pr.id;
+
+      cycloneSlot.wallMesh.scale.set(0.95, 1.45 * env, 0.95);
+      const wm = cycloneSlot.wallMat.uniforms;
+      wm.uProgress.value = t * 0.55;
+      wm.uTime.value = animTime * 2.0 + pr.id;
+      wm.uIntensity.value = 1.5 * env;
+      wm.uDensity.value = 15;
+      (wm.uColor.value as THREE.Color).copy(C_BOMB_FUSE);
+      (wm.uCoreColor.value as THREE.Color).copy(C_METEOR_FUSE);
+
+      cycloneSlot.innerWallMesh.scale.set(0.58, 1.75 * env, 0.58);
+      const iw = cycloneSlot.innerWallMat.uniforms;
+      iw.uProgress.value = t * 0.62;
+      iw.uTime.value = -animTime * 2.3 + pr.id;
+      iw.uIntensity.value = 1.35 * env;
+      iw.uDensity.value = 12;
+      (iw.uColor.value as THREE.Color).copy(C_CHAKRAM_GOLD);
+    }
+
+    if (this.curEmit && !this.curReduced && t < 0.9) {
+      const count = evo ? 3 : 2;
+      for (let i = 0; i < count; i++) {
+        const a = this.rng() * TAU;
+        const d = Math.sqrt(this.rng()) * rad * 0.88;
+        const ex = pr.x + Math.cos(a) * d;
+        const ez = pr.z + Math.sin(a) * d;
+        const ey = getTerrainHeight(ex, ez) + 0.22;
+        const g = this.glints.spawn(
+          i === 0 ? G_FLASH : G_EMBER,
+          ex,
+          ey,
+          ez,
+          i === 0 ? (evo ? 0.85 : 0.62) : 0.36,
+          0.12,
+          0.38,
+          (i & 1) === 0 ? C_BOMB_FUSE : C_METEOR_FUSE,
+          evo ? 2.1 : 1.75,
+        );
+        g.vy = evo ? 2.4 + this.rng() * 1.6 : 1.4 + this.rng() * 0.9;
+        if (evo) {
+          g.vx = -Math.sin(a) * 3.8;
+          g.vz = Math.cos(a) * 3.8;
+        }
+      }
+      if (this.rng() < (evo ? 0.4 : 0.25)) {
+        const a = this.rng() * TAU;
+        const d = this.rng() * rad * 0.65;
+        this.smoke.spawn(
+          pr.x + Math.cos(a) * d,
+          groundY + 0.35,
+          pr.z + Math.sin(a) * d,
+          Math.cos(a) * 0.6,
+          1.4 + this.rng() * 0.7,
+          Math.sin(a) * 0.6,
+          0,
+          0.65,
+          0.35,
+          0.85,
+          '#ffa246',
+          '#5a4946',
+          '#2a2226',
+          SS_DARK,
+          this.rng,
+        );
+      }
+    }
+  }
+
+  private renderEnemyStatusAuras(enemies: EnemySnapshot[], animTime: number, emit: boolean): void {
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      if ((e.amberTimer ?? 0) > 0) {
+        const gy = getTerrainHeight(e.x, e.z);
+        const s = Math.max(1.2, e.radius * 3.1);
+        this.dummyObj.position.set(e.x, gy + Math.max(0.7, e.radius * 1.05), e.z);
+        this.dummyObj.rotation.set(0.3, animTime * 0.6 + e.id, 0.2);
+        this.dummyObj.scale.set(s, s * 1.25, s);
+        this.dummyObj.updateMatrix();
+        this.pushGlow(C_CHAKRAM_GOLD, 2.35);
+
+        this.dummyObj.position.set(e.x, gy + 0.08, e.z);
+        this.dummyObj.rotation.set(0, animTime * 1.2, 0);
+        this.dummyObj.scale.setScalar(Math.max(0.9, e.radius * 1.75));
+        this.dummyObj.updateMatrix();
+        this.pushRune(R_SIGIL, 0.85, animTime * 0.4, 0.92, C_CHAKRAM_GOLD, 2.0);
+        if (emit && !this.curReduced && (i & 1) === 0) {
+          this.glints.spawn(G_STAR, e.x, gy + 1.0, e.z, 0.48, 0.12, 0.16, C_CHAKRAM_GOLD, 2.2).rot = animTime * 2;
         }
       }
     }
@@ -3359,6 +3535,45 @@ export class VfxSystem {
           this.spawnFlashLight(ev.targetX, ty + 0.6, ev.targetZ, '#6cf7ff', 4.8, 0.28);
           if (!reducedMotion) this.spawnSparkBurst(ev.targetX, ty, ev.targetZ, 12, 6.8, 3.4, -9, 0.38, '#ffe27a', 2.2);
         }
+        break;
+      }
+      case 'scatter_pop': {
+        this.spawnExplosionDome(ev.x, gy, ev.z, rad * 0.72, 0.32, '#fff5cc', '#ff6e1f', '#3a1c1a', 1.3);
+        this.spawnShockRing(ev.x, ev.z, 0.2, rad * 1.1, 0.28, '#ffa84a', false, 0.06, 0, RS_SHOCK, 1.45);
+        this.glints.spawn(G_FLASH, ev.x, gy + 0.45, ev.z, 0.5, 1.4, 0.1, C_BOMB_HOT, 2.3);
+        if (!reducedMotion) this.spawnSparkBurst(ev.x, gy + 0.35, ev.z, 8, 5.4, 4.2, -12, 0.36, '#ffb238', 1.8);
+        break;
+      }
+      case 'fuse_chain': {
+        this.glints.spawn(G_STAR, ev.x, gy + 0.7, ev.z, 1.5, 0.3, 0.18, C_METEOR_FUSE, 2.5).rot = this.rng() * TAU;
+        this.spawnShockRing(ev.x, ev.z, 0.3, rad * 1.25, 0.34, '#ff5924', false, 0.08, 0, RS_SHOCK, 1.65);
+        break;
+      }
+      case 'scorched_earth':
+      case 'ember_storm': {
+        const isStorm = ev.ability === 'ember_storm';
+        this.spawnGroundDecal(ev.x, ev.z, rad * 1.04, isStorm ? 2.7 : 2.1, false, '#241410', isStorm ? '#ffb02e' : '#ff681f', isStorm ? 1.55 : 1.25);
+        break;
+      }
+      case 'twin_lob': {
+        this.glints.spawn(G_FLASH, ev.x, y + 0.3, ev.z, 0.45, 1.15, 0.12, C_METEOR_FUSE, 2.1);
+        break;
+      }
+      case 'amber_freeze': {
+        // Chrono Amber Stasis freeze wave over the meteor impact zone!
+        this.spawnShockRing(ev.x, ev.z, rad * 1.15, 0.35, 0.34, '#ffd24d', false, 0.1, 0, RS_SUCTION, 1.75);
+        this.spawnGroundDecal(ev.x, ev.z, rad * 1.05, 0.7, true, '#2e2208', '#ffd24d', 1.65);
+        this.spawnFlashLight(ev.x, gy + 1.8, ev.z, '#ffcf4d', 5.2, 0.55);
+        if (!reducedMotion) this.spawnSparkBurst(ev.x, gy + 0.7, ev.z, 12, 4.8, 3.2, -4, 0.45, '#ffe074', 2.0);
+        break;
+      }
+      case 'amber_shatter': {
+        // Golden Chrono Amber crystal shatter burst on meteor impact!
+        this.opticalCallback?.('shockwave', ev.x, ev.z, 0.92);
+        this.spawnFragments(ev.x, gy, ev.z, rad, 2, 16);
+        this.spawnShockRing(ev.x, ev.z, 0.5, rad * 1.55, 0.48, '#ffe26a', false, 0.1, 0, RS_SHOCK, 1.9);
+        this.glints.spawn(G_STAR, ev.x, gy + 1.0, ev.z, 3.2, 0.5, 0.24, C_CHAKRAM_GOLD, 2.9).rot = this.rng() * TAU;
+        if (!reducedMotion) this.spawnSparkBurst(ev.x, gy + 0.8, ev.z, 20, 8.8, 6.2, -12, 0.55, '#ffe680', 2.3);
         break;
       }
       default:

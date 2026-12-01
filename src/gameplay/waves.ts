@@ -297,6 +297,15 @@ export class Waves {
       const spec = profiles[e.kind],
         d = distance(e, p);
       e.hitFlash = Math.max(0, e.hitFlash - dt * 4.8);
+      // Calamity Meteor Chrono-Amber stasis: freeze movement, walk cycle, and attack wind-ups
+      if ((e.amberTimer ?? 0) > 0) {
+        e.amberTimer = Math.max(0, (e.amberTimer ?? 0) - dt);
+        e.vx = 0;
+        e.vz = 0;
+        recoil.x = 0;
+        recoil.z = 0;
+        continue;
+      }
       e.walkPhase += dt * (e.kind === 'keese' ? 8 : 4);
       if (!this.special(sim, e, b, dt)) {
         let angle = bearing(e, p),

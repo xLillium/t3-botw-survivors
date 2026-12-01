@@ -54,6 +54,7 @@ interface Flight {
   seekerTargetId?: number;
   seekerStart?: Vec2;
   seekerEnd?: Vec2;
+  chainDepth?: number;
 }
 
 export class Arsenal {
@@ -117,6 +118,146 @@ export class Arsenal {
       radius,
       evolved: true,
     });
+  }
+
+  private spawnScorchedCrater(
+    sim: Simulation,
+    slot: WeaponSlotState,
+    at: Vec2,
+    radius: number,
+    tickDamage: number,
+    evolved: boolean,
+  ) {
+    const w = sim.world;
+    const id = sim.nextId++;
+    w.projectiles.push({
+      id,
+      kind: 'scorched_crater',
+      x: at.x,
+      y: 0.1,
+      z: at.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      angle: sim.random() * TAU,
+      radius,
+      age: 0,
+      duration: evolved ? 2.6 : 2.0,
+      evolved,
+      fromEnemy: false,
+    });
+    this.flights.set(id, {
+      slot,
+      origin: { x: at.x, z: at.z },
+      target: { x: at.x, z: at.z },
+      direction: 0,
+      phase: 0,
+      reach: radius,
+      damage: tickDamage,
+      contacts: new Map(),
+      level: slot.level,
+    });
+    w.events.push({
+      type: 'weapon_ability',
+      weaponId: 'ember_bombs',
+      ability: evolved ? 'ember_storm' : 'scorched_earth',
+      x: at.x,
+      z: at.z,
+      radius,
+      evolved,
+    });
+  }
+
+  private spawnScatterEmbers(
+    sim: Simulation,
+    slot: WeaponSlotState,
+    at: Vec2,
+    popDamage: number,
+    scale: number,
+    evolved: boolean,
+  ) {
+    const w = sim.world;
+    const baseAngle = sim.random() * TAU;
+    for (let i = 0; i < 3; i++) {
+      const a = baseAngle + (i * TAU) / 3 + (sim.random() - 0.5) * 0.3;
+      const dist = (2.6 + sim.random() * 1.1) * scale;
+      const to = { x: at.x + Math.sin(a) * dist, z: at.z + Math.cos(a) * dist };
+      const id = sim.nextId++;
+      w.projectiles.push({
+        id,
+        kind: 'scatter_ember',
+        x: at.x,
+        y: 0.7,
+        z: at.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        angle: a,
+        radius: 0.36,
+        age: 0,
+        duration: 0.58 + i * 0.04,
+        evolved,
+        fromEnemy: false,
+      });
+      this.flights.set(id, {
+        slot,
+        origin: { x: at.x, z: at.z },
+        target: to,
+        direction: a,
+        phase: 0,
+        reach: 1.7 * scale,
+        damage: popDamage,
+        contacts: new Map(),
+        level: slot.level,
+        chainDepth: 1,
+      });
+    }
+  }
+
+  private queueFuseChains(
+    sim: Simulation,
+    slot: WeaponSlotState,
+    kills: Array<{ x: number; z: number }>,
+    blastDamage: number,
+    scale: number,
+    depth: number,
+    evolved: boolean,
+  ) {
+    if (depth > 3 || kills.length === 0) return;
+    const w = sim.world;
+    const limit = Math.min(4, kills.length);
+    for (let i = 0; i < limit; i++) {
+      const k = kills[i];
+      const id = sim.nextId++;
+      w.projectiles.push({
+        id,
+        kind: 'fuse_chain',
+        x: k.x,
+        y: 0.65,
+        z: k.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        angle: 0,
+        radius: 0.45,
+        age: 0,
+        duration: 0.14 + i * 0.035,
+        evolved,
+        fromEnemy: false,
+      });
+      this.flights.set(id, {
+        slot,
+        origin: { x: k.x, z: k.z },
+        target: { x: k.x, z: k.z },
+        direction: 0,
+        phase: 0,
+        reach: 2.35 * scale,
+        damage: blastDamage,
+        contacts: new Map(),
+        level: slot.level,
+        chainDepth: depth,
+      });
+    }
   }
 
   private spawnRuneTrail(sim: Simulation, slot: WeaponSlotState, at: Vec2, baseDamage: number, evolved: boolean) {
@@ -751,10 +892,19 @@ export class Arsenal {
           break;
         }
         case 'ember_bomb':
-        case 'meteor_bomb':
-          shot.x = f.origin.x * (1 - t) + f.target.x * t;
-          shot.z = f.origin.z * (1 - t) + f.target.z * t;
-          shot.y = (1 - t) * 1.3 + 4 * t * (1 - t) * (shot.evolved ? 9 : 5);
+        case 'meteor_bomb': {
+          const isMeteor = shot.kind === 'meteor_bomb' || shot.evolved;
+          const level = f.level ?? f.slot.level;
+          if (isMeteor) {
+            // Dramatic high sky descent onto the amber-frozen impact zone over 0.6s
+            shot.x = f.origin.x * (1 - t) + f.target.x * t;
+            shot.z = f.origin.z * (1 - t) + f.target.z * t;
+            shot.y = Math.max(0.2, 13.5 * (1 - t * t));
+          } else {
+            shot.x = f.origin.x * (1 - t) + f.target.x * t;
+            shot.z = f.origin.z * (1 - t) + f.target.z * t;
+            shot.y = (1 - t) * 1.3 + 4 * t * (1 - t) * 5;
+          }
           if (t >= 1) {
             w.events.push({
               type: 'explosion',
@@ -764,10 +914,119 @@ export class Arsenal {
               radius: f.reach,
               evolved: shot.evolved,
             });
-            sim.area(shot, f.reach, f.damage, f.slot, 14);
-            w.cameraTrauma = Math.max(w.cameraTrauma, shot.evolved ? 0.68 : 0.4);
+            // Calamity Meteor shatters amber-frozen enemies for heavy bonus damage!
+            if (isMeteor) {
+              let shatteredAny = false;
+              const shatterRes = sim.area(shot, f.reach, f.damage * 1.45, f.slot, 18, (pt) => {
+                const enemy = pt as { amberTimer?: number };
+                if ((enemy.amberTimer ?? 0) > 0) {
+                  enemy.amberTimer = 0;
+                  shatteredAny = true;
+                  return true;
+                }
+                return false;
+              });
+              const normalRes = sim.area(shot, f.reach, f.damage, f.slot, 15, (pt) => {
+                const enemy = pt as { id?: number };
+                return !shatterRes.hits.some((h) => h.id === enemy.id);
+              });
+              if (shatteredAny) {
+                w.events.push({
+                  type: 'weapon_ability',
+                  weaponId: 'ember_bombs',
+                  ability: 'amber_shatter',
+                  x: shot.x,
+                  z: shot.z,
+                  radius: f.reach,
+                  evolved: true,
+                });
+              }
+              const allKills = [...shatterRes.kills, ...normalRes.kills];
+              this.spawnScatterEmbers(sim, f.slot, shot, f.damage * 0.48, scale, true);
+              this.queueFuseChains(sim, f.slot, allKills, f.damage * 0.72, scale, 1, true);
+              this.spawnScorchedCrater(sim, f.slot, shot, f.reach * 1.05, f.damage * 0.36, true);
+            } else {
+              const res = sim.area(shot, f.reach, f.damage, f.slot, 14);
+              // Lv2 Scatter Sparks: 3 bouncing embers that pop
+              if (level >= 2) {
+                this.spawnScatterEmbers(sim, f.slot, shot, f.damage * 0.48, scale, false);
+              }
+              // Lv3 Fuse Chain: enemies killed by a blast explode themselves
+              if (level >= 3 && res.kills.length > 0) {
+                this.queueFuseChains(sim, f.slot, res.kills, f.damage * 0.75, scale, 1, false);
+              }
+              // Lv4 Scorched Earth: crater burns for 2 s, damaging enemies and breaking pots
+              if (level >= 4) {
+                this.spawnScorchedCrater(sim, f.slot, shot, f.reach * 0.96, f.damage * 0.32, false);
+              }
+            }
+            w.cameraTrauma = Math.max(w.cameraTrauma, isMeteor ? 0.72 : 0.4);
           }
           break;
+        }
+        case 'scatter_ember': {
+          // Bounces once at t = 0.6 then pops at t = 1.0
+          shot.x = f.origin.x + (f.target.x - f.origin.x) * t;
+          shot.z = f.origin.z + (f.target.z - f.origin.z) * t;
+          if (t < 0.6) {
+            shot.y = Math.sin((t / 0.6) * Math.PI) * 2.1 + 0.15;
+          } else {
+            shot.y = Math.sin(((t - 0.6) / 0.4) * Math.PI) * 0.95 + 0.12;
+          }
+          if (t >= 1) {
+            const res = sim.area(shot, f.reach, f.damage, f.slot, 8);
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'ember_bombs',
+              ability: 'scatter_pop',
+              x: shot.x,
+              z: shot.z,
+              radius: f.reach,
+              evolved: shot.evolved,
+            });
+            if ((f.level ?? f.slot.level) >= 3 && res.kills.length > 0) {
+              this.queueFuseChains(sim, f.slot, res.kills, f.damage * 0.85, scale, (f.chainDepth ?? 1) + 1, shot.evolved);
+            }
+          }
+          break;
+        }
+        case 'fuse_chain': {
+          if (t >= 1) {
+            w.events.push({
+              type: 'explosion',
+              kind: 'ember',
+              x: shot.x,
+              z: shot.z,
+              radius: f.reach,
+              evolved: shot.evolved,
+            });
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'ember_bombs',
+              ability: 'fuse_chain',
+              x: shot.x,
+              z: shot.z,
+              radius: f.reach,
+              evolved: shot.evolved,
+            });
+            const res = sim.area(shot, f.reach, f.damage, f.slot, 12);
+            if (res.kills.length > 0) {
+              this.queueFuseChains(sim, f.slot, res.kills, f.damage * 0.85, scale, (f.chainDepth ?? 1) + 1, shot.evolved);
+            }
+            w.cameraTrauma = Math.max(w.cameraTrauma, 0.32);
+          }
+          break;
+        }
+        case 'scorched_crater': {
+          const burnHit = (_pt: Vec2, id: number) => {
+            const next = f.contacts.get(id) ?? 0;
+            if (shot.age < next) return false;
+            f.contacts.set(id, shot.age + (shot.evolved ? 0.24 : 0.3));
+            return true;
+          };
+          sim.area(shot, shot.radius, f.damage, f.slot, shot.evolved ? 3 : 1.5, burnHit);
+          break;
+        }
         case 'skyfall_arrow':
           shot.y = 10 * (1 - t * t);
           if (t >= 1) {
@@ -1138,18 +1397,69 @@ export class Arsenal {
         }
         case 'ember_bombs': {
           reach = (2.7 + 0.2 * level + (evo ? 2 : 0)) * scale;
+          const scoreCluster = (e: Vec2) =>
+            sim.grid
+              .nearby(e.x, e.z, reach)
+              .filter((o) => o.hp > 0 && distance(e, o) <= reach).length;
           let best = target,
             high = 0;
           for (const e of candidates) {
-            const n = sim.grid
-              .nearby(e.x, e.z, reach)
-              .filter((o) => o.hp > 0 && distance(e, o) <= reach).length;
+            const n = scoreCluster(e);
             if (n > high) {
               high = n;
               best = e;
             }
           }
-          spawn(evo ? 'meteor_bomb' : 'ember_bomb', p, best, 0.7, 0.5, 32);
+          if (evo) {
+            // Calamity Meteor: freeze enemies in the impact zone in Chrono Amber for 0.6 s,
+            // then drop a meteor from the sky at t = 0.6 s to shatter them!
+            for (const e of sim.grid.nearby(best.x, best.z, reach + 2.0)) {
+              if (e.hp > 0 && distance(best, e) <= reach + e.radius) {
+                e.amberTimer = Math.max(e.amberTimer ?? 0, 0.65);
+              }
+            }
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'ember_bombs',
+              ability: 'amber_freeze',
+              x: best.x,
+              z: best.z,
+              radius: reach,
+              evolved: true,
+            });
+            const skyOrigin = { x: best.x - 3.6, z: best.z - 2.4 };
+            spawn('meteor_bomb', skyOrigin, best, 0.6, 0.72, 36, 0, direction, reach, { level });
+          } else {
+            spawn('ember_bomb', p, best, 0.7, 0.5, 32, 0, direction, reach, { level });
+            // Lv5 Twin Lob: throw a second bomb at the second-densest cluster
+            if (level >= 5) {
+              let second: Vec2 | null = null;
+              let secondHigh = 0;
+              for (const e of candidates) {
+                if (distance(e, best) < reach * 1.05) continue;
+                const n = scoreCluster(e);
+                if (n > secondHigh) {
+                  secondHigh = n;
+                  second = e;
+                }
+              }
+              if (!second) {
+                const oppAngle = bearing(p, best) + Math.PI * 0.72;
+                second = { x: p.x + Math.sin(oppAngle) * 5.2, z: p.z + Math.cos(oppAngle) * 5.2 };
+              }
+              spawn('ember_bomb', p, second, 0.82, 0.5, 30, 0, bearing(p, second), reach, { level });
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'ember_bombs',
+                ability: 'twin_lob',
+                x: p.x,
+                z: p.z,
+                targetX: second.x,
+                targetZ: second.z,
+                radius: reach,
+              });
+            }
+          }
           break;
         }
         case 'skyfall_arrows': {

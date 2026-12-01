@@ -693,3 +693,85 @@ test('spirit_orbs levels unlock Breathing Orbit, Kindred Threads, Warding Lights
     assert.ok(target.hp < 1000, 'Sanctuary Ring should turn blocked projectiles into beams hitting nearest enemy');
   }
 });
+
+test('ember_bombs levels unlock Scatter Sparks, Fuse Chain, Scorched Earth, Twin Lob, and Calamity Meteor', () => {
+  // Lv2 Scatter Sparks: explosion throws 3 bouncing embers that pop
+  {
+    const { engine, world } = fixture(51);
+    world.weapons = [weaponSlot('ember_bombs', 2)];
+    const foe = spawn(engine, 'boko', 4.0);
+    foe.hp = foe.maxHp = 500;
+    let maxScatters = 0;
+    let pops = 0;
+    for (let i = 0; i < 110; i++) {
+      const snap = engine.step(frame, idle);
+      maxScatters = Math.max(maxScatters, snap.projectiles.filter((p) => p.kind === 'scatter_ember').length);
+      pops += snap.events.filter((e) => e.type === 'weapon_ability' && e.ability === 'scatter_pop').length;
+    }
+    assert.equal(maxScatters, 3, 'Lv2 Scatter Sparks should spawn 3 bouncing embers');
+    assert.equal(pops, 3, 'All 3 scatter embers should pop');
+  }
+
+  // Lv3 Fuse Chain: enemies killed by a blast explode themselves
+  {
+    const { engine, world } = fixture(52);
+    world.weapons = [weaponSlot('ember_bombs', 3)];
+    const a = spawn(engine, 'chuchu', 4.0);
+    a.hp = a.maxHp = 10;
+    const b = engine['waves'].spawn(engine['sim'], 'boko', 5.2, 0.2);
+    b.hp = b.maxHp = 500;
+    const events = run(engine, 1.3);
+    assert.ok(
+      events.some((e) => e.type === 'weapon_ability' && e.ability === 'fuse_chain'),
+      'Lv3 Fuse Chain should detonate enemies killed by a blast',
+    );
+  }
+
+  // Lv4 Scorched Earth: crater burns for 2 s, damaging enemies and breaking pots inside it
+  {
+    const { engine, world, sim } = fixture(53);
+    world.weapons = [weaponSlot('ember_bombs', 4)];
+    const foe = spawn(engine, 'boko', 4.0);
+    foe.hp = foe.maxHp = 800;
+    let sawCrater = false;
+    for (let i = 0; i < 55; i++) {
+      const snap = engine.step(frame, idle);
+      if (snap.projectiles.some((p) => p.kind === 'scorched_crater')) {
+        sawCrater = true;
+        // Place a fresh pot inside the burning crater after the initial explosion
+        if (world.pots.length === 0) {
+          world.pots.push({ id: sim.nextId++, x: foe.x, z: foe.z, hp: 10, broken: false });
+        }
+      }
+    }
+    run(engine, 0.8);
+    assert.ok(sawCrater, 'Lv4 Scorched Earth should leave a burning crater');
+    assert.ok(world.pots[0]?.broken, 'Lv4 Scorched Earth crater should break pots inside it');
+  }
+
+  // Lv5 Twin Lob: throws a second bomb at the second-densest cluster
+  {
+    const { engine, world } = fixture(54);
+    world.weapons = [weaponSlot('ember_bombs', 5)];
+    spawn(engine, 'boko', 4.5).hp = 500;
+    engine['waves'].spawn(engine['sim'], 'boko', 6.5, Math.PI).hp = 500;
+    const snap = engine.step(frame, idle);
+    assert.equal(snap.projectiles.filter((p) => p.kind === 'ember_bomb').length, 2, 'Lv5 Twin Lob should throw 2 bombs');
+  }
+
+  // Evolution Calamity Meteor: freezes enemies in amber for 0.6 s, meteor shatters amber, leaves ember storm
+  {
+    const { engine, world } = fixture(55);
+    const slot = weaponSlot('ember_bombs', 5);
+    slot.evolved = true;
+    world.weapons = [slot];
+    const foe = spawn(engine, 'lizal', 4.5);
+    foe.hp = foe.maxHp = 1000;
+    const snap0 = engine.step(frame, idle);
+    assert.ok((snap0.enemies[0].amberTimer ?? 0) > 0.5, 'Calamity Meteor should freeze enemies in amber for ~0.6s');
+    const events = run(engine, 0.8);
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'amber_shatter'));
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'ember_storm'));
+    assert.ok(world.projectiles.some((p) => p.kind === 'scorched_crater' && p.evolved));
+  }
+});

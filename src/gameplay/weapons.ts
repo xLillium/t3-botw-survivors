@@ -25,16 +25,140 @@ interface Flight {
   reach: number;
   damage: number;
   contacts: Map<number, number>;
+  /** Optional per-flight flags for upgraded weapon behaviors. */
+  returning?: boolean;
+  didHitstop?: boolean;
 }
 
 export class Arsenal {
   private remaining = new Map<WeaponId, number>();
   private flights = new Map<number, Flight>();
   private left = true;
+  private galeSwingCount = 0;
+  private wasDashing = false;
+  private dashCutHits = new Set<number>();
+  private dashCutPrev: Vec2 | null = null;
+
+  private spawnCuttingGust(sim: Simulation, slot: WeaponSlotState, at: Vec2, baseDamage: number) {
+    const w = sim.world;
+    let activeGusts = 0;
+    for (const s of w.projectiles) if (s.kind === 'cutting_gust') activeGusts++;
+    if (activeGusts >= 6) return;
+    const scale = 1 + 0.09 * rank(w, 'echo_prism');
+    const radius = 2.15 * scale;
+    const id = sim.nextId++;
+    w.projectiles.push({
+      id,
+      kind: 'cutting_gust',
+      x: at.x,
+      y: 0.6,
+      z: at.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      angle: sim.random() * TAU,
+      radius,
+      age: 0,
+      duration: 1.0,
+      evolved: true,
+      fromEnemy: false,
+    });
+    this.flights.set(id, {
+      slot,
+      origin: { x: at.x, z: at.z },
+      target: { x: at.x, z: at.z },
+      direction: 0,
+      phase: 0,
+      reach: radius,
+      damage: baseDamage,
+      contacts: new Map(),
+    });
+    w.events.push({
+      type: 'weapon_ability',
+      weaponId: 'gale_blade',
+      ability: 'cutting_gust',
+      x: at.x,
+      z: at.z,
+      radius,
+      evolved: true,
+    });
+  }
 
   tick(sim: Simulation, dt: number) {
     const w = sim.world,
       p = w.player;
+    const galeSlot = w.weapons.find((s) => s.id === 'gale_blade');
+    const scale = 1 + 0.09 * rank(w, 'echo_prism');
+
+    // Gale Blade Lv5 Dash Cut: dashing through enemies slashes everything along the dash path.
+    if (galeSlot && galeSlot.level >= 5) {
+      if (p.isDashing) {
+        const dashRadius = 2.15 * scale;
+        const dashDmg =
+          20 * (1 + 0.16 * (galeSlot.level - 1)) * (galeSlot.evolved ? 1.4 : 1);
+        if (!this.wasDashing) {
+          this.dashCutHits.clear();
+          this.dashCutPrev = { x: p.x, z: p.z };
+          const id = sim.nextId++;
+          w.projectiles.push({
+            id,
+            kind: 'gale_dash_cut',
+            x: p.x,
+            y: 0.85,
+            z: p.z,
+            vx: p.vx,
+            vy: 0,
+            vz: p.vz,
+            angle: p.facingAngle,
+            radius: dashRadius,
+            age: 0,
+            duration: 0.25,
+            evolved: galeSlot.evolved,
+            fromEnemy: false,
+          });
+          this.flights.set(id, {
+            slot: galeSlot,
+            origin: { x: p.x, z: p.z },
+            target: { x: p.x, z: p.z },
+            direction: p.facingAngle,
+            phase: 1,
+            reach: dashRadius,
+            damage: dashDmg,
+            contacts: new Map(),
+          });
+          w.events.push({
+            type: 'weapon_ability',
+            weaponId: 'gale_blade',
+            ability: 'dash_cut',
+            x: p.x,
+            z: p.z,
+            angle: p.facingAngle,
+            radius: dashRadius,
+            evolved: galeSlot.evolved,
+          });
+        }
+        const acceptDash = (_point: Vec2, id: number) => {
+          if (this.dashCutHits.has(id)) return false;
+          this.dashCutHits.add(id);
+          return true;
+        };
+        const samples: Vec2[] = this.dashCutPrev
+          ? [{ x: (this.dashCutPrev.x + p.x) * 0.5, z: (this.dashCutPrev.z + p.z) * 0.5 }, p]
+          : [p];
+        const critChance = galeSlot.evolved ? 0.15 : undefined;
+        for (const pt of samples) {
+          const res = sim.area(pt, dashRadius, dashDmg, galeSlot, 12, acceptDash, critChance);
+          if (galeSlot.evolved) {
+            for (const c of res.crits) this.spawnCuttingGust(sim, galeSlot, c, dashDmg * 0.36);
+          }
+        }
+        this.dashCutPrev = { x: p.x, z: p.z };
+      } else {
+        this.dashCutPrev = null;
+      }
+    }
+    this.wasDashing = p.isDashing;
+
     for (const slot of w.weapons) {
       const interval =
         timings[slot.id] * (1 - 0.07 * rank(w, 'chrono_amber')) * (1 - 0.055 * (slot.level - 1));
@@ -61,25 +185,93 @@ export class Arsenal {
           shot.age +
             (shot.kind === 'spirit_orb'
               ? 0.48
-              : shot.kind === 'boomerang' || shot.kind === 'chakram'
-                ? 0.38
-                : Infinity),
+              : shot.kind === 'cutting_gust'
+                ? 0.22
+                : shot.kind === 'wind_edge' && f.returning
+                  ? 0.36
+                  : shot.kind === 'boomerang' || shot.kind === 'chakram'
+                    ? 0.38
+                    : Infinity),
         );
         return true;
       };
       switch (shot.kind) {
         case 'gale_slash':
+        case 'gale_spin':
         case 'tempest_wave': {
-          const evolved = shot.evolved;
+          const fullCircle = shot.evolved || shot.kind === 'gale_spin';
+          const knockback = shot.kind === 'gale_spin' ? 19 : shot.evolved ? 13 : 9;
           shot.x = p.x;
           shot.z = p.z;
-          shot.angle = f.direction + (t - 0.5) * (evolved ? TAU : 2.45) * f.phase;
-          sim.area(p, f.reach, f.damage, f.slot, 9, (point, id, radius) => {
-            const a = bearing(p, point) - f.direction;
-            return (
-              (evolved || Math.cos(a) > 0.28 || distance(p, point) < radius + 0.8) && oneHit(point, id)
-            );
-          });
+          shot.angle = f.direction + (t - 0.5) * (fullCircle ? TAU : 2.45) * f.phase;
+          const critChance = shot.evolved ? 0.15 : undefined;
+          const res = sim.area(
+            p,
+            f.reach,
+            f.damage,
+            f.slot,
+            knockback,
+            (point, id, radius) => {
+              const a = bearing(p, point) - f.direction;
+              return (
+                (fullCircle || Math.cos(a) > 0.28 || distance(p, point) < radius + 0.8) &&
+                oneHit(point, id)
+              );
+            },
+            critChance,
+          );
+          if (shot.kind === 'gale_spin' && res.hits.length > 0 && !f.didHitstop) {
+            f.didHitstop = true;
+            w.hitstopTimer = Math.max(w.hitstopTimer, 3 / 60);
+            w.cameraTrauma = Math.max(w.cameraTrauma, 0.42);
+          }
+          if (shot.evolved) {
+            for (const c of res.crits) this.spawnCuttingGust(sim, f.slot, c, f.damage * 0.38);
+          }
+          break;
+        }
+        case 'wind_edge': {
+          if (f.returning) {
+            // Tempest Sever 3rd-beat cross crescent: flies out ~6.4m and curves back to Aelion.
+            const forward = Math.sin(t * Math.PI) * f.reach;
+            const side = Math.sin(t * TAU) * 1.15 * scale;
+            shot.x =
+              f.origin.x * (1 - t) +
+              p.x * t +
+              Math.sin(f.direction) * forward +
+              Math.cos(f.direction) * side;
+            shot.z =
+              f.origin.z * (1 - t) +
+              p.z * t +
+              Math.cos(f.direction) * forward -
+              Math.sin(f.direction) * side;
+            const dx = shot.x - prev.x;
+            const dz = shot.z - prev.z;
+            if (dx * dx + dz * dz > 1e-6) shot.angle = Math.atan2(dx, dz);
+          } else {
+            // Gale Blade Lv4 Wind Edge: short ~4.4m piercing flying wind crescent.
+            const ease = 1 - Math.pow(1 - t, 1.85);
+            const dist = f.reach * ease;
+            shot.x = f.origin.x + Math.sin(f.direction) * dist;
+            shot.z = f.origin.z + Math.cos(f.direction) * dist;
+            shot.angle = f.direction;
+          }
+          const critChance = shot.evolved ? 0.15 : undefined;
+          const res = sim.area(shot, shot.radius, f.damage, f.slot, 6, oneHit, critChance);
+          if (shot.evolved) {
+            for (const c of res.crits) this.spawnCuttingGust(sim, f.slot, c, f.damage * 0.42);
+          }
+          break;
+        }
+        case 'gale_dash_cut': {
+          shot.x = p.x;
+          shot.z = p.z;
+          shot.angle = f.direction;
+          break;
+        }
+        case 'cutting_gust': {
+          shot.angle += dt * 11;
+          sim.area(shot, shot.radius, f.damage, f.slot, 3.5, oneHit, 0);
           break;
         }
         case 'boomerang':
@@ -178,7 +370,7 @@ export class Arsenal {
     const target = aim ?? { x: p.x + 7 * Math.sin(direction), z: p.z + 7 * Math.cos(direction) };
     const scale = 1 + 0.09 * rank(w, 'echo_prism');
     let reach = 1;
-    const damage = (base: number) => base * (1 + 0.25 * (level - 1)) * (evo ? 1.48 : 1);
+    const damage = (base: number) => base * (1 + 0.16 * (level - 1)) * (evo ? 1.42 : 1);
     const spawn = (
       kind: ProjectileKind,
       at: Vec2,
@@ -188,6 +380,8 @@ export class Arsenal {
       base: number,
       phase = 0,
       angle = direction,
+      flightReach = reach,
+      extra?: Partial<Flight>,
     ) => {
       const id = sim.nextId++;
       const shot: ProjectileSnapshot = {
@@ -209,19 +403,105 @@ export class Arsenal {
       w.projectiles.push(shot);
       this.flights.set(id, {
         slot,
-        origin: { x: p.x, z: p.z },
+        origin: { x: at.x, z: at.z },
         target: { x: to.x, z: to.z },
         direction: angle,
         phase,
-        reach,
+        reach: flightReach,
         damage: damage(base),
         contacts: new Map(),
+        ...extra,
       });
     };
     if (slot.id === 'gale_blade') {
+      this.galeSwingCount++;
+      const isThirdBeat = this.galeSwingCount % 3 === 0;
+      const sweepSign = this.left ? 1 : -1;
       reach = (3.6 + 0.24 * level + (evo ? 1.6 : 0)) * scale;
-      spawn(evo ? 'tempest_wave' : 'gale_slash', p, target, 0.23, reach, 16, this.left ? 1 : -1);
-      p.attackKind = evo ? 'spin_attack' : this.left ? 'slash_left' : 'slash_right';
+
+      if (evo) {
+        // Tempest Sever: every swing is a full circle
+        spawn('tempest_wave', p, target, 0.26, reach, 17, sweepSign, direction, reach);
+        p.attackKind = 'spin_attack';
+        if (isThirdBeat) {
+          // Every 3rd swing throws 4 wind crescents in a cross that curve back to you
+          const crossReach = 6.8 * scale;
+          for (let k = 0; k < 4; k++) {
+            const a = direction + (k * Math.PI) / 2;
+            spawn('wind_edge', p, target, 1.05, 1.45 * scale, 14, 1, a, crossReach, { returning: true });
+          }
+          w.events.push({
+            type: 'weapon_ability',
+            weaponId: 'gale_blade',
+            ability: 'tempest_cross',
+            x: p.x,
+            z: p.z,
+            angle: direction,
+            radius: crossReach,
+            evolved: true,
+          });
+        } else {
+          // Non-3rd-beat swings still fire Wind Edge forward so Evo stays strictly above Lv5
+          spawn('wind_edge', p, target, 0.48, 1.35 * scale, 12, 1, direction, 4.8 * scale);
+        }
+      } else if (level >= 3 && isThirdBeat) {
+        // Lv3 Third Beat: every 3rd swing is a full 360° spin slash with heavy knockback & hit-stop
+        const spinReach = reach * 1.22;
+        spawn('gale_spin', p, target, 0.28, spinReach, 21, sweepSign, direction, spinReach);
+        p.attackKind = 'spin_attack';
+        w.events.push({
+          type: 'weapon_ability',
+          weaponId: 'gale_blade',
+          ability: 'third_beat',
+          x: p.x,
+          z: p.z,
+          angle: direction,
+          radius: spinReach,
+        });
+        if (level >= 4) {
+          spawn('wind_edge', p, target, 0.48, 1.3 * scale, 12, 1, direction, 4.6 * scale);
+          w.events.push({
+            type: 'weapon_ability',
+            weaponId: 'gale_blade',
+            ability: 'wind_edge',
+            x: p.x,
+            z: p.z,
+            angle: direction,
+            radius: 4.6 * scale,
+          });
+        }
+      } else {
+        // Base forward slash (Lv1+)
+        spawn('gale_slash', p, target, 0.23, reach, 16, sweepSign, direction, reach);
+        p.attackKind = this.left ? 'slash_left' : 'slash_right';
+        // Lv2 Backcut: every swing also slashes behind you with a slightly smaller crescent
+        if (level >= 2) {
+          const backReach = reach * 0.78;
+          spawn('gale_slash', p, target, 0.22, backReach, 12.5, -sweepSign, direction + Math.PI, backReach);
+          w.events.push({
+            type: 'weapon_ability',
+            weaponId: 'gale_blade',
+            ability: 'backcut',
+            x: p.x,
+            z: p.z,
+            angle: direction + Math.PI,
+            radius: backReach,
+          });
+        }
+        // Lv4 Wind Edge: launches a short flying wind crescent (~4m) that pierces enemies
+        if (level >= 4) {
+          spawn('wind_edge', p, target, 0.48, 1.3 * scale, 12, 1, direction, 4.6 * scale);
+          w.events.push({
+            type: 'weapon_ability',
+            weaponId: 'gale_blade',
+            ability: 'wind_edge',
+            x: p.x,
+            z: p.z,
+            angle: direction,
+            radius: 4.6 * scale,
+          });
+        }
+      }
       this.left = !this.left;
       if (!p.isDashing) p.facingAngle = direction;
     } else {
@@ -291,6 +571,7 @@ export class Arsenal {
       type: 'weapon_cast',
       weaponId: slot.id,
       evolved: evo,
+      level,
       x: p.x,
       z: p.z,
       angle: direction,

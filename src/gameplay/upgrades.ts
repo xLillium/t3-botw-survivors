@@ -57,7 +57,16 @@ export const blessingIds = Object.keys(blessings) as BlessingId[];
 
 export const weaponRankDescriptions: Partial<
   Record<WeaponId, Partial<Record<2 | 3 | 4 | 5 | 'evolution', string>>>
-> = {};
+> = {
+  gale_blade: {
+    2: 'NEW: Backcut - every swing also slashes behind you with a smaller crescent.',
+    3: 'NEW: Third Beat - every 3rd swing is a 360° spin slash with heavy knockback and hit-stop.',
+    4: 'NEW: Wind Edge - each slash launches a flying wind crescent that pierces enemies.',
+    5: 'NEW: Dash Cut - dashing through enemies slashes everything along the dash path.',
+    evolution:
+      'EVOLVE: Tempest Sever - 360° swings, 4 returning wind crescents every 3rd swing, and crits leave cutting gusts.',
+  },
+};
 
 export function describeWeaponUpgrade(
   id: WeaponId,

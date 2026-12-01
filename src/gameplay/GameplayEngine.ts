@@ -423,10 +423,11 @@ export class GameplayEngine {
     w.waveNumber = evolved ? 4 : 2;
     w.sunWarmth = evolved ? 0.55 : 0.12;
     p.level = evolved ? 14 : 2 + clampedLevel * 2;
-    p.hp = p.maxHp = 500;
+    p.hp = p.maxHp = 160;
     p.stamina = p.maxStamina = 100;
     p.xp = 0;
     p.xpToNext = 99999;
+    this.waves.suppressMilestones();
     const slot = weaponSlot(weaponId, evolved ? 5 : clampedLevel);
     slot.evolved = evolved;
     w.weapons = [slot];
@@ -435,7 +436,7 @@ export class GameplayEngine {
       ? [{ id: evoBlessing, name: blessings[evoBlessing][0], level: 2, maxLevel: 5 }]
       : [];
     if (evolved && evoBlessing === 'hearty_truffle') {
-      p.maxHp = p.hp = 540;
+      p.maxHp = p.hp = 200;
     }
     w.enemies = [];
     const enemyCount = options?.enemyCount ?? 22;

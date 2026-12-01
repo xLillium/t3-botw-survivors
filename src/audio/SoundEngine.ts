@@ -257,7 +257,10 @@ export class SoundEngine {
     for (const e of events) {
       switch (e.type) {
         case 'weapon_cast':
-          if (casts++ < 3) this.sfxWeaponCast(e.weaponId, e.evolved);
+          if (casts++ < 3) this.sfxWeaponCast(e.weaponId, e.evolved, e.level ?? 1);
+          break;
+        case 'weapon_ability':
+          this.sfxWeaponAbility(e.weaponId, e.ability, !!e.evolved);
           break;
         case 'enemy_hit':
           if (e.crit || hits++ < 2) this.sfxHit(e.crit);
@@ -927,12 +930,12 @@ export class SoundEngine {
   /* SFX                                                               */
   /* ================================================================ */
 
-  private sfxWeaponCast(id: WeaponId, evolved: boolean): void {
+  private sfxWeaponCast(id: WeaponId, evolved: boolean, level = 1): void {
     const g = this.claim(`cast_${id}`, id === 'spirit_orbs' ? 0.12 : 0.07, 0.4);
     if (!g) return;
     const t = g.ctx.currentTime + 0.004;
     const out = g.sfx;
-    const boost = evolved ? 1.25 : 1;
+    const boost = (evolved ? 1.25 : 1) * (1 + (level - 1) * 0.04);
     switch (id) {
       case 'gale_blade': {
         this.noise(g, { t, attack: 0.02, release: 0.17, peak: 0.2 * boost, out, filter: 'bandpass', freq: this.rand(800, 1000), freqEnd: 4200, q: 1.3 });
@@ -1000,6 +1003,43 @@ export class SoundEngine {
         if (evolved) this.chime(g, mtof(81), t + 0.1, 0.03, g.reverbIn, 1);
         break;
       }
+      default:
+        break;
+    }
+  }
+
+  private sfxWeaponAbility(weaponId: WeaponId, ability: string, evolved: boolean): void {
+    void weaponId;
+    const g = this.claim(`ability_${ability}`, 0.06, 0.45);
+    if (!g) return;
+    const t = g.ctx.currentTime + 0.004;
+    const out = g.sfx;
+    switch (ability) {
+      case 'backcut':
+        this.noise(g, { t: t + 0.035, attack: 0.012, release: 0.13, peak: 0.14, out, filter: 'bandpass', freq: 1450, freqEnd: 4800, q: 1.6 });
+        break;
+      case 'third_beat':
+        this.noise(g, { t, attack: 0.015, release: 0.28, peak: 0.26, out, filter: 'bandpass', freq: 580, freqEnd: 3800, q: 1.0 });
+        this.tone(g, { type: 'triangle', freq: 420, freqEnd: 170, t, attack: 0.005, release: 0.2, peak: 0.14, out });
+        this.chime(g, mtof(81), t + 0.03, 0.045, out, 0.38);
+        break;
+      case 'wind_edge':
+        this.noise(g, { t, attack: 0.008, release: 0.16, peak: 0.12, out, filter: 'highpass', freq: 3400, freqEnd: 6200 });
+        this.tone(g, { freq: 1180, freqEnd: 740, t, attack: 0.004, release: 0.12, peak: 0.045, out });
+        break;
+      case 'dash_cut':
+        this.noise(g, { t, attack: 0.008, release: 0.22, peak: 0.24, out, filter: 'bandpass', freq: 1100, freqEnd: 5600, q: 1.2 });
+        this.chime(g, mtof(evolved ? 88 : 83), t + 0.015, 0.055, out, 0.35);
+        break;
+      case 'tempest_cross':
+        this.noise(g, { t, attack: 0.015, release: 0.34, peak: 0.26, out, filter: 'bandpass', freq: 900, freqEnd: 5200, q: 1.1 });
+        this.chime(g, mtof(86), t + 0.02, 0.05, out, 0.45);
+        this.chime(g, mtof(90), t + 0.07, 0.045, g.reverbIn, 0.55);
+        break;
+      case 'cutting_gust':
+        this.noise(g, { t, attack: 0.03, hold: 0.14, release: 0.32, peak: 0.14, out, filter: 'bandpass', freq: 1600, freqEnd: 3400, q: 2.4 });
+        this.tone(g, { freq: 620, freqEnd: 920, t, attack: 0.02, release: 0.24, peak: 0.04, out });
+        break;
       default:
         break;
     }

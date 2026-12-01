@@ -141,10 +141,12 @@ export class Simulation {
     slot?: WeaponSlotState,
     impulse = 0,
     origin = this.world.player as Vec2,
-  ) {
+    critChanceOverride?: number,
+  ): { dealt: number; crit: boolean; killed: boolean } {
     const w = this.world;
-    if (enemy.hp <= 0 || w.phase !== 'playing') return;
-    const crit = !!slot && this.random() < 0.09;
+    if (enemy.hp <= 0 || w.phase !== 'playing') return { dealt: 0, crit: false, killed: false };
+    const critChance = critChanceOverride ?? 0.09;
+    const crit = !!slot && this.random() < critChance;
     const power = slot ? (1 + 0.14 * rank(w, 'hylian_whetstone')) * this.metaBonuses.damageMultiplier : 1;
     const damage = Math.round(base * power * (crit ? 1.8 : 1));
     if (slot) {
@@ -160,6 +162,7 @@ export class Simulation {
         weaponId: slot.id,
       });
     }
+    const dealt = Math.min(damage, enemy.hp);
     enemy.hp = Math.max(0, enemy.hp - damage);
     enemy.hitFlash = 1;
     const recoil = this.knockback.get(enemy);
@@ -182,7 +185,7 @@ export class Simulation {
       w.hitstopTimer = killed ? 4 / 60 : 3 / 60;
       this.hitstopCooldown = 0.25;
     }
-    if (enemy.hp > 0) return;
+    if (enemy.hp > 0) return { dealt, crit, killed: false };
     w.player.kills++;
     w.player.streak = this.killTimer > 0 ? w.player.streak + 1 : 1;
     this.killTimer = 2;
@@ -211,6 +214,7 @@ export class Simulation {
         w.player.animState = 'victory';
       }
     }
+    return { dealt, crit, killed: true };
   }
 
   area(
@@ -220,14 +224,24 @@ export class Simulation {
     slot?: WeaponSlotState,
     impulse = 0,
     accept: (point: Vec2, id: number, radius: number) => boolean = () => true,
-  ) {
+    critChanceOverride?: number,
+  ): { hits: EnemySnapshot[]; crits: EnemySnapshot[]; kills: EnemySnapshot[] } {
+    const hits: EnemySnapshot[] = [];
+    const crits: EnemySnapshot[] = [];
+    const kills: EnemySnapshot[] = [];
     for (const enemy of this.grid.nearby(center.x, center.z, radius + 2.5)) {
       if (
         enemy.hp > 0 &&
         distance(center, enemy) <= radius + enemy.radius &&
         accept(enemy, enemy.id, enemy.radius)
-      )
-        this.hit(enemy, damage, slot, impulse, center);
+      ) {
+        const res = this.hit(enemy, damage, slot, impulse, center, critChanceOverride);
+        if (res.dealt > 0) {
+          hits.push(enemy);
+          if (res.crit) crits.push(enemy);
+          if (res.killed) kills.push(enemy);
+        }
+      }
     }
     for (const pot of this.world.pots) {
       if (pot.broken || distance(center, pot) > radius + 0.45 || !accept(pot, pot.id, 0.45)) continue;
@@ -239,5 +253,6 @@ export class Simulation {
       const kind = roll < 0.35 ? 'heart' : roll < 0.58 ? 'magnet' : 'xp_large';
       this.drop(kind, pot, kind === 'heart' ? 28 : kind === 'magnet' ? 1 : 10);
     }
+    return { hits, crits, kills };
   }
 }

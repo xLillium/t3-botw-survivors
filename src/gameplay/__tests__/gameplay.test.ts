@@ -444,3 +444,95 @@ test('a public-API-only run can clear three shrines, draft a build and defeat th
   assert.equal(world.phase, 'victory');
   assert.ok(world.elapsed >= 270 && world.player.hp > 0);
 });
+
+test('gale_blade levels unlock Backcut, Third Beat, Wind Edge, Dash Cut, and Tempest Sever', () => {
+  // Lv2 Backcut: hits enemy directly behind the aimed target
+  {
+    const { engine, world } = fixture(21);
+    world.weapons = [weaponSlot('gale_blade', 2)];
+    const front = spawn(engine, 'boko', 2.2);
+    const back = engine['waves'].spawn(engine['sim'], 'boko', 2.2, Math.PI);
+    front.hp = front.maxHp = back.hp = back.maxHp = 500;
+    const events = run(engine, 0.35);
+    assert.ok(front.hp < 500 && back.hp < 500, 'Lv2 Backcut should hit both front and rear enemies');
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'backcut'));
+  }
+
+  // Lv3 Third Beat: every 3rd swing is a 360° spin slash with heavy knockback and hit-stop
+  {
+    const { engine, world } = fixture(22);
+    world.weapons = [weaponSlot('gale_blade', 3)];
+    const flank = engine['waves'].spawn(engine['sim'], 'boko', 3.4, Math.PI / 2);
+    flank.hp = flank.maxHp = 500;
+    let sawSpin = false;
+    let sawThirdBeat = false;
+    for (let i = 0; i < 160; i++) {
+      const snap = engine.step(frame, idle);
+      if (snap.projectiles.some((p) => p.kind === 'gale_spin')) sawSpin = true;
+      if (snap.events.some((e) => e.type === 'weapon_ability' && e.ability === 'third_beat')) sawThirdBeat = true;
+    }
+    assert.ok(sawSpin && sawThirdBeat, 'Lv3 Third Beat should trigger 360° gale_spin on 3rd swing');
+    assert.ok(flank.hp < 500, 'Lv3 Third Beat should hit flanking enemy in 360° arc');
+  }
+
+  // Lv4 Wind Edge: launches a flying wind crescent (~4m) that pierces enemies
+  {
+    const { engine, world } = fixture(23);
+    world.weapons = [weaponSlot('gale_blade', 4)];
+    const near = spawn(engine, 'boko', 2.0);
+    const far = spawn(engine, 'boko', 5.2);
+    near.hp = near.maxHp = far.hp = far.maxHp = 500;
+    let sawEdge = false;
+    for (let i = 0; i < 35; i++) {
+      const snap = engine.step(frame, idle);
+      if (snap.projectiles.some((p) => p.kind === 'wind_edge')) sawEdge = true;
+    }
+    assert.ok(sawEdge, 'Lv4 Wind Edge should spawn wind_edge projectile');
+    assert.ok(far.hp < 500, 'Lv4 Wind Edge should pierce and hit enemy ~5m away');
+  }
+
+  // Lv5 Dash Cut: dashing through enemies slashes everything along the dash path
+  {
+    const { engine, world } = fixture(24);
+    world.weapons = [weaponSlot('gale_blade', 5)];
+    // Delay regular slash so only Dash Cut damages
+    engine['arsenal']['remaining'].set('gale_blade', 5);
+    const foe = engine['waves'].spawn(engine['sim'], 'boko', 2.4, Math.PI / 2);
+    foe.hp = foe.maxHp = 500;
+    const events = run(engine, 0.3, { ...east, dashPressed: true });
+    assert.ok(events.some((e) => e.type === 'weapon_ability' && e.ability === 'dash_cut'));
+    assert.ok(foe.hp < 500, 'Lv5 Dash Cut should slash enemy along dash path');
+  }
+
+  // Evolution Tempest Sever: 4 returning crescents every 3rd swing + crits leave cutting gust
+  {
+    const { engine, world } = fixture(25);
+    const slot = weaponSlot('gale_blade', 5);
+    slot.evolved = true;
+    world.weapons = [slot];
+    for (let i = 0; i < 16; i++) {
+      const f = engine['waves'].spawn(engine['sim'], 'boko', 3.4, (i / 16) * Math.PI * 2);
+      f.hp = f.maxHp = 2000;
+    }
+    let sawCross = false;
+    let sawGust = false;
+    for (let i = 0; i < 200; i++) {
+      const snap = engine.step(frame, idle);
+      if (snap.events.some((e) => e.type === 'weapon_ability' && e.ability === 'tempest_cross')) sawCross = true;
+      if (snap.projectiles.some((p) => p.kind === 'cutting_gust')) sawGust = true;
+    }
+    assert.ok(sawCross, 'Tempest Sever should throw 4-way cross on 3rd swing');
+    assert.ok(sawGust, 'Tempest Sever crits should leave cutting_gust');
+  }
+
+  // Level-up cards describe new behaviors in one line
+  {
+    const { engine, world, sim } = fixture(26);
+    world.weapons = [weaponSlot('gale_blade', 1)];
+    const choices = draft(world, sim.random);
+    // Check via forceWeaponLevelUp that Lv2 card says NEW: Backcut
+    const snap = engine.forceWeaponLevelUp('gale_blade', 1, false);
+    assert.ok(snap.upgradeChoices[0].description.startsWith('NEW: Backcut'));
+    assert.ok(choices.length === 3);
+  }
+});

@@ -74,6 +74,10 @@ export type PickupKind =
 
 export type ProjectileKind =
   | 'gale_slash'
+  | 'gale_spin'
+  | 'wind_edge'
+  | 'gale_dash_cut'
+  | 'cutting_gust'
   | 'tempest_wave'
   | 'boomerang'
   | 'chakram'
@@ -236,10 +240,23 @@ export type GameplayEvent =
       type: 'weapon_cast';
       weaponId: WeaponId;
       evolved: boolean;
+      level?: number;
       x: number;
       z: number;
       angle: number;
       radius: number;
+    }
+  | {
+      type: 'weapon_ability';
+      weaponId: WeaponId;
+      ability: string;
+      x: number;
+      z: number;
+      angle?: number;
+      radius?: number;
+      targetX?: number;
+      targetZ?: number;
+      evolved?: boolean;
     }
   | {
       type: 'enemy_hit';

@@ -1537,8 +1537,8 @@ export class VfxSystem {
     // Cyclone shared materials + warm pools for slash & cyclone projectiles
     this.cycloneOuterMat = this.trackMat(createWindSlashMaterial(this.textures, '#ffffff', '#3cf2c6', '#16877a'));
     this.cycloneInnerMat = this.trackMat(createWindSlashMaterial(this.textures, '#fff9cc', '#ffd859', '#38e8c6'));
-    for (let i = 0; i < 6; i++) this.allocateSlashProjectileSlot();
-    for (let i = 0; i < 4; i++) this.allocateCycloneProjectileSlot();
+    for (let i = 0; i < 20; i++) this.allocateSlashProjectileSlot();
+    for (let i = 0; i < 10; i++) this.allocateCycloneProjectileSlot();
 
     // 3. Transient mesh pools (few, large shapes)
     for (let i = 0; i < MAX_DOMES; i++) {
@@ -2008,10 +2008,32 @@ export class VfxSystem {
 
       switch (pr.kind) {
         case 'gale_slash':
+        case 'gale_spin':
         case 'tempest_wave': {
           const slot = this.slashProjPool[slashIdx++];
           if (!slot) break;
           this.renderSlash(slot, pr, lifeRatio, groundY, animTime, emit);
+          break;
+        }
+
+        case 'wind_edge': {
+          const slot = this.slashProjPool[slashIdx++];
+          if (!slot) break;
+          this.renderWindEdge(slot, pr, lifeRatio, groundY, animTime, emit);
+          break;
+        }
+
+        case 'gale_dash_cut': {
+          const slot = this.slashProjPool[slashIdx++];
+          if (!slot) break;
+          this.renderDashCut(slot, pr, lifeRatio, groundY, animTime, emit);
+          break;
+        }
+
+        case 'cutting_gust': {
+          const slot = this.cycloneProjPool[cycloneIdx++];
+          if (!slot) break;
+          this.renderCuttingGust(slot, pr, lifeRatio, fadeOut, groundY, animTime, emit);
           break;
         }
 
@@ -2380,6 +2402,8 @@ export class VfxSystem {
     const lv = this.weaponLv[W_BLADE];
     const level = this.weaponLevel[W_BLADE];
     const isTempest = pr.kind === 'tempest_wave' || pr.evolved;
+    const isSpin = pr.kind === 'gale_spin';
+    const isFullCircle = isTempest || isSpin;
 
     // Sweep direction drives which tip carries the hot head
     if (slot.lastId === pr.id) {
@@ -2398,14 +2422,14 @@ export class VfxSystem {
     const dk = t - 0.32;
     const impact = Math.exp(-(dk * dk) / 0.02);
     const opacity = appear * fade;
-    const intensity = (isTempest ? 1.5 : 1.25 + 0.45 * lv) * (1 + 0.45 * impact);
-    const fill = isTempest ? 1.0 : 0.42 + 0.5 * lv;
+    const intensity = (isTempest ? 1.55 : isSpin ? 1.65 : 1.25 + 0.4 * lv) * (1 + 0.45 * impact);
+    const fill = isFullCircle ? 1.0 : 0.44 + 0.48 * lv;
     const head = slot.sweepSign === 0 ? 0.5 : 0.5 + 0.3 * slot.sweepSign;
 
     slot.group.visible = true;
     slot.group.position.set(pr.x, groundY + 0.62, pr.z);
     slot.group.rotation.set(0, pr.angle, 0);
-    const scaleR = Math.max(0.95, pr.radius * (isTempest ? 1.15 : 1.05)) * (0.88 + 0.12 * appear + 0.05 * smoothstep(0.6, 1, t));
+    const scaleR = Math.max(0.82, pr.radius * (isFullCircle ? 1.15 : 1.05)) * (0.88 + 0.12 * appear + 0.05 * smoothstep(0.6, 1, t));
     slot.group.scale.setScalar(scaleR);
 
     const pm = slot.primaryMat.uniforms;
@@ -2415,14 +2439,13 @@ export class VfxSystem {
     pm.uFill.value = fill;
     pm.uHead.value = head;
     (pm.uBodyColor.value as THREE.Color).copy(isTempest ? C_TEMPEST_BODY : C_SLASH_BODY);
-    (pm.uRimColor.value as THREE.Color).copy(isTempest ? C_TEMPEST_RIM : C_SLASH_RIM);
+    (pm.uRimColor.value as THREE.Color).copy(isTempest ? C_TEMPEST_RIM : isSpin ? C_ORB_HALO : C_SLASH_RIM);
 
     const bm = slot.backingMat.uniforms;
     bm.uOpacity.value = opacity * 0.85;
     bm.uFill.value = fill;
 
     // Level 3+: trailing echo arc; level 5: outer whisper arc
-    // (Tempest already layers four arcs, so the echo/whisper stay for the base blade.)
     const showEcho = !isTempest && level >= 3;
     const showWhisper = !isTempest && level >= 5;
     slot.echoMesh.visible = showEcho;
@@ -2438,17 +2461,17 @@ export class VfxSystem {
       em.uHead.value = -1;
     }
 
-    // Evolution: blazing 360-degree twin-arc golden-cyan tempest vortex
-    slot.oppPrimaryMesh.visible = isTempest;
-    slot.oppBackingMesh.visible = isTempest;
+    // Full-circle 360° twin arcs (Lv3 Third Beat + Tempest Sever Evolution)
+    slot.oppPrimaryMesh.visible = isFullCircle;
+    slot.oppBackingMesh.visible = isFullCircle;
     slot.secondaryMesh.visible = isTempest;
     slot.oppSecondaryMesh.visible = isTempest;
     if (isTempest) {
       const sm = slot.secondaryMat.uniforms;
       sm.uTime.value = animTime * 1.25 + pr.id;
-      sm.uOpacity.value = opacity * 0.6;
+      sm.uOpacity.value = opacity * 0.65;
       sm.uIntensity.value = intensity;
-      sm.uFill.value = 0.75;
+      sm.uFill.value = 0.78;
       sm.uHead.value = head;
     }
 
@@ -2463,6 +2486,15 @@ export class VfxSystem {
         this.spawnSparkBurst(pr.x - (hx - pr.x), y, pr.z - (hz - pr.z), 1, 2.4, 1.6, -2.0, 0.3, '#6ffff0', 1.6);
         const g = this.glints.spawn(G_STAR, hx, y + 0.1, hz, 0.7, 0.2, 0.12, C_TEMPEST_RIM, 2.2);
         g.rot = a;
+      } else if (isSpin) {
+        const g1 = this.glints.spawn(G_LEAF, hx, y, hz, 0.42, 0.18, 0.32, C_SLASH_BODY, 1.8);
+        g1.vx = Math.cos(a) * 3.2 * sign;
+        g1.vz = -Math.sin(a) * 3.2 * sign;
+        g1.vy = 0.9;
+        g1.rot = a;
+        g1.spin = 8 * sign;
+        const g2 = this.glints.spawn(G_STAR, pr.x - (hx - pr.x), y, pr.z - (hz - pr.z), 0.56, 0.14, 0.16, C_ORB_RUNE, 2.0);
+        g2.rot = a + Math.PI;
       } else {
         const g = this.glints.spawn(G_STAR, hx, y, hz, 0.42 + 0.18 * lv, 0.08, 0.18, C_ORB_RUNE, 1.45 + 0.3 * lv);
         g.vx = Math.cos(a) * 2.2 * sign;
@@ -2471,6 +2503,210 @@ export class VfxSystem {
         g.rot = a;
         g.spin = 6 * sign;
       }
+    }
+  }
+
+  private renderWindEdge(
+    slot: SlashProjectileSlot,
+    pr: ProjectileSnapshot,
+    t: number,
+    groundY: number,
+    animTime: number,
+    emit: boolean,
+  ): void {
+    const evo = pr.evolved;
+    const appear = smoothstep(0, 0.12, t);
+    const fade = 1 - smoothstep(0.75, 1, t);
+    const opacity = appear * fade;
+    const y = groundY + 0.82;
+
+    slot.group.visible = true;
+    slot.group.position.set(pr.x, y, pr.z);
+    slot.group.rotation.set(0, pr.angle, evo ? 0.16 * Math.sin(animTime * 14 + pr.id) : 0);
+    const s = Math.max(1.15, pr.radius * (evo ? 1.42 : 1.28));
+    slot.group.scale.set(s, s * 0.72, s * 1.18);
+
+    const pm = slot.primaryMat.uniforms;
+    pm.uTime.value = animTime * 1.6 + pr.id * 0.5;
+    pm.uOpacity.value = opacity;
+    pm.uIntensity.value = evo ? 2.15 : 1.9;
+    pm.uFill.value = evo ? 0.9 : 0.78;
+    pm.uHead.value = 0.5;
+    (pm.uBodyColor.value as THREE.Color).copy(evo ? C_TEMPEST_RIM : C_ORB_HALO);
+    (pm.uRimColor.value as THREE.Color).copy(evo ? C_TEMPEST_BODY : C_SLASH_RIM);
+
+    const bm = slot.backingMat.uniforms;
+    bm.uOpacity.value = opacity * 0.82;
+    bm.uFill.value = 0.78;
+
+    slot.oppPrimaryMesh.visible = false;
+    slot.oppBackingMesh.visible = false;
+    slot.echoMesh.visible = true;
+    slot.whisperMesh.visible = false;
+    slot.echoMesh.rotation.y = 0;
+    const em = slot.echoMat.uniforms;
+    em.uTime.value = animTime * 1.8 + pr.id;
+    em.uOpacity.value = opacity * 0.65;
+    em.uIntensity.value = evo ? 1.6 : 1.25;
+    em.uFill.value = 0.65;
+    em.uHead.value = 0.5;
+
+    slot.secondaryMesh.visible = evo;
+    slot.oppSecondaryMesh.visible = false;
+    if (evo) {
+      const sm = slot.secondaryMat.uniforms;
+      sm.uTime.value = animTime * 2.0 + pr.id;
+      sm.uOpacity.value = opacity * 0.72;
+      sm.uIntensity.value = 1.9;
+      sm.uFill.value = 0.72;
+      sm.uHead.value = 0.5;
+      this.strips.trail(pr, y, true, this.curReduced);
+    } else {
+      this.strips.trail(pr, y, false, this.curReduced);
+    }
+
+    if (emit) {
+      const g = this.glints.spawn(
+        G_STAR,
+        pr.x,
+        y,
+        pr.z,
+        evo ? 0.62 : 0.44,
+        0.12,
+        0.16,
+        evo ? C_TEMPEST_RIM : C_SLASH_BODY,
+        evo ? 2.2 : 1.7,
+      );
+      g.rot = pr.angle;
+    }
+  }
+
+  private renderDashCut(
+    slot: SlashProjectileSlot,
+    pr: ProjectileSnapshot,
+    t: number,
+    groundY: number,
+    animTime: number,
+    emit: boolean,
+  ): void {
+    const evo = pr.evolved;
+    const appear = smoothstep(0, 0.14, t);
+    const fade = 1 - smoothstep(0.62, 1, t);
+    const opacity = appear * fade;
+    const y = groundY + 0.78;
+
+    slot.group.visible = true;
+    slot.group.position.set(pr.x, y, pr.z);
+    slot.group.rotation.set(0, pr.angle, 0);
+    const s = Math.max(1.2, pr.radius * 1.05);
+    slot.group.scale.set(s * 1.12, 1, s * 1.25);
+
+    const pm = slot.primaryMat.uniforms;
+    pm.uTime.value = animTime * 2.2 + pr.id;
+    pm.uOpacity.value = opacity;
+    pm.uIntensity.value = evo ? 2.1 : 1.85;
+    pm.uFill.value = 0.92;
+    pm.uHead.value = 0.5;
+    (pm.uBodyColor.value as THREE.Color).copy(evo ? C_TEMPEST_BODY : C_ORB_HALO);
+    (pm.uRimColor.value as THREE.Color).copy(evo ? C_TEMPEST_RIM : C_SLASH_BODY);
+
+    slot.backingMat.uniforms.uOpacity.value = opacity * 0.85;
+    slot.backingMat.uniforms.uFill.value = 0.9;
+
+    // Swept dual-wing wake during dash cut
+    slot.oppPrimaryMesh.visible = false;
+    slot.oppBackingMesh.visible = false;
+    slot.echoMesh.visible = true;
+    slot.whisperMesh.visible = true;
+    slot.echoMesh.rotation.y = -0.58;
+    slot.whisperMesh.rotation.y = 0.58;
+    const em = slot.echoMat.uniforms;
+    em.uTime.value = animTime * 2.0 + pr.id;
+    em.uOpacity.value = opacity * 0.75;
+    em.uIntensity.value = 1.65;
+    em.uFill.value = 0.8;
+    em.uHead.value = 0.5;
+
+    slot.secondaryMesh.visible = evo;
+    slot.oppSecondaryMesh.visible = false;
+    if (evo) {
+      slot.secondaryMat.uniforms.uTime.value = animTime * 2.4 + pr.id;
+      slot.secondaryMat.uniforms.uOpacity.value = opacity * 0.75;
+      slot.secondaryMat.uniforms.uIntensity.value = 2.0;
+      slot.secondaryMat.uniforms.uFill.value = 0.8;
+      slot.secondaryMat.uniforms.uHead.value = 0.5;
+    }
+
+    if (emit && !this.curReduced) {
+      const sideX = Math.cos(pr.angle) * pr.radius * 0.65;
+      const sideZ = -Math.sin(pr.angle) * pr.radius * 0.65;
+      this.glints.spawn(G_STAR, pr.x + sideX, y, pr.z + sideZ, 0.7, 0.14, 0.16, evo ? C_TEMPEST_RIM : C_SLASH_BODY, 2.2).rot = pr.angle;
+      this.glints.spawn(G_STAR, pr.x - sideX, y, pr.z - sideZ, 0.7, 0.14, 0.16, C_ORB_HALO, 2.2).rot = pr.angle;
+    }
+  }
+
+  private renderCuttingGust(
+    slot: CycloneProjectileSlot,
+    pr: ProjectileSnapshot,
+    t: number,
+    fadeOut: number,
+    groundY: number,
+    animTime: number,
+    emit: boolean,
+  ): void {
+    const appear = smoothstep(0, 0.12, t);
+    const env = appear * fadeOut;
+    const rad = Math.max(1.1, pr.radius * (0.85 + 0.2 * Math.sin(t * Math.PI)));
+
+    slot.group.visible = true;
+    slot.group.position.set(pr.x, groundY + 0.04, pr.z);
+    slot.group.scale.set(rad, 1, rad);
+    slot.outerRibbon.scale.y = 1.55 * env + 0.18;
+    slot.innerRibbon.scale.y = 1.95 * env + 0.18;
+    slot.outerRibbon.rotation.y = animTime * 14.5 + pr.id;
+    slot.innerRibbon.rotation.y = -animTime * 18.0 - pr.id;
+
+    slot.wallMesh.scale.set(0.84, 1.32 * env, 0.84);
+    const wm = slot.wallMat.uniforms;
+    wm.uProgress.value = t * 0.65;
+    wm.uTime.value = animTime * 2.2 + pr.id;
+    wm.uIntensity.value = 1.35 * env;
+    wm.uDensity.value = 14;
+    (wm.uColor.value as THREE.Color).copy(C_TEMPEST_BODY);
+    (wm.uCoreColor.value as THREE.Color).copy(C_TEMPEST_RIM);
+
+    slot.innerWallMesh.scale.set(0.52, 1.58 * env, 0.52);
+    const iw = slot.innerWallMat.uniforms;
+    iw.uProgress.value = t * 0.72;
+    iw.uTime.value = -animTime * 2.6 + pr.id;
+    iw.uIntensity.value = 1.2 * env;
+    iw.uDensity.value = 11;
+    (iw.uColor.value as THREE.Color).copy(C_TEMPEST_RIM);
+
+    // Spinning wind-rune floor circle
+    this.dummyObj.position.set(pr.x, groundY + 0.06, pr.z);
+    this.dummyObj.rotation.set(0, 0, 0);
+    this.dummyObj.scale.setScalar(rad * 0.96);
+    this.dummyObj.updateMatrix();
+    this.pushRune(R_RING, 0, animTime * 1.1 + pr.id * 0.2, 0.75 * env, C_TEMPEST_BODY, 1.8);
+
+    if (emit && !this.curReduced) {
+      const a = animTime * 12 + pr.id;
+      const g = this.glints.spawn(
+        G_LEAF,
+        pr.x + Math.cos(a) * rad * 0.75,
+        groundY + 0.4 + this.rng() * 1.1,
+        pr.z + Math.sin(a) * rad * 0.75,
+        0.4,
+        0.16,
+        0.26,
+        (Math.floor(animTime * 20) & 1) === 0 ? C_TEMPEST_RIM : C_TEMPEST_BODY,
+        1.9,
+      );
+      g.vx = -Math.sin(a) * 5.2;
+      g.vz = Math.cos(a) * 5.2;
+      g.vy = 2.0;
+      g.spin = 11;
     }
   }
 
@@ -2638,6 +2874,10 @@ export class VfxSystem {
     switch (ev.type) {
       case 'weapon_cast':
         this.handleWeaponCast(ev.weaponId, ev.evolved, ev.x, ev.z, ev.angle, ev.radius, reducedMotion);
+        break;
+
+      case 'weapon_ability':
+        this.handleWeaponAbility(ev, reducedMotion);
         break;
 
       case 'enemy_hit': {
@@ -2843,6 +3083,73 @@ export class VfxSystem {
         }
         break;
       }
+    }
+  }
+
+  private handleWeaponAbility(
+    ev: Extract<GameplayEvent, { type: 'weapon_ability' }>,
+    reducedMotion: boolean,
+  ): void {
+    const gy = getTerrainHeight(ev.x, ev.z);
+    const y = gy + 0.78;
+    const rad = ev.radius ?? 2.2;
+    const ang = ev.angle ?? 0;
+
+    switch (ev.ability) {
+      case 'backcut': {
+        this.spawnTransientRibbon(
+          ev.x, y - 0.04, ev.z, ang, 0.22, Math.max(0.85, rad * 0.48), Math.max(1.25, rad * 0.68),
+          '#e8fff8', '#2fd8b0', '#0f6e5e', 1.15,
+        );
+        break;
+      }
+      case 'third_beat': {
+        this.opticalCallback?.('tempest_slash', ev.x, ev.z, 0.52, ang);
+        this.spawnShockRing(ev.x, ev.z, 0.5, rad * 1.18, 0.36, '#5cffdf', true, 0.08, 0, RS_SHOCK, 1.55);
+        this.spawnShockRing(ev.x, ev.z, 0.4, rad * 0.85, 0.28, '#e8fff8', true, 0.65, 0.4, RS_CHIME, 1.35);
+        if (!reducedMotion) {
+          this.spawnSparkBurst(ev.x, y, ev.z, 12, 6.2, 2.2, -3.5, 0.36, '#80ffeb', 1.9);
+        }
+        break;
+      }
+      case 'wind_edge': {
+        const fx = ev.x + Math.sin(ang) * 0.85;
+        const fz = ev.z + Math.cos(ang) * 0.85;
+        this.glints.spawn(G_STAR, fx, y + 0.08, fz, 0.75, 0.16, 0.14, C_SLASH_BODY, 2.1).rot = ang;
+        break;
+      }
+      case 'dash_cut': {
+        this.opticalCallback?.('tempest_slash', ev.x, ev.z, 0.44, ang);
+        this.spawnShockRing(ev.x, ev.z, 0.4, rad * 1.15, 0.3, ev.evolved ? '#ffe27a' : '#5ef6ff', false, 0.08, 0, RS_SHOCK, 1.5);
+        if (!reducedMotion) {
+          this.spawnSparkBurst(ev.x, y, ev.z, 10, 6.8, 2.4, -3.5, 0.34, ev.evolved ? '#ffe680' : '#64ffea', 2.0);
+        }
+        break;
+      }
+      case 'tempest_cross': {
+        this.opticalCallback?.('tempest_slash', ev.x, ev.z, 0.72, ang);
+        this.spawnShockRing(ev.x, ev.z, 0.6, rad * 0.72, 0.44, '#ffe27a', true, 0.08, 0, RS_SHOCK, 1.7);
+        this.spawnShockRing(ev.x, ev.z, 0.4, rad * 0.52, 0.36, '#58ffe8', true, 0.55, 0.3, RS_CHIME, 1.5);
+        if (!reducedMotion) {
+          for (let k = 0; k < 4; k++) {
+            const a = ang + (k * Math.PI) / 2;
+            const g = this.glints.spawn(G_STAR, ev.x + Math.sin(a) * 1.1, y, ev.z + Math.cos(a) * 1.1, 1.1, 0.2, 0.2, C_TEMPEST_RIM, 2.5);
+            g.rot = a;
+          }
+          this.spawnSparkBurst(ev.x, y, ev.z, 14, 7.2, 2.6, -3.0, 0.4, '#ffe680', 2.0);
+        }
+        break;
+      }
+      case 'cutting_gust': {
+        this.spawnShockRing(ev.x, ev.z, 0.3, rad * 1.05, 0.35, '#58ffe8', false, 0.06, 0, RS_SHOCK, 1.4);
+        this.spawnGroundDecal(ev.x, ev.z, rad * 0.9, 1.05, true, '#0e282a', '#58ffe8', 1.35);
+        if (!reducedMotion) {
+          this.spawnSparkBurst(ev.x, gy + 0.5, ev.z, 8, 4.2, 3.8, -4.0, 0.42, '#ffe885', 1.8);
+        }
+        break;
+      }
+      default:
+        break;
     }
   }
 

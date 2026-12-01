@@ -43,6 +43,9 @@ export class Waves {
     this.milestone = 3;
     this.spawn(sim, 'warden', 7, 0.6);
   }
+  suppressMilestones() {
+    this.milestone = 3;
+  }
   spawn(sim: Simulation, kind: EnemyKind, range: number, angle = sim.random() * TAU) {
     const w = sim.world,
       p = w.player,

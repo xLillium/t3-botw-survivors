@@ -28,6 +28,15 @@ interface Flight {
   /** Optional per-flight flags for upgraded weapon behaviors. */
   returning?: boolean;
   didHitstop?: boolean;
+  level?: number;
+  ricochetState?: 'none' | 'to_target' | 'return';
+  ricochetTimer?: number;
+  ricochetDuration?: number;
+  ricochetFrom?: Vec2;
+  ricochetTargetId?: number;
+  isReThrow?: boolean;
+  trailAccum?: number;
+  chakramIdx?: number;
 }
 
 export class Arsenal {
@@ -38,6 +47,13 @@ export class Arsenal {
   private wasDashing = false;
   private dashCutHits = new Set<number>();
   private dashCutPrev: Vec2 | null = null;
+  private chakramAngle = 0;
+  private chakramRadius = 3.1;
+  private chakramPullTimer = 0;
+  private chakramPullDuration = 0.36;
+  private chakramPullStarts: Vec2[] = [];
+  private chakramPullEnds: Vec2[] = [];
+  private chakramPullHits = new Set<number>();
 
   private spawnCuttingGust(sim: Simulation, slot: WeaponSlotState, at: Vec2, baseDamage: number) {
     const w = sim.world;
@@ -84,11 +100,177 @@ export class Arsenal {
     });
   }
 
+  private spawnRuneTrail(sim: Simulation, slot: WeaponSlotState, at: Vec2, baseDamage: number, evolved: boolean) {
+    const w = sim.world;
+    let active = 0;
+    for (const s of w.projectiles) if (s.kind === 'rune_trail') active++;
+    if (active >= 28) return;
+    const scale = 1 + 0.09 * rank(w, 'echo_prism');
+    const radius = (evolved ? 1.15 : 1.0) * scale;
+    const id = sim.nextId++;
+    w.projectiles.push({
+      id,
+      kind: 'rune_trail',
+      x: at.x,
+      y: 0.15,
+      z: at.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      angle: sim.random() * TAU,
+      radius,
+      age: 0,
+      duration: 1.0,
+      evolved,
+      fromEnemy: false,
+    });
+    this.flights.set(id, {
+      slot,
+      origin: { x: at.x, z: at.z },
+      target: { x: at.x, z: at.z },
+      direction: 0,
+      phase: 0,
+      reach: radius,
+      damage: baseDamage,
+      contacts: new Map(),
+    });
+  }
+
+  private spawnBoomerangFlight(
+    sim: Simulation,
+    slot: WeaponSlotState,
+    angle: number,
+    reach: number,
+    duration: number,
+    radius: number,
+    damage: number,
+    mirrorSign: number,
+    isReThrow: boolean,
+  ) {
+    const w = sim.world;
+    const p = w.player;
+    const id = sim.nextId++;
+    w.projectiles.push({
+      id,
+      kind: 'boomerang',
+      x: p.x,
+      y: 1,
+      z: p.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      angle,
+      radius,
+      age: 0,
+      duration,
+      evolved: false,
+      fromEnemy: false,
+    });
+    this.flights.set(id, {
+      slot,
+      origin: { x: p.x, z: p.z },
+      target: { x: p.x + Math.sin(angle) * reach, z: p.z + Math.cos(angle) * reach },
+      direction: angle,
+      phase: mirrorSign,
+      reach,
+      damage,
+      contacts: new Map(),
+      level: slot.level,
+      ricochetState: 'none',
+      ricochetTimer: 0,
+      ricochetDuration: 0.22,
+      isReThrow,
+      trailAccum: 0,
+    });
+  }
+
   tick(sim: Simulation, dt: number) {
     const w = sim.world,
       p = w.player;
     const galeSlot = w.weapons.find((s) => s.id === 'gale_blade');
+    const boomSlot = w.weapons.find((s) => s.id === 'rune_boomerang');
     const scale = 1 + 0.09 * rank(w, 'echo_prism');
+    const dashJustStarted = p.isDashing && !this.wasDashing;
+
+    // Astral Chakram (Evolved Rune Boomerang): persistent twin chakrams spiraling out with movement;
+    // dashing pulls both chakrams straight back through Aelion in a slicing line.
+    if (boomSlot?.evolved) {
+      let chakrams = w.projectiles.filter((s) => s.kind === 'chakram');
+      if (chakrams.length < 2) {
+        for (const s of chakrams) {
+          s.age = s.duration;
+          this.flights.delete(s.id);
+        }
+        const baseDmg = 18 * (1 + 0.16 * (boomSlot.level - 1)) * 1.42;
+        for (let k = 0; k < 2; k++) {
+          const id = sim.nextId++;
+          const a = this.chakramAngle + k * Math.PI;
+          const x = p.x + Math.sin(a) * this.chakramRadius;
+          const z = p.z + Math.cos(a) * this.chakramRadius;
+          w.projectiles.push({
+            id,
+            kind: 'chakram',
+            x,
+            y: 1.0,
+            z,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            angle: a,
+            radius: 1.35 * scale,
+            age: 0,
+            duration: 999999,
+            evolved: true,
+            fromEnemy: false,
+          });
+          this.flights.set(id, {
+            slot: boomSlot,
+            origin: { x: p.x, z: p.z },
+            target: { x, z },
+            direction: a,
+            phase: k * Math.PI,
+            reach: this.chakramRadius,
+            damage: baseDmg,
+            contacts: new Map(),
+            chakramIdx: k,
+            trailAccum: 0,
+          });
+        }
+        chakrams = w.projectiles.filter((s) => s.kind === 'chakram');
+      }
+      if (dashJustStarted && chakrams.length >= 2) {
+        this.chakramPullTimer = this.chakramPullDuration;
+        this.chakramPullHits.clear();
+        this.chakramPullStarts = chakrams.map((c) => ({ x: c.x, z: c.z }));
+        this.chakramPullEnds = chakrams.map((c) => {
+          const dx = p.x - c.x;
+          const dz = p.z - c.z;
+          const len = Math.max(0.5, Math.hypot(dx, dz));
+          return { x: p.x + (dx / len) * 2.4, z: p.z + (dz / len) * 2.4 };
+        });
+        for (let k = 0; k < chakrams.length; k++) {
+          w.events.push({
+            type: 'weapon_ability',
+            weaponId: 'rune_boomerang',
+            ability: 'chakram_pull',
+            x: this.chakramPullStarts[k].x,
+            z: this.chakramPullStarts[k].z,
+            targetX: this.chakramPullEnds[k].x,
+            targetZ: this.chakramPullEnds[k].z,
+            radius: 1.45 * scale,
+            evolved: true,
+          });
+        }
+      }
+      if (this.chakramPullTimer > 0) {
+        this.chakramPullTimer = Math.max(0, this.chakramPullTimer - dt);
+      } else {
+        const moveRatio = clamp(p.speed / 5.8, 0, 1.4);
+        const targetR = (3.15 + moveRatio * 3.85) * scale;
+        this.chakramRadius += (targetR - this.chakramRadius) * (1 - Math.exp(-3.4 * dt));
+        this.chakramAngle += dt * (4.1 + p.speed * 0.48);
+      }
+    }
 
     // Gale Blade Lv5 Dash Cut: dashing through enemies slashes everything along the dash path.
     if (galeSlot && galeSlot.level >= 5) {
@@ -274,22 +456,198 @@ export class Arsenal {
           sim.area(shot, shot.radius, f.damage, f.slot, 3.5, oneHit, 0);
           break;
         }
-        case 'boomerang':
+        case 'boomerang': {
+          const level = f.level ?? f.slot.level;
+          const mirrorSign = f.phase === 0 ? 1 : f.phase;
+          const sideAmp = level >= 3 ? 2.35 : 1.8;
+          let isReturnLeg = t >= 0.5;
+
+          // Lv2 Ricochet: on its way back (after apex), bounce once to a nearby enemy before returning
+          if (level >= 2 && f.ricochetState === 'none' && t >= 0.52) {
+            let best: { id: number; x: number; z: number } | null = null;
+            let bestDist = 7.5;
+            for (const e of w.enemies) {
+              if (e.hp <= 0) continue;
+              const d = distance(shot, e);
+              if (d > 0.9 && d < bestDist) {
+                bestDist = d;
+                best = e;
+              }
+            }
+            if (best) {
+              f.ricochetState = 'to_target';
+              f.ricochetTimer = 0;
+              f.ricochetDuration = 0.2;
+              f.ricochetFrom = { x: shot.x, z: shot.z };
+              f.target = { x: best.x, z: best.z };
+              f.ricochetTargetId = best.id;
+              shot.duration = Math.max(shot.duration, shot.age + 0.56);
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'rune_boomerang',
+                ability: 'boomerang_ricochet',
+                x: shot.x,
+                z: shot.z,
+                targetX: best.x,
+                targetZ: best.z,
+                radius: shot.radius,
+              });
+            } else {
+              f.ricochetState = 'return';
+              f.ricochetFrom = { x: shot.x, z: shot.z };
+              f.ricochetTimer = 0;
+              f.ricochetDuration = Math.max(0.18, shot.duration - shot.age);
+            }
+          }
+
+          if (f.ricochetState === 'to_target' && f.ricochetFrom) {
+            isReturnLeg = true;
+            f.ricochetTimer = (f.ricochetTimer ?? 0) + dt;
+            const liveTarget = w.enemies.find((e) => e.id === f.ricochetTargetId && e.hp > 0);
+            if (liveTarget) {
+              f.target.x = liveTarget.x;
+              f.target.z = liveTarget.z;
+            }
+            const rt = clamp(f.ricochetTimer / Math.max(0.05, f.ricochetDuration ?? 0.2));
+            const ease = 1 - Math.pow(1 - rt, 1.7);
+            shot.x = f.ricochetFrom.x + (f.target.x - f.ricochetFrom.x) * ease;
+            shot.z = f.ricochetFrom.z + (f.target.z - f.ricochetFrom.z) * ease;
+            if (rt >= 1) {
+              f.ricochetState = 'return';
+              f.ricochetFrom = { x: shot.x, z: shot.z };
+              f.ricochetTimer = 0;
+              f.ricochetDuration = Math.max(0.24, shot.duration - shot.age);
+              // Clear contact lock on bounced enemy so the ricochet strike always registers!
+              if (f.ricochetTargetId !== undefined) f.contacts.delete(f.ricochetTargetId);
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'rune_boomerang',
+                ability: 'boomerang_bounce_hit',
+                x: shot.x,
+                z: shot.z,
+                radius: shot.radius,
+              });
+            }
+          } else if (f.ricochetState === 'return' && f.ricochetFrom) {
+            isReturnLeg = true;
+            f.ricochetTimer = (f.ricochetTimer ?? 0) + dt;
+            const rt = clamp(f.ricochetTimer / Math.max(0.08, f.ricochetDuration ?? 0.34));
+            const bend = Math.sin(rt * Math.PI) * 1.15 * mirrorSign;
+            const toPlayerAngle = bearing(f.ricochetFrom, p);
+            shot.x = f.ricochetFrom.x * (1 - rt) + p.x * rt + Math.cos(toPlayerAngle) * bend;
+            shot.z = f.ricochetFrom.z * (1 - rt) + p.z * rt - Math.sin(toPlayerAngle) * bend;
+            if (rt >= 1) shot.age = shot.duration;
+          } else {
+            const forward = Math.sin(t * Math.PI) * f.reach;
+            const side = Math.sin(t * TAU) * sideAmp * mirrorSign;
+            shot.x =
+              f.origin.x * (1 - t) +
+              p.x * t +
+              Math.sin(f.direction) * forward +
+              Math.cos(f.direction) * side;
+            shot.z =
+              f.origin.z * (1 - t) +
+              p.z * t +
+              Math.cos(f.direction) * forward -
+              Math.sin(f.direction) * side;
+          }
+
+          shot.angle += dt * (f.isReThrow ? 19 : 13);
+          // Lv4 Catch and Throw: return flight deals double damage
+          const hitDmg = level >= 4 && isReturnLeg ? f.damage * 2 : f.damage;
+          sim.area(shot, shot.radius, hitDmg, f.slot, 3.5, oneHit);
+
+          // Lv5 Rune Trail: drop glowing damaging trail segments lasting 1 s
+          if (level >= 5) {
+            f.trailAccum = (f.trailAccum ?? 0) + dt;
+            if (f.trailAccum >= 0.1) {
+              f.trailAccum = 0;
+              this.spawnRuneTrail(sim, f.slot, shot, f.damage * 0.42, false);
+            }
+          }
+
+          // Lv4 Catch and Throw: instantly re-throw faster upon returning to Aelion
+          if (shot.age >= shot.duration && level >= 4 && !f.isReThrow) {
+            const near = w.enemies
+              .filter((e) => e.hp > 0 && distance(p, e) < 19)
+              .sort((a, b) => distance(p, a) - distance(p, b))[0];
+            const reAngle = near ? bearing(p, near) : f.direction;
+            this.spawnBoomerangFlight(
+              sim,
+              f.slot,
+              reAngle,
+              f.reach * 1.12,
+              0.68,
+              shot.radius * 1.08,
+              f.damage * 1.1,
+              -mirrorSign,
+              true,
+            );
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'rune_boomerang',
+              ability: 'catch_and_throw',
+              x: p.x,
+              z: p.z,
+              angle: reAngle,
+              radius: shot.radius,
+            });
+          }
+          break;
+        }
+        case 'rune_trail': {
+          const trailOneHit = (_pt: Vec2, id: number) => {
+            const next = f.contacts.get(id) ?? 0;
+            if (shot.age < next) return false;
+            f.contacts.set(id, shot.age + 0.34);
+            return true;
+          };
+          sim.area(shot, shot.radius, f.damage, f.slot, 0, trailOneHit);
+          break;
+        }
         case 'chakram': {
-          const forward = Math.sin(t * Math.PI) * f.reach,
-            side = Math.sin(t * TAU) * (shot.evolved ? 3.4 : 1.8);
-          shot.x =
-            f.origin.x * (1 - t) +
-            p.x * t +
-            Math.sin(f.direction) * forward +
-            Math.cos(f.direction) * side;
-          shot.z =
-            f.origin.z * (1 - t) +
-            p.z * t +
-            Math.cos(f.direction) * forward -
-            Math.sin(f.direction) * side;
-          shot.angle += dt * 13;
-          sim.area(shot, shot.radius, f.damage, f.slot, 3, oneHit);
+          const k = f.chakramIdx ?? 0;
+          // Keep persistent chakrams alive monotonically so trails never reset
+          if (shot.age > shot.duration - 10) shot.duration += 999999;
+          const speedMult = 1 + clamp(p.speed / 5.8, 0, 2.6) * 0.72;
+          if (this.chakramPullTimer > 0 && this.chakramPullStarts[k] && this.chakramPullEnds[k]) {
+            const pullT = 1 - this.chakramPullTimer / this.chakramPullDuration;
+            const ease = pullT < 0.5 ? 2 * pullT * pullT : 1 - Math.pow(-2 * pullT + 2, 2) / 2;
+            const st = this.chakramPullStarts[k];
+            const en = this.chakramPullEnds[k];
+            shot.x = st.x + (en.x - st.x) * ease;
+            shot.z = st.z + (en.z - st.z) * ease;
+            shot.angle += dt * 28;
+            const pullHit = (_pt: Vec2, id: number) => {
+              const key = id * 4 + k;
+              if (this.chakramPullHits.has(key)) return false;
+              this.chakramPullHits.add(key);
+              return true;
+            };
+            sim.area(shot, shot.radius * 1.35, f.damage * 2.35, f.slot, 11, pullHit);
+          } else {
+            const a = this.chakramAngle + f.phase;
+            const spiralPulse = 1 + 0.14 * Math.sin(w.elapsed * 3.6 + f.phase);
+            const r = this.chakramRadius * spiralPulse;
+            shot.x = p.x + Math.sin(a) * r;
+            shot.z = p.z + Math.cos(a) * r;
+            shot.angle += dt * (18 + p.speed * 1.8);
+            const chakraHit = (_pt: Vec2, id: number) => {
+              const next = f.contacts.get(id) ?? 0;
+              if (w.elapsed < next) return false;
+              f.contacts.set(id, w.elapsed + 0.3);
+              return true;
+            };
+            sim.area(shot, shot.radius, f.damage * speedMult, f.slot, 5, chakraHit);
+            // Leave glowing astral rune trail when moving briskly
+            if (p.speed > 1.8) {
+              f.trailAccum = (f.trailAccum ?? 0) + dt;
+              if (f.trailAccum >= 0.15) {
+                f.trailAccum = 0;
+                this.spawnRuneTrail(sim, f.slot, shot, f.damage * 0.45 * speedMult, true);
+              }
+            }
+          }
           break;
         }
         case 'spirit_orb': {
@@ -508,8 +866,35 @@ export class Arsenal {
       switch (slot.id) {
         case 'rune_boomerang':
           reach = (8 + 0.65 * level) * scale;
-          spawn(evo ? 'chakram' : 'boomerang', p, target, 1.05, (evo ? 1.45 : 0.9) * scale, 15);
-          if (evo) spawn('chakram', p, target, 1.05, 1.45 * scale, 15, 0, direction + 0.55);
+          if (evo) {
+            // Persistent twin chakrams are driven continuously in tick(); cast pulses their harmonic surge
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'rune_boomerang',
+              ability: 'chakram_surge',
+              x: p.x,
+              z: p.z,
+              radius: this.chakramRadius,
+              evolved: true,
+            });
+          } else {
+            const rad = 0.9 * scale;
+            const dmg = damage(15);
+            this.spawnBoomerangFlight(sim, slot, direction, reach, 1.05, rad, dmg, 1, false);
+            if (level >= 3) {
+              // Lv3 Twin Arc: mirrored curve forming a figure-eight
+              this.spawnBoomerangFlight(sim, slot, direction, reach, 1.05, rad, dmg, -1, false);
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'rune_boomerang',
+                ability: 'twin_arc',
+                x: p.x,
+                z: p.z,
+                angle: direction,
+                radius: reach,
+              });
+            }
+          }
           break;
         case 'spirit_orbs': {
           reach = (2.65 + 0.13 * level) * scale;

@@ -80,6 +80,7 @@ export type ProjectileKind =
   | 'cutting_gust'
   | 'tempest_wave'
   | 'boomerang'
+  | 'rune_trail'
   | 'chakram'
   | 'spirit_orb'
   | 'ember_bomb'

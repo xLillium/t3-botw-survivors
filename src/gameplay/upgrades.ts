@@ -66,6 +66,14 @@ export const weaponRankDescriptions: Partial<
     evolution:
       'EVOLVE: Tempest Sever - 360° swings, 4 returning wind crescents every 3rd swing, and crits leave cutting gusts.',
   },
+  rune_boomerang: {
+    2: 'NEW: Ricochet - bounces once to a nearby enemy on its way back.',
+    3: 'NEW: Twin Arc - throws a second mirrored boomerang in a figure-eight.',
+    4: 'NEW: Catch and Throw - instantly re-throws faster on catch, with double return damage.',
+    5: 'NEW: Rune Trail - leaves a glowing trail for 1 s that damages crossing foes.',
+    evolution:
+      'EVOLVE: Astral Chakram - twin chakrams spiral out as you move (speed boosts damage); dashing pulls them through you.',
+  },
 };
 
 export function describeWeaponUpgrade(

@@ -1040,6 +1040,26 @@ export class SoundEngine {
         this.noise(g, { t, attack: 0.03, hold: 0.14, release: 0.32, peak: 0.14, out, filter: 'bandpass', freq: 1600, freqEnd: 3400, q: 2.4 });
         this.tone(g, { freq: 620, freqEnd: 920, t, attack: 0.02, release: 0.24, peak: 0.04, out });
         break;
+      case 'boomerang_ricochet':
+      case 'boomerang_bounce_hit':
+        this.chime(g, mtof(ability === 'boomerang_ricochet' ? 88 : 93), t, 0.055, out, 0.35);
+        this.noise(g, { t, attack: 0.002, release: 0.06, peak: 0.12, out, filter: 'bandpass', freq: 3200, freqEnd: 5200, q: 3.5 });
+        break;
+      case 'twin_arc':
+        this.tone(g, { freq: 1480, freqEnd: 2150, t: t + 0.04, attack: 0.02, release: 0.24, peak: 0.035, out });
+        break;
+      case 'catch_and_throw':
+        this.chime(g, mtof(90), t, 0.065, out, 0.32);
+        this.noise(g, { t: t + 0.03, attack: 0.008, release: 0.18, peak: 0.15, out, filter: 'bandpass', freq: 2100, freqEnd: 4600, q: 2.4 });
+        break;
+      case 'chakram_pull':
+        this.noise(g, { t, attack: 0.01, release: 0.26, peak: 0.22, out, filter: 'bandpass', freq: 1400, freqEnd: 5800, q: 1.5 });
+        this.chime(g, mtof(86), t, 0.06, out, 0.55);
+        this.chime(g, mtof(93), t + 0.04, 0.05, g.reverbIn, 0.65);
+        break;
+      case 'chakram_surge':
+        this.chime(g, mtof(83), t, 0.04, g.reverbIn, 0.55);
+        break;
       default:
         break;
     }

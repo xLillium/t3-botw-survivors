@@ -1029,9 +1029,9 @@ class SplatBatch {
 }
 
 const STRIP_POINTS = 17;
-const TRAIL_SLOTS = 10;
+const TRAIL_SLOTS = 24;
 const ORBIT_LINKS = 8;
-const HIT_BOLTS = 6;
+const HIT_BOLTS = 14;
 const STRIP_CAPACITY = TRAIL_SLOTS + ORBIT_LINKS * 2 + HIT_BOLTS;
 
 function arcNoise(key: number): number {
@@ -1075,7 +1075,7 @@ class WeaponStrips {
     points: new Float32Array(STRIP_POINTS * 3),
   }));
   private readonly bolts = Array.from({ length: HIT_BOLTS }, () => ({
-    age: 1, start: new THREE.Vector3(), end: new THREE.Vector3(), id: 0,
+    age: 1, duration: 0.14, width: 0.075, style: 2, jitter: 0.12, start: new THREE.Vector3(), end: new THREE.Vector3(), id: 0,
   }));
   private readonly orbs = Array.from({ length: ORBIT_LINKS }, () => new THREE.Vector3());
   private readonly orbIds = new Int32Array(ORBIT_LINKS);
@@ -1137,6 +1137,10 @@ class WeaponStrips {
     const bolt = this.bolts[this.boltCursor];
     this.boltCursor = (this.boltCursor + 1) % HIT_BOLTS;
     bolt.age = 0;
+    bolt.duration = 0.14;
+    bolt.width = 0.075;
+    bolt.style = 2;
+    bolt.jitter = 0.12;
     bolt.id = id;
     bolt.start.set(px, py, pz);
     bolt.end.set(x, y, z);
@@ -1148,6 +1152,31 @@ class WeaponStrips {
         bolt.start.copy(this.orbs[i]);
       }
     }
+  }
+
+  beam(
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+    id: number,
+    duration = 0.24,
+    width = 0.12,
+    gold = false,
+    jitter = 0.035,
+  ): void {
+    const bolt = this.bolts[this.boltCursor];
+    this.boltCursor = (this.boltCursor + 1) % HIT_BOLTS;
+    bolt.age = 0;
+    bolt.duration = duration;
+    bolt.width = width;
+    bolt.style = gold ? 3 : 2;
+    bolt.jitter = jitter;
+    bolt.id = id;
+    bolt.start.set(x1, y1, z1);
+    bolt.end.set(x2, y2, z2);
   }
 
   trail(pr: ProjectileSnapshot, y: number, evolved: boolean, reduced: boolean): void {
@@ -1199,8 +1228,16 @@ class WeaponStrips {
     }
     for (let i = 0; i < HIT_BOLTS; i++) {
       const bolt = this.bolts[i];
-      if (bolt.age >= 0.14) continue;
-      this.arc(bolt.start, bolt.end, frame ^ bolt.id, 0.075, 2, 1 - bolt.age / 0.14, reduced ? 0.04 : 0.12);
+      if (bolt.age >= bolt.duration) continue;
+      this.arc(
+        bolt.start,
+        bolt.end,
+        frame ^ bolt.id,
+        bolt.width,
+        bolt.style,
+        1 - bolt.age / bolt.duration,
+        reduced ? bolt.jitter * 0.3 : bolt.jitter,
+      );
       bolt.age += dt;
     }
     this.geo.setDrawRange(0, this.count * (STRIP_POINTS - 1) * 6);
@@ -2042,6 +2079,11 @@ export class VfxSystem {
           break;
         }
 
+        case 'rune_trail': {
+          this.renderRuneTrail(pr);
+          break;
+        }
+
         case 'chakram': {
           this.renderChakram(pr);
           break;
@@ -2134,19 +2176,83 @@ export class VfxSystem {
       this.boomIdx++;
       this.trackReturningBlade(pr, y, false);
 
-      // Curved luminous rune wake trailing the spin (brighter per level)
-      this.dummyObj.scale.setScalar(s * 1.22);
+      // Curved luminous rune wake trailing the spin (brighter per level + double-damage return glow at Lv4+)
+      const superReturn = this.weaponLevel[W_BOOMERANG] >= 4 && this.curLife >= 0.5;
+      this.dummyObj.scale.setScalar(s * (superReturn ? 1.4 : 1.22));
       this.dummyObj.updateMatrix();
-      this.pushRune(R_WAKE, 0.5 + 0.18 * lv, 0, 0.95 * fadeOut, C_BOOM_WAKE, 0.95 + 1.15 * lv);
+      this.pushRune(
+        R_WAKE,
+        0.5 + 0.18 * lv,
+        0,
+        0.95 * fadeOut,
+        superReturn ? C_CHAKRAM_GOLD : C_BOOM_WAKE,
+        (superReturn ? 1.85 : 0.95) + 1.15 * lv,
+      );
+      if (superReturn) {
+        this.dummyObj.rotation.set(0, 0, 0);
+        this.dummyObj.scale.setScalar(s * 0.95);
+        this.dummyObj.updateMatrix();
+        this.pushGlow(C_CHAKRAM_GOLD, 1.55 * fadeOut);
+      }
 
       if (emit) {
-        const g = this.glints.spawn(G_RUNE, pr.x, y, pr.z, 0.34 + 0.12 * lv, 0.18, 0.42, C_BOOM_WAKE, 0.75 + 1.2 * lv);
+        const g = this.glints.spawn(
+          G_RUNE,
+          pr.x,
+          y,
+          pr.z,
+          0.34 + 0.12 * lv,
+          0.18,
+          0.42,
+          superReturn ? C_CHAKRAM_GOLD : C_BOOM_WAKE,
+          (superReturn ? 1.55 : 0.75) + 1.2 * lv,
+        );
         g.vy = 0.35;
         g.rot = this.rng() * TAU;
-        if (lv >= 0.5) {
-          this.glints.spawn(G_STAR, pr.x, y + 0.1, pr.z, 0.42, 0.1, 0.18, C_WHITE, 1.4 + lv);
+        if (lv >= 0.5 || superReturn) {
+          this.glints.spawn(G_STAR, pr.x, y + 0.1, pr.z, superReturn ? 0.56 : 0.42, 0.1, 0.18, superReturn ? C_CHAKRAM_GOLD : C_WHITE, 1.6 + lv);
         }
       }
+    }
+  }
+
+  private renderRuneTrail(pr: ProjectileSnapshot): void {
+    const t = this.curLife;
+    const appear = smoothstep(0, 0.1, t);
+    const fade = 1 - smoothstep(0.55, 1.0, t);
+    const alpha = appear * fade;
+    const groundY = this.curGround;
+    const evo = pr.evolved;
+    const rad = Math.max(0.7, pr.radius * (0.95 + 0.18 * Math.sin(t * Math.PI)));
+
+    // Grounded Sheikah rune glyph disc along the flight path
+    this.dummyObj.position.set(pr.x, groundY + 0.06, pr.z);
+    this.dummyObj.rotation.set(0, pr.angle + this.curAnim * 0.9, 0);
+    this.dummyObj.scale.setScalar(rad);
+    this.dummyObj.updateMatrix();
+    this.pushRune(
+      R_RING,
+      0.5,
+      this.curAnim * 0.45 + pr.id * 0.17,
+      0.88 * alpha,
+      evo ? C_CHAKRAM_GOLD : C_BOOM_WAKE,
+      evo ? 1.8 : 1.55,
+    );
+
+    if (this.curEmit && !this.curReduced && t < 0.75 && (pr.id & 1) === 0) {
+      const g = this.glints.spawn(
+        G_RUNE,
+        pr.x + (this.rng() - 0.5) * 0.4,
+        groundY + 0.22,
+        pr.z + (this.rng() - 0.5) * 0.4,
+        0.36,
+        0.14,
+        0.32,
+        evo ? C_CHAKRAM_GOLD : C_BOOM_WAKE,
+        1.65,
+      );
+      g.vy = 0.85;
+      g.rot = this.rng() * TAU;
     }
   }
 
@@ -3146,6 +3252,49 @@ export class VfxSystem {
         if (!reducedMotion) {
           this.spawnSparkBurst(ev.x, gy + 0.5, ev.z, 8, 4.2, 3.8, -4.0, 0.42, '#ffe885', 1.8);
         }
+        break;
+      }
+      case 'boomerang_ricochet': {
+        const ty = ev.targetX !== undefined && ev.targetZ !== undefined ? getTerrainHeight(ev.targetX, ev.targetZ) + 0.9 : y;
+        this.glints.spawn(G_STAR, ev.x, y + 0.15, ev.z, 1.15, 0.2, 0.18, C_BOOM_WAKE, 2.5).rot = this.rng() * TAU;
+        this.spawnShockRing(ev.x, ev.z, 0.25, 1.75, 0.26, '#5ff8ff', false, 0.75, 0, RS_CHIME, 1.5);
+        if (ev.targetX !== undefined && ev.targetZ !== undefined) {
+          this.strips.beam(ev.x, y + 0.15, ev.z, ev.targetX, ty, ev.targetZ, Math.floor(ev.x * 31 + ev.z * 17), 0.2, 0.085, false, 0.05);
+        }
+        break;
+      }
+      case 'boomerang_bounce_hit': {
+        this.glints.spawn(G_FLASH, ev.x, y + 0.1, ev.z, 0.6, 1.5, 0.12, C_BOOM_WAKE, 2.3);
+        this.spawnShockRing(ev.x, ev.z, 0.2, 1.6, 0.24, '#7ff9ff', false, 0.08, 0, RS_SHOCK, 1.4);
+        if (!reducedMotion) this.spawnSparkBurst(ev.x, y + 0.1, ev.z, 8, 5.2, 2.5, -8, 0.3, '#6ff9ff', 1.9);
+        break;
+      }
+      case 'twin_arc': {
+        const sx = Math.cos(ang) * 0.7;
+        const sz = -Math.sin(ang) * 0.7;
+        this.glints.spawn(G_STAR, ev.x + sx, y + 0.2, ev.z + sz, 0.95, 0.2, 0.16, C_BOOM_WAKE, 2.2).rot = ang;
+        this.glints.spawn(G_STAR, ev.x - sx, y + 0.2, ev.z - sz, 0.95, 0.2, 0.16, C_BOOM_WAKE, 2.2).rot = -ang;
+        break;
+      }
+      case 'catch_and_throw': {
+        this.glints.spawn(G_FLASH, ev.x, y + 0.25, ev.z, 0.5, 1.45, 0.14, C_CHAKRAM_GOLD, 2.4);
+        this.spawnShockRing(ev.x, ev.z, 0.35, 1.85, 0.26, '#ffd859', true, 0.85, 0, RS_CHIME, 1.65);
+        if (!reducedMotion) this.spawnSparkBurst(ev.x, y + 0.25, ev.z, 9, 5.4, 2.4, -5, 0.3, '#ffe47a', 1.9);
+        break;
+      }
+      case 'chakram_pull': {
+        if (ev.targetX !== undefined && ev.targetZ !== undefined) {
+          const ty = getTerrainHeight(ev.targetX, ev.targetZ) + 0.95;
+          this.strips.beam(ev.x, y + 0.2, ev.z, ev.targetX, ty, ev.targetZ, Math.floor(ev.x * 19 + ev.z * 23), 0.36, 0.18, true, 0.025);
+          this.strips.beam(ev.x, y + 0.2, ev.z, ev.targetX, ty, ev.targetZ, Math.floor(ev.x * 13 + ev.z * 37) ^ 99, 0.32, 0.1, false, 0.045);
+        }
+        this.opticalCallback?.('tempest_slash', this.px, this.pz, 0.56, Math.atan2((ev.targetX ?? this.px) - ev.x, (ev.targetZ ?? this.pz) - ev.z));
+        this.spawnShockRing(this.px, this.pz, 0.4, 2.9, 0.32, '#ffd35a', true, 0.75, 0, RS_SHOCK, 1.65);
+        if (!reducedMotion) this.spawnSparkBurst(this.px, this.py + 0.9, this.pz, 10, 7.2, 2.5, -5, 0.35, '#ffe074', 2.2);
+        break;
+      }
+      case 'chakram_surge': {
+        this.spawnShockRing(ev.x, ev.z, 0.6, Math.min(4.8, rad), 0.36, '#ffd35a', true, 0.75, 0, RS_CHIME, 1.25);
         break;
       }
       default:

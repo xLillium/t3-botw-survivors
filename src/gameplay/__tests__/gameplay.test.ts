@@ -536,3 +536,73 @@ test('gale_blade levels unlock Backcut, Third Beat, Wind Edge, Dash Cut, and Tem
     assert.ok(choices.length === 3);
   }
 });
+
+test('rune_boomerang levels unlock Ricochet, Twin Arc, Catch & Throw, Rune Trail, and Astral Chakram', () => {
+  // Lv2 Ricochet: bounces to a nearby enemy on its way back
+  {
+    const { engine, world } = fixture(31);
+    world.weapons = [weaponSlot('rune_boomerang', 2)];
+    const a = spawn(engine, 'boko', 6.0);
+    const b = engine['waves'].spawn(engine['sim'], 'boko', 6.2, 0.55);
+    a.hp = a.maxHp = b.hp = b.maxHp = 500;
+    const events = run(engine, 1.4);
+    assert.ok(
+      events.some((e) => e.type === 'weapon_ability' && e.ability === 'boomerang_ricochet'),
+      'Lv2 Ricochet should bounce to a nearby enemy',
+    );
+    assert.ok(b.hp < 500, 'Lv2 Ricochet target should take damage');
+  }
+
+  // Lv3 Twin Arc: spawns 2 mirrored boomerangs simultaneously
+  {
+    const { engine, world } = fixture(32);
+    world.weapons = [weaponSlot('rune_boomerang', 3)];
+    spawn(engine, 'boko', 6.0).hp = 500;
+    const snap = engine.step(frame, idle);
+    const booms = snap.projectiles.filter((p) => p.kind === 'boomerang');
+    assert.equal(booms.length, 2, 'Lv3 Twin Arc should spawn 2 boomerangs');
+  }
+
+  // Lv4 Catch and Throw: instantly re-throws faster when caught and deals double return damage
+  {
+    const { engine, world } = fixture(33);
+    world.weapons = [weaponSlot('rune_boomerang', 4)];
+    spawn(engine, 'boko', 5.0).hp = 500;
+    const events = run(engine, 1.3);
+    assert.ok(
+      events.some((e) => e.type === 'weapon_ability' && e.ability === 'catch_and_throw'),
+      'Lv4 Catch and Throw should re-throw on catch',
+    );
+  }
+
+  // Lv5 Rune Trail: leaves glowing rune_trail hazards lasting 1s
+  {
+    const { engine, world } = fixture(34);
+    world.weapons = [weaponSlot('rune_boomerang', 5)];
+    spawn(engine, 'boko', 5.5).hp = 500;
+    let sawTrail = false;
+    for (let i = 0; i < 45; i++) {
+      const snap = engine.step(frame, idle);
+      if (snap.projectiles.some((p) => p.kind === 'rune_trail')) sawTrail = true;
+    }
+    assert.ok(sawTrail, 'Lv5 Rune Trail should spawn rune_trail projectiles');
+  }
+
+  // Evolution Astral Chakram: spirals outward while moving, speed boosts damage, dash pulls through player
+  {
+    const { engine, world } = fixture(35);
+    const slot = weaponSlot('rune_boomerang', 5);
+    slot.evolved = true;
+    world.weapons = [slot];
+    engine.step(frame, idle);
+    const stillRadius = engine['arsenal']['chakramRadius'];
+    run(engine, 0.9, east);
+    const movingRadius = engine['arsenal']['chakramRadius'];
+    assert.ok(movingRadius > stillRadius + 1.5, 'Astral Chakram should spiral outward while moving');
+    const events = run(engine, 0.25, { ...east, dashPressed: true });
+    assert.ok(
+      events.some((e) => e.type === 'weapon_ability' && e.ability === 'chakram_pull'),
+      'Dashing with Astral Chakram should pull chakrams back through Aelion',
+    );
+  }
+});

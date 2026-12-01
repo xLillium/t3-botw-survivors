@@ -1,0 +1,284 @@
+{
+  "status": "locked",
+  "anchors": [
+    {
+      "reference_id": "ref-001",
+      "notes": "Observed: Hyrule Kingdom vista — blue-grey aerial perspective haze (#5581b0 / #629abf), soft warm sun bloom, distant desaturation."
+    },
+    {
+      "reference_id": "ref-002",
+      "notes": "Observed: Ranch Ruins elevated meadow — primary ground authority. Mid-low saturation yellow-green grass (#aba148 / #a8984e) blended with warm ochre dirt (#967647), warm weathered ruin stone (#ba7e38), sparse props, strong silhouette separation."
+    },
+    {
+      "reference_id": "ref-003",
+      "notes": "Observed: Dueling Peaks Stable — bright golden-noon light, warm sandy highlights, airy sky gradient (#96c0ce), painted wood/cloth props."
+    },
+    {
+      "reference_id": "ref-004",
+      "notes": "Observed: Ja Baij Shrine interior — Sheikah deep teal-slate stone (#2e667d / #366a80), luminous cyan glyphs, warm orange accents."
+    },
+    {
+      "reference_id": "ref-005",
+      "notes": "Observed: Travel pedestal light column — cyan vertical energy shaft with selective bloom and warm amber constellation accents (#ffb70f)."
+    },
+    {
+      "reference_id": "ref-006",
+      "notes": "Observed: Outdoor Sheikah travel gate — glowing cyan rune circle (#d3fcff core, #00a3e0 halo) sitting crisply on earthy meadow ground, minimal red hearts top-left."
+    },
+    {
+      "reference_id": "ref-007",
+      "notes": "Observed: Red & Blue Bokoblins — distinct monster silhouette & color coding, chunky cel-lit proportions, warm red-terracotta (#c44d2d / #834b29) vs slate-teal (#55776c)."
+    },
+    {
+      "reference_id": "ref-008",
+      "notes": "Observed: Link vs Lizalfos — green reptilian silhouette (#375536) with bold orange target/telegraph cue, translucent dark minimal corner HUD."
+    },
+    {
+      "reference_id": "ref-009",
+      "notes": "Observed: Blocking combat — sharp crisp hit/parry flash, radial slash sparks, warm key light + cool green-blue bounced shadow, never pure black."
+    },
+    {
+      "reference_id": "ref-010",
+      "notes": "Observed: Close-up hero shading — cel-stepped skin and painted champion tunic (#2f90af lit / #0079a5 shadow), warm rim highlight, soft floating golden motes."
+    },
+    {
+      "reference_id": "ref-011",
+      "notes": "Observed: Guardian laser & explosion — hot white core (#fffffc), saturated orange fire (#ff7a22), dark billowy smoke, piercing cyan Sheikah beam with bloom."
+    },
+    {
+      "reference_id": "ref-012",
+      "notes": "Observed: Hinox boss encounter — monumental boss scale against hero, grounded earthy hide with bright glowing focal eye."
+    },
+    {
+      "reference_id": "ref-013",
+      "notes": "Authored adaptation (no Blood Moon in WILDSONG): Blood Moon crimson sky (#6b3039 / #ff0000) and drifting dark ash used exclusively as mood/palette target for the Ancient Warden sunset climax."
+    },
+    {
+      "reference_id": "ref-014",
+      "notes": "Authored adaptation: Red-orange solar halo glow falloff and crimson atmospheric fog saturation for the Warden boss phase."
+    },
+    {
+      "reference_id": "ref-015",
+      "notes": "Authored adaptation: Monster rim lighting (#f47359 / #8a2945), glowing eyes, violet-crimson fog (#4a2733), and rising embers/ash during the Warden climax."
+    },
+    {
+      "reference_id": "ref-016",
+      "notes": "Observed: Chuchu compendium — plump glossy teal jelly dome (#219798) with high-contrast golden-magenta eyes (#d5b92b) readable against grass."
+    }
+  ],
+  "palette": [
+    {
+      "role": "meadow_grass_lit",
+      "hex": "#aba148",
+      "reference_id": "ref-002",
+      "origin": "observed",
+      "coverage": "40%",
+      "notes": "Mid-low saturation warm yellow-green grass; ground stays calmer than hero and combat VFX."
+    },
+    {
+      "role": "meadow_grass_mid",
+      "hex": "#8e9444",
+      "reference_id": "ref-002",
+      "origin": "observed",
+      "coverage": "20%",
+      "notes": "Shaded meadow grass tone blending into rolling terrain contours."
+    },
+    {
+      "role": "meadow_dirt_ochre",
+      "hex": "#967647",
+      "reference_id": "ref-002",
+      "origin": "observed",
+      "coverage": "18%",
+      "notes": "Warm ochre dirt trails, shrine clearings, and plaza earth."
+    },
+    {
+      "role": "ruin_stone_warm",
+      "hex": "#ba7e38",
+      "reference_id": "ref-002",
+      "origin": "observed",
+      "coverage": "6%",
+      "notes": "Sun-warmed weathered limestone ruins and carved columns."
+    },
+    {
+      "role": "sky_zenith_noon",
+      "hex": "#629abf",
+      "reference_id": "ref-001",
+      "origin": "observed",
+      "coverage": "10%",
+      "notes": "Clear Hyrule noon sky with soft aerial wash."
+    },
+    {
+      "role": "aerial_haze_bluegrey",
+      "hex": "#5581b0",
+      "reference_id": "ref-001",
+      "origin": "observed",
+      "coverage": "distance",
+      "notes": "Blue-grey distance fog and mountain perspective fade."
+    },
+    {
+      "role": "hero_tunic_blue",
+      "hex": "#2f90af",
+      "reference_id": "ref-010",
+      "origin": "observed",
+      "coverage": "hero focal",
+      "notes": "Primary hero silhouette color (Aelion's champion tunic); highest readability over ochre/yellow-green ground."
+    },
+    {
+      "role": "hero_tunic_shadow",
+      "hex": "#0079a5",
+      "reference_id": "ref-010",
+      "origin": "observed",
+      "coverage": "hero shadow",
+      "notes": "Cool chromatic cel shadow band on Aelion's cloth."
+    },
+    {
+      "role": "sheikah_stone_dark",
+      "hex": "#2e667d",
+      "reference_id": "ref-004",
+      "origin": "observed",
+      "coverage": "shrines & constructs",
+      "notes": "Deep teal-slate ancient stone framing glowing cyan runes."
+    },
+    {
+      "role": "sheikah_cyan_core",
+      "hex": "#d3fcff",
+      "reference_id": "ref-006",
+      "origin": "observed",
+      "coverage": "emissive accent",
+      "notes": "HDR emissive core for shrines, runes, Spirit Shards, and Stalker laser."
+    },
+    {
+      "role": "sheikah_cyan_halo",
+      "hex": "#00a3e0",
+      "reference_id": "ref-006",
+      "origin": "observed",
+      "coverage": "bloom halo",
+      "notes": "Selective-bloom cyan outer glow for Sheikah glyphs and relic slashes."
+    },
+    {
+      "role": "sheikah_orange_accent",
+      "hex": "#ffb70f",
+      "reference_id": "ref-005",
+      "origin": "observed",
+      "coverage": "telegraph & shrine",
+      "notes": "Warm amber/orange accents for dormant shrines, telegraphs, and crit numbers."
+    },
+    {
+      "role": "enemy_chuchu_teal",
+      "hex": "#219798",
+      "reference_id": "ref-016",
+      "origin": "observed",
+      "coverage": "enemy",
+      "notes": "Glossy translucent cyan-teal Chuchu jelly body paired with #d5b92b eyes."
+    },
+    {
+      "role": "enemy_boko_terracotta",
+      "hex": "#b84b2c",
+      "reference_id": "ref-007",
+      "origin": "observed",
+      "coverage": "enemy",
+      "notes": "Saturated warm red-terracotta Bokoblin skin distinct from ochre dirt."
+    },
+    {
+      "role": "enemy_lizal_green",
+      "hex": "#375536",
+      "reference_id": "ref-008",
+      "origin": "observed",
+      "coverage": "enemy",
+      "notes": "Deep forest-scale Lizalfos paired with pale underbelly and bright rim/eye."
+    },
+    {
+      "role": "danger_telegraph_warm",
+      "hex": "#ff5a1f",
+      "reference_id": "ref-011",
+      "origin": "observed",
+      "coverage": "combat cue",
+      "notes": "High-saturation warm orange-red danger telegraph & explosion midtone."
+    },
+    {
+      "role": "warden_climax_sky",
+      "hex": "#6b3039",
+      "reference_id": "ref-013",
+      "origin": "authored_from_ref",
+      "coverage": "boss climax",
+      "notes": "Mood adaptation for Warden sunset climax (no Blood Moon mechanic): dusky crimson sky."
+    },
+    {
+      "role": "warden_climax_fog",
+      "hex": "#4a2733",
+      "reference_id": "ref-015",
+      "origin": "authored_from_ref",
+      "coverage": "boss climax",
+      "notes": "Deep plum-crimson horizon fog grounding the Warden climax without crushing silhouettes to pure black."
+    },
+    {
+      "role": "warden_climax_rim",
+      "hex": "#f47359",
+      "reference_id": "ref-015",
+      "origin": "authored_from_ref",
+      "coverage": "boss climax",
+      "notes": "Warm coral-red rim highlight on enemies and ruins during the Warden sunset."
+    },
+    {
+      "role": "ui_panel_dark",
+      "hex": "#161a1f",
+      "reference_id": "ref-008",
+      "origin": "authored_from_ref",
+      "coverage": "HUD",
+      "notes": "Dark translucent panel surface for minimal corner HUD and relic cards."
+    },
+    {
+      "role": "ui_gold_title",
+      "hex": "#e6c87a",
+      "reference_id": null,
+      "origin": "authored",
+      "coverage": "UI titles",
+      "notes": "Warm antique Hylian gold serif typography and hairline dividers."
+    },
+    {
+      "role": "ui_heart_red",
+      "hex": "#ff3f3f",
+      "reference_id": "ref-006",
+      "origin": "observed",
+      "coverage": "HUD hearts",
+      "notes": "Crisp top-left heart indicator."
+    }
+  ],
+  "identity": [
+    "Observed: Aelion wears a vivid cerulean-blue champion tunic, golden-blonde windswept hair, leather harness/belt, glowing Sheikah compass/relic sword, and fluttering scarf/ponytail for instant center-screen silhouette readability.",
+    "Observed: Enemies follow BotW monster readability — glossy plump Chuchus with bright gold eyes, hunched horned red/blue Bokoblins, fluttering dark-winged Keese with glowing eyes, crested spear-wielding Lizalfos, multi-legged Sheikah Ancient Stalker, and monumental Ancient Warden Colossus.",
+    "Authored: Readability hierarchy is strictly enforced: Hero > Enemies & Danger Telegraphs > Pickups (Spirit Shards / Hearts / Chests) > Shrines & Pots > Ground & Decor."
+  ],
+  "materials": [
+    "Observed: Soft 2-3 band painterly cel shading across characters, enemies, foliage, and stone — no plastic specular sheen and no pure-black shadows.",
+    "Observed: Mid-low saturation painterly terrain with blended yellow-green grass and warm ochre dirt paths; sparse swaying grass tufts and low-contrast ambient motes (~50% lower density/contrast than prototype).",
+    "Observed: Dark teal-slate Sheikah stone paired with selective-bloom emissive cyan runes and warm amber accents.",
+    "Authored: Subtle rim light / silhouette separation on all enemies (switching to warm coral-red rim + glowing eyes during Warden sunset climax) so every unit remains identifiable even in grayscale."
+  ],
+  "lighting": "Observed + Authored day-cycle: Warm golden sun directional key + cool sky-blue hemisphere fill + subtle rim bounce, never pure-black shadows. Aerial perspective blue-grey haze separates foreground gameplay from distant peaks. Progressive phase color grading: Golden Noon (0:00-1:30) -> Warm Dusk (1:30-3:45) -> Ancient Warden Crimson-Orange Sunset Climax (3:45+, drawing mood from refs 13-15 with red-orange sky, warm rim-lit enemies, glowing eyes, and drifting dark ash; no Blood Moon mechanic). Post-processing pipeline: selective HDR bloom for emissives only (Sheikah cyan, Spirit Shards, crits, shrine rings), ACES/AgX tone mapping as the final post pass (renderer set to NoToneMapping), SMAA, soft vignette, and a Low Quality mode that preserves palette/cel style (half-res bloom, no SMAA).",
+  "camera": "Authored departure from BotW third-person: Heroic 3/4 survivors perspective camera (closer and slightly lower than initial prototype so Aelion reads clearly at ~85-115px tall at 1280x720 and ~75-105px at 390x844 while retaining full incoming-threat visibility). Includes directional look-ahead, subtle dynamic zoom-out as active enemy count rises, boss framing pullback, dash FOV punch, and fast-decaying micro trauma shake (~6px max) that never shakes the DOM HUD.",
+  "ui": "Observed + Authored: Dark translucent stone-glass panels (#161a1f), antique gold serif titles (#e6c87a), crisp top-left crimson hearts (#ff3f3f), minimal corner HUD keeping the center play arena completely unobstructed. Wave/shrine banners are compact, brief, and parked off the center combat area. Full responsive layout verified at 1280x720 and 390x844 with polished mobile touch joystick (#touch-stick) and dash trigger (#dash-button), plus localStorage-backed Shrine of Blessings meta-upgrades, Unlockable Codex, and detailed run-summary breakdown.",
+  "motion": "Authored survivors game-feel with BotW crispness: 3-5 frame hit-stop on crits and kills only; white hit-flash, ease-out knockback, and impact squash on enemies; easeOutBack damage popups (larger gold crits, merged spam); death choreography (anticipation -> pop -> particle burst + puff ring; Chuchus splat into jelly drops); accelerating-curve Spirit Shard magnetism with pickup sparkle and pitch-rising chime chain; distinct anticipation -> impact -> aftermath silhouettes for all 6 weapons and their 6 evolutions.",
+  "nonnegotiables": [
+    "Soft 2-3 band cel lighting with warm sun key, cool sky fill, and zero pure-black shadows.",
+    "BotW meadow ground palette (warm yellow-green grass + warm ochre dirt, mid-low saturation) so hero, enemies, and telegraphs pop immediately.",
+    "Readability order: hero > enemies & telegraphs > pickups > interactables > decor; hero and every enemy identifiable even in grayscale.",
+    "Sheikah emissive cyan with selective bloom on dark teal stone + warm orange accents.",
+    "Warden sunset climax channels refs 13-15 mood (red-orange sky, rim-lit enemies, glowing eyes, drifting ash) without inventing a Blood Moon mechanic.",
+    "Keep all 6 weapons, 6 evolutions, blessings, shrines, Stalker/Warden bosses, Hero Studio (?showcase=hero), debug/test hooks, and all 27 gameplay tests green.",
+    "Performance budget: < 300 draw calls in full combat swarm, 60 fps desktop / 30+ fps mobile, zero per-frame allocations in hot loops."
+  ],
+  "avoid": [
+    "Oversaturated neon-emerald grass or muddy dark ground that swallows enemy silhouettes.",
+    "Plastic high-gloss PBR reflections on matte cloth, grass, or weathered stone.",
+    "Pure-black crushed shadows or washed-out full-screen bloom.",
+    "Cluttered center-screen banners or opaque HUD boxes obscuring combat.",
+    "Generic primitive boxes/spheres replacing authored procedural models.",
+    "Shaking the HUD DOM overlay when camera trauma fires."
+  ],
+  "deliberate_changes": [
+    "Camera framing: Authored heroic 3/4 survivors view instead of BotW's over-the-shoulder third-person camera, tuned closer/lower for hero readability plus swarm-count zoom-out.",
+    "Climax theming: Refs 13-15 (BotW Blood Moon) are used strictly as the visual mood/lighting/ash reference for the Ancient Warden sunset climax; there is no Blood Moon event or revival mechanic.",
+    "Survivors combat loop: Auto-firing relic weapons, XP Spirit Shard magnetism, Shrine purification drafts, and Shrine of Blessings meta progression replace BotW manual exploration/inventory mechanics."
+  ]
+}

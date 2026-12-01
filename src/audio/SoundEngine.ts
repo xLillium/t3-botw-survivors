@@ -10,6 +10,7 @@
  *  - Master chain: bus compressor → brick-wall-ish limiter → destination.
  */
 import type { GamePhase, GameplayEvent, WeaponId, WorldSnapshot } from '../types/contracts';
+import { createSeededRandom } from '../utils/random';
 
 type MusicMode = 'silent' | 'title' | 'explore' | 'boss' | 'victory' | 'defeat';
 type UiSoundKind = 'hover' | 'click' | 'confirm';
@@ -89,8 +90,6 @@ const BOSS_TRANSPOSE = [0, 0, -4, -2];
 const TAIKO_PATTERN = [1, 0, 0, 0.42, 0.78, 0, 0.38, 0.22];
 
 const mtof = (midi: number): number => 440 * Math.pow(2, (midi - 69) / 12);
-const rand = (min: number, max: number): number => min + Math.random() * (max - min);
-const pick = <T>(list: readonly T[]): T => list[Math.floor(Math.random() * list.length)];
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
 type AudioCtor = typeof AudioContext;
@@ -100,6 +99,19 @@ export class SoundEngine {
   private muted = false;
   private unlocked = false;
   private disposed = false;
+  private rng: () => number = createSeededRandom(0x57494c44);
+
+  private rand(min: number, max: number): number {
+    return min + this.rng() * (max - min);
+  }
+
+  private pick<T>(list: readonly T[]): T {
+    return list[Math.floor(this.rng() * list.length)];
+  }
+
+  setSeed(seed: number): void {
+    this.rng = createSeededRandom((seed ^ 0x41554449) >>> 0);
+  }
 
   private voiceEnds: number[] = [];
   private readonly lastPlayed = new Map<string, number>();
@@ -437,18 +449,20 @@ export class SoundEngine {
     const len = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buffer.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    const noiseRng = createSeededRandom(0x4e4f4953);
+    for (let i = 0; i < len; i++) data[i] = noiseRng() * 2 - 1;
     return buffer;
   }
 
   private makeImpulse(ctx: AudioContext, seconds: number, decay: number): AudioBuffer {
     const len = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(2, len, ctx.sampleRate);
+    const impRng = createSeededRandom(0x494d5055);
     for (let ch = 0; ch < 2; ch++) {
       const data = buffer.getChannelData(ch);
       let smooth = 0;
       for (let i = 0; i < len; i++) {
-        const n = Math.random() * 2 - 1;
+        const n = impRng() * 2 - 1;
         smooth = smooth * 0.35 + n * 0.65; // gentle high-frequency damping
         const early = i < ctx.sampleRate * 0.012 ? 0 : 1; // tiny pre-delay
         data[i] = smooth * Math.pow(1 - i / len, decay) * early;
@@ -557,7 +571,7 @@ export class SoundEngine {
     src.connect(filter);
     filter.connect(env);
     env.connect(o.out);
-    src.start(o.t, Math.random() * 1.5);
+    src.start(o.t, this.rng() * 1.5);
     src.stop(holdEnd + o.release + 0.03);
     src.onended = () => {
       src.disconnect();
@@ -798,57 +812,57 @@ export class SoundEngine {
     const prog = mode === 'defeat' ? PROGRESSION_MINOR : PROGRESSION_MAJOR;
     const chord = prog[Math.floor(bar / 2) % prog.length];
     const density = mode === 'title' ? 0.24 : mode === 'defeat' ? 0.13 : mode === 'victory' ? 0.4 : 0.3;
-    const human = () => t + rand(0, 0.018);
+    const human = () => t + this.rand(0, 0.018);
 
     // Left hand: bass on chord changes, soft octave answer on the off-bar.
     if (barStep === 0 && bar % 2 === 0) {
       this.piano(g, chord.bass, t, 0.46, out);
-      if (Math.random() < 0.55) this.piano(g, chord.bass + (Math.random() < 0.5 ? 7 : 12), t + 0.03, 0.24, out);
-    } else if (barStep === 0 && Math.random() < 0.45) {
+      if (this.rng() < 0.55) this.piano(g, chord.bass + (this.rng() < 0.5 ? 7 : 12), t + 0.03, 0.24, out);
+    } else if (barStep === 0 && this.rng() < 0.45) {
       this.piano(g, chord.bass + 12, t, 0.26, out);
-    } else if (barStep === 4 && Math.random() < 0.25) {
+    } else if (barStep === 4 && this.rng() < 0.25) {
       this.piano(g, chord.bass + 7, human(), 0.18, out);
     }
 
     // Right hand: wandering arpeggio fragments.
-    if (barStep !== 0 && Math.random() < density) {
-      this.arpIndex = clamp(this.arpIndex + (Math.random() < 0.62 ? 1 : -1), 0, chord.tones.length - 1);
-      if (this.arpIndex === chord.tones.length - 1 && Math.random() < 0.5) this.arpIndex = 1;
-      const lift = mode === 'victory' && Math.random() < 0.35 ? 12 : 0;
-      this.piano(g, chord.tones[this.arpIndex] + lift, human(), 0.2 + Math.random() * 0.12, out);
+    if (barStep !== 0 && this.rng() < density) {
+      this.arpIndex = clamp(this.arpIndex + (this.rng() < 0.62 ? 1 : -1), 0, chord.tones.length - 1);
+      if (this.arpIndex === chord.tones.length - 1 && this.rng() < 0.5) this.arpIndex = 1;
+      const lift = mode === 'victory' && this.rng() < 0.35 ? 12 : 0;
+      this.piano(g, chord.tones[this.arpIndex] + lift, human(), 0.2 + this.rng() * 0.12, out);
     }
 
     // Occasional melodic phrase in the upper register.
-    if (barStep === 0 && this.phraseRemaining <= 0 && Math.random() < (mode === 'defeat' ? 0.12 : 0.34)) {
-      this.phraseRemaining = 2 + Math.floor(Math.random() * 3);
-      this.melodyIndex = Math.floor(rand(1, MELODY.length - 2));
+    if (barStep === 0 && this.phraseRemaining <= 0 && this.rng() < (mode === 'defeat' ? 0.12 : 0.34)) {
+      this.phraseRemaining = 2 + Math.floor(this.rng() * 3);
+      this.melodyIndex = Math.floor(this.rand(1, MELODY.length - 2));
     }
-    if (this.phraseRemaining > 0 && barStep % 2 === 0 && Math.random() < 0.75) {
-      this.melodyIndex = clamp(this.melodyIndex + pick([-1, -1, 1, 1, 2, -2]), 0, MELODY.length - 1);
+    if (this.phraseRemaining > 0 && barStep % 2 === 0 && this.rng() < 0.75) {
+      this.melodyIndex = clamp(this.melodyIndex + this.pick([-1, -1, 1, 1, 2, -2]), 0, MELODY.length - 1);
       const midi = MELODY[this.melodyIndex] - (mode === 'defeat' ? 12 : 0);
-      this.piano(g, midi, human(), 0.26 + Math.random() * 0.08, out);
+      this.piano(g, midi, human(), 0.26 + this.rng() * 0.08, out);
       this.phraseRemaining--;
     }
 
     // Breathy ocarina motif every ~18–32 s.
     if (barStep === 0 && t >= this.nextMotifAt) {
       this.playOcarinaMotif(g, t + AMBIENT_STEP * 2, mode === 'defeat');
-      this.nextMotifAt = t + rand(18, 32);
+      this.nextMotifAt = t + this.rand(18, 32);
     }
   }
 
   private playOcarinaMotif(g: AudioGraph, t: number, low: boolean): void {
     const scale = low ? OCARINA_LOW : OCARINA_NOTES;
-    let idx = Math.floor(rand(1, scale.length - 2));
-    const count = 3 + Math.floor(Math.random() * 3);
+    let idx = Math.floor(this.rand(1, scale.length - 2));
+    const count = 3 + Math.floor(this.rng() * 3);
     let time = t;
     for (let i = 0; i < count; i++) {
       const last = i === count - 1;
-      const beats = last ? 4 : pick([1, 2, 2, 3]);
+      const beats = last ? 4 : this.pick([1, 2, 2, 3]);
       const dur = beats * AMBIENT_STEP * (low ? 1.3 : 1);
       this.ocarina(g, scale[idx], time, dur * 0.92, last ? 0.85 : 0.75, g.ambientIn);
       time += dur;
-      idx = clamp(idx + pick([-2, -1, 1, 1, 2]), 0, scale.length - 1);
+      idx = clamp(idx + this.pick([-2, -1, 1, 1, 2]), 0, scale.length - 1);
     }
   }
 
@@ -860,7 +874,7 @@ export class SoundEngine {
 
     const hit = TAIKO_PATTERN[barStep];
     if (hit > 0) this.taiko(g, t, hit * (bar % 4 === 3 && barStep >= 4 ? 1.15 : 1), out);
-    else if (Math.random() < 0.1) this.taiko(g, t, 0.16, out);
+    else if (this.rng() < 0.1) this.taiko(g, t, 0.16, out);
 
     this.marimba(g, BOSS_OSTINATO[barStep] + transpose, t, barStep % 4 === 0 ? 0.34 : 0.24, out);
 
@@ -900,12 +914,12 @@ export class SoundEngine {
     const boost = evolved ? 1.25 : 1;
     switch (id) {
       case 'gale_blade': {
-        this.noise(g, { t, attack: 0.02, release: 0.17, peak: 0.2 * boost, out, filter: 'bandpass', freq: rand(800, 1000), freqEnd: 4200, q: 1.3 });
+        this.noise(g, { t, attack: 0.02, release: 0.17, peak: 0.2 * boost, out, filter: 'bandpass', freq: this.rand(800, 1000), freqEnd: 4200, q: 1.3 });
         this.noise(g, { t: t + 0.01, attack: 0.01, release: 0.1, peak: 0.05, out, filter: 'highpass', freq: 5200 });
         this.tone(g, { freq: 540, freqEnd: 260, t, attack: 0.005, release: 0.1, peak: 0.04, out });
         if (evolved) {
           this.noise(g, { t: t + 0.06, attack: 0.02, release: 0.2, peak: 0.16, out, filter: 'bandpass', freq: 1200, freqEnd: 5200, q: 1.1 });
-          this.chime(g, mtof(pick(ORB_NOTES)), t + 0.05, 0.03, out, 0.4);
+          this.chime(g, mtof(this.pick(ORB_NOTES)), t + 0.05, 0.03, out, 0.4);
         }
         break;
       }
@@ -939,7 +953,7 @@ export class SoundEngine {
         break;
       }
       case 'spirit_orbs': {
-        const n = pick(ORB_NOTES);
+        const n = this.pick(ORB_NOTES);
         this.chime(g, mtof(n), t, 0.05 * boost, out, 0.7);
         this.chime(g, mtof(n + 7), t + 0.04, 0.025, g.reverbIn, 0.9);
         break;
@@ -948,7 +962,7 @@ export class SoundEngine {
         this.tone(g, { freq: 320, freqEnd: 170, t, attack: 0.004, release: 0.09, peak: 0.12, out });
         this.noise(g, { t: t + 0.02, attack: 0.02, hold: 0.1, release: 0.18, peak: 0.05 * boost, out, filter: 'highpass', freq: 3200, freqEnd: 5200 });
         for (let i = 0; i < 3; i++) {
-          this.noise(g, { t: t + 0.05 + i * rand(0.04, 0.07), attack: 0.001, release: 0.02, peak: 0.05, out, filter: 'highpass', freq: 4000 });
+          this.noise(g, { t: t + 0.05 + i * this.rand(0.04, 0.07), attack: 0.001, release: 0.02, peak: 0.05, out, filter: 'highpass', freq: 4000 });
         }
         break;
       }
@@ -956,7 +970,7 @@ export class SoundEngine {
         this.tone(g, { type: 'triangle', freq: 230, freqEnd: 205, t, attack: 0.002, release: 0.26, peak: 0.14, out });
         this.tone(g, { freq: 460, t, attack: 0.002, release: 0.12, peak: 0.04, out });
         this.noise(g, { t, attack: 0.001, release: 0.03, peak: 0.08, out, filter: 'bandpass', freq: 2400, q: 2 });
-        this.bell(g, pick([90, 93, 95]), t + 0.05, 0.25 * boost, g.reverbIn, 1.4);
+        this.bell(g, this.pick([90, 93, 95]), t + 0.05, 0.25 * boost, g.reverbIn, 1.4);
         break;
       }
       case 'gale_pulse': {
@@ -975,7 +989,7 @@ export class SoundEngine {
     if (!g) return;
     const t = g.ctx.currentTime + 0.003;
     const out = g.sfx;
-    const v = rand(0.9, 1.1);
+    const v = this.rand(0.9, 1.1);
     this.noise(g, { t, attack: 0.001, release: 0.05, peak: 0.16, out, filter: 'bandpass', freq: 1600 * v, q: 1.4 });
     this.tone(g, { freq: 190 * v, freqEnd: 90, t, attack: 0.002, release: 0.07, peak: 0.18, out });
     if (crit) {
@@ -989,7 +1003,7 @@ export class SoundEngine {
     if (!g) return;
     const t = g.ctx.currentTime + 0.003;
     const out = g.sfx;
-    const v = rand(0.92, 1.12);
+    const v = this.rand(0.92, 1.12);
     this.tone(g, { freq: 340 * v, freqEnd: 1000 * v, t, attack: 0.002, release: 0.07, peak: 0.12, out });
     this.noise(g, { t: t + 0.01, attack: 0.008, release: 0.16, peak: 0.06, out, filter: 'highpass', freq: 1800, freqEnd: 4200 });
   }
@@ -1030,7 +1044,7 @@ export class SoundEngine {
     });
     this.noise(g, { t, attack: 0.003, release: deep ? 0.8 : 0.55, peak: 0.3 * size, out, filter: 'lowpass', freq: 1500, freqEnd: 180 });
     for (let i = 0; i < 4; i++) {
-      this.noise(g, { t: t + rand(0.02, 0.28), attack: 0.001, release: rand(0.015, 0.04), peak: 0.05, out, filter: 'highpass', freq: rand(3000, 6000) });
+      this.noise(g, { t: t + this.rand(0.02, 0.28), attack: 0.001, release: this.rand(0.015, 0.04), peak: 0.05, out, filter: 'highpass', freq: this.rand(3000, 6000) });
     }
     if (kind === 'shrine') {
       for (const m of [74, 78, 81, 86]) this.chime(g, mtof(m), t + 0.03, 0.03, g.reverbIn, 1.6);
@@ -1042,7 +1056,7 @@ export class SoundEngine {
     if (!g) return;
     const t = g.ctx.currentTime + 0.004;
     const out = g.sfx;
-    this.bell(g, pick([86, 88, 90]), t, evolved ? 0.5 : 0.35, out, 1.2);
+    this.bell(g, this.pick([86, 88, 90]), t, evolved ? 0.5 : 0.35, out, 1.2);
     this.tone(g, { freq: 140, freqEnd: 50, t, attack: 0.003, release: 0.3, peak: 0.24, out });
     this.noise(g, { t, attack: 0.002, release: 0.25, peak: 0.08, out, filter: 'highpass', freq: 4500, freqEnd: 2200 });
   }
@@ -1089,7 +1103,7 @@ export class SoundEngine {
       this.chime(g, mtof(note), t, peak, g.sfx, kind === 'xp_large' ? 0.9 : 0.55);
       if (kind === 'xp_large') this.chime(g, mtof(note + 12), t + 0.02, 0.03, g.reverbIn, 1);
       if (idx >= PICKUP_SCALE.length && idx % 3 === 0) {
-        this.chime(g, mtof(pick([98, 100, 102])), t + 0.03, 0.025, g.reverbIn, 0.7);
+        this.chime(g, mtof(this.pick([98, 100, 102])), t + 0.03, 0.025, g.reverbIn, 0.7);
       }
       return;
     }
@@ -1159,7 +1173,7 @@ export class SoundEngine {
       lfoDepth.disconnect();
     };
     for (const [i, m] of [62, 69, 74, 76, 81].entries()) {
-      this.tone(g, { freq: mtof(m), t: t + i * 0.08, attack: 0.3, hold: 0.4, release: 2.3, peak: 0.05, out: trem, detune: rand(-4, 4) });
+      this.tone(g, { freq: mtof(m), t: t + i * 0.08, attack: 0.3, hold: 0.4, release: 2.3, peak: 0.05, out: trem, detune: this.rand(-4, 4) });
     }
     for (const [i, m] of [86, 88, 93, 98].entries()) this.chime(g, mtof(m), t + 0.2 + i * 0.09, 0.04, g.reverbIn, 1.4);
     this.bell(g, 50, t, 0.45, g.sfx, 3);
@@ -1173,7 +1187,7 @@ export class SoundEngine {
     this.noise(g, { t, attack: 0.001, release: 0.12, peak: 0.2, out, filter: 'bandpass', freq: 950, q: 3 });
     this.tone(g, { freq: 430, freqEnd: 290, t, attack: 0.002, release: 0.08, peak: 0.1, out });
     for (let i = 0; i < 3; i++) {
-      this.noise(g, { t: t + 0.03 + i * rand(0.03, 0.05), attack: 0.001, release: 0.03, peak: 0.07, out, filter: 'bandpass', freq: rand(1400, 2600), q: 4 });
+      this.noise(g, { t: t + 0.03 + i * this.rand(0.03, 0.05), attack: 0.001, release: 0.03, peak: 0.07, out, filter: 'bandpass', freq: this.rand(1400, 2600), q: 4 });
     }
   }
 

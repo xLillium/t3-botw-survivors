@@ -3,12 +3,16 @@
 interface ThreeGameDiagnostics {
   frame: number;
   elapsed: number;
+  fps: number;
+  seed: number;
+  quality: 'high' | 'low';
   score: number;
   targetScore: number;
   complete: boolean;
   player: {
     position: { x: number; y: number; z: number };
     speed: number;
+    screenHeightPx: number;
   };
   renderer: {
     calls: number;

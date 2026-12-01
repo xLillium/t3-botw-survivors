@@ -44,6 +44,12 @@ export class Game {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(42, 1, 0.2, 260);
   private explicitSeed: number | null = null;
+  private activeSeed = 0x57494c44;
+  private qualityLevel: 'high' | 'low' = 'high';
+  private smoothedFps = 60;
+  private lastPerfTime = 0;
+  private readonly tmpHeroFeet = new THREE.Vector3();
+  private readonly tmpHeroHead = new THREE.Vector3();
 
   private readonly engine = new GameplayEngine(0x57494c44);
   private readonly world: BotwWorld;
@@ -174,10 +180,12 @@ export class Game {
   private startNewRun(): void {
     this.input.clearInputs();
     if (this.explicitSeed === null) {
-      this.engine.reset((Date.now() ^ Math.floor(performance.now() * 1000)) >>> 0);
+      this.activeSeed = (Date.now() ^ Math.floor(performance.now() * 1000)) >>> 0;
     } else {
-      this.engine.reset(this.explicitSeed);
+      this.activeSeed = this.explicitSeed >>> 0;
     }
+    this.engine.reset(this.activeSeed);
+    this.sound.setSeed(this.activeSeed);
     this.engine.startRun();
     this.vfx.reset();
     this.heroAnimator.reset();
@@ -190,6 +198,15 @@ export class Game {
 
   private update(delta: number, _elapsed: number): void {
     this.frame += 1;
+    const now = performance.now();
+    if (this.lastPerfTime > 0) {
+      const wallDt = (now - this.lastPerfTime) / 1000;
+      if (wallDt > 0.001 && wallDt < 0.5) {
+        const instFps = 1 / wallDt;
+        this.smoothedFps = this.smoothedFps * 0.88 + instFps * 0.12;
+      }
+    }
+    this.lastPerfTime = now;
     if (this.pausedForScreenshot || this.manualMode) {
       this.publishDiagnostics();
       return;
@@ -325,10 +342,13 @@ export class Game {
 
     window.__THREE_GAME_TEST_HOOKS__ = {
       seed: (value: number) => {
-        this.explicitSeed = value;
-        this.engine.reset(value);
+        this.explicitSeed = value >>> 0;
+        this.activeSeed = this.explicitSeed;
+        this.engine.reset(this.activeSeed);
+        this.sound.setSeed(this.activeSeed);
         this.snapshot = this.engine.getSnapshot();
         this.world.syncObstacles(this.snapshot.obstacles);
+        this.publishDiagnostics();
       },
       setState: (name: string) => {
         if (name === 'active-play' || name === 'playing') {
@@ -360,12 +380,26 @@ export class Game {
     };
   }
 
+  private measureHeroScreenHeightPx(): number {
+    const p = this.snapshot.player;
+    const groundY = getTerrainHeight(p.x, p.z);
+    this.camera.updateMatrixWorld();
+    this.tmpHeroFeet.set(p.x, groundY, p.z).project(this.camera);
+    // Aelion rig total standing height from boots (0) to hair crest (~1.84m)
+    this.tmpHeroHead.set(p.x, groundY + 1.84, p.z).project(this.camera);
+    const heightCss = Math.max(1, this.canvas.clientHeight);
+    return Math.round(Math.abs(this.tmpHeroHead.y - this.tmpHeroFeet.y) * 0.5 * heightCss * 10) / 10;
+  }
+
   private publishDiagnostics(): void {
     const info = this.renderer.info;
     const p = this.snapshot.player;
     window.__THREE_GAME_DIAGNOSTICS__ = {
       frame: this.frame,
       elapsed: this.snapshot.elapsed,
+      fps: Math.round(this.smoothedFps * 10) / 10,
+      seed: this.activeSeed,
+      quality: this.qualityLevel,
       score: p.kills,
       targetScore: 100,
       complete: this.snapshot.phase === 'victory',
@@ -376,6 +410,7 @@ export class Game {
           z: p.z,
         },
         speed: p.speed,
+        screenHeightPx: this.measureHeroScreenHeightPx(),
       },
       renderer: {
         calls: info.render.calls,

@@ -12,6 +12,7 @@ import {
 import { createSeededRandom } from '../utils/random';
 import { createBotwToonMaterial } from '../utils/toonMaterial';
 import { acquireVfxTextures, releaseVfxTextures, type ProceduralVfxTextures } from './ProceduralVfxTextures';
+import { makeDepthUniforms, type DepthSharedUniforms } from './DepthShared';
 import { DamageNumbers } from './DamageNumbers';
 import {
   addInstanceAttributes,
@@ -23,11 +24,13 @@ import {
   createCycloneRibbonGeometry,
   createExplosionDomeGeometry,
   createExplosionDomeMaterial,
-  createFlatDiscGeometry,
   createFresnelShellMaterial,
   createGlintBatchMaterial,
   createGroundDecalMaterial,
-  createGustWallGeometry,
+  createCupolaWaveGeometry,
+  createDebrisChunkGeometry,
+  createFractureMaterial,
+  createBeamHelixGeometry,
   createGustWallMaterial,
   createInstancedShockRingMaterial,
   createInstancedSmokeMaterial,
@@ -35,7 +38,7 @@ import {
   createJellySplatMaterial,
   createLightPillarMaterial,
   createPolarCuppedRingGeometry,
-  createRuneBatchMaterial,
+  createSdfSigilMaterial,
   createRuneLanternCrystalGeometry,
   createSlashBackingMaterial,
   createWindSlashMaterial,
@@ -60,8 +63,28 @@ import {
 // Constants
 // ============================================================================
 
-export type OpticalImpactKind = 'shockwave' | 'crit' | 'shrine' | 'evolution';
-type OpticalCallback = (kind: OpticalImpactKind, worldX: number, worldZ: number, strength: number) => void;
+export interface HeroVfxSockets {
+  handL?: THREE.Object3D;
+  handR?: THREE.Object3D;
+  swordTip?: THREE.Object3D;
+  compass?: THREE.Object3D;
+}
+
+export interface HeroVfxCoupling {
+  onWindImpulse?: (strength: number, inward?: boolean) => void;
+  onCastRim?: (hexColor: number, intensity: number, duration?: number) => void;
+}
+
+export interface VfxDiagnostics {
+  activeParticles: number;
+  activeEffects: number;
+  activeTrails: number;
+  activeArcs: number;
+  activeLights: number;
+}
+
+export type OpticalImpactKind = 'shockwave' | 'crit' | 'shrine' | 'evolution' | 'heat_haze' | 'bubble_lens' | 'boss_slam' | 'tempest_slash';
+type OpticalCallback = (kind: OpticalImpactKind, worldX: number, worldZ: number, strength: number, angle?: number) => void;
 
 const TAU = Math.PI * 2;
 
@@ -159,6 +182,8 @@ const C_PULSE_WALL = new THREE.Color('#5cf5d0');
 const C_PULSE_WALL_EVO = new THREE.Color('#9dff7a');
 const C_WHITE = new THREE.Color('#ffffff');
 
+const CAST_COLORS = [C_SLASH_BODY, C_BOOM_WAKE, C_ORB_HALO, C_BOMB_FUSE, C_LANCE_GOLD, C_PULSE_WALL];
+const C_MALICE = new THREE.Color('#ff244d');
 const _obj = new THREE.Object3D();
 const _color = new THREE.Color();
 
@@ -320,6 +345,7 @@ interface PotShardParticle {
   vry: number;
   scale: number;
   colorIdx: number;
+  kind: number; // 0 ceramic, 1 basalt, 2 astral spire, 3 malice slab
 }
 
 interface FlashLightSlot {
@@ -366,9 +392,9 @@ class GlintBatch {
   private readonly items: Glint[] = [];
   private cursor = 0;
 
-  constructor(parent: THREE.Object3D, textures: ProceduralVfxTextures) {
+  constructor(parent: THREE.Object3D, textures: ProceduralVfxTextures, depth: DepthSharedUniforms) {
     this.geometry = createBillboardQuadGeometry(MAX_GLINTS, { iPos: 3, iGlint: 4, iColor: 3 });
-    this.material = createGlintBatchMaterial(textures);
+    this.material = createGlintBatchMaterial(textures, depth);
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.name = 'VfxGlints';
     this.mesh.frustumCulled = false;
@@ -413,6 +439,7 @@ class GlintBatch {
     g.rot = 0;
     g.spin = 0;
     g.shape = shape;
+    intensity = Math.min(3.8, intensity);
     g.r = color.r * intensity;
     g.g = color.g * intensity;
     g.b = color.b * intensity;
@@ -481,6 +508,7 @@ class GlintBatch {
   }
 
   reset(): void {
+    this.cursor = 0;
     for (let i = 0; i < MAX_GLINTS; i++) this.items[i].active = false;
     this.geometry.instanceCount = 0;
     this.mesh.visible = false;
@@ -523,11 +551,12 @@ class SmokeBatch {
   private readonly items: Puff[] = [];
   private cursor = 0;
 
-  constructor(parent: THREE.Object3D, textures: ProceduralVfxTextures) {
+  constructor(parent: THREE.Object3D, textures: ProceduralVfxTextures, depth: DepthSharedUniforms) {
     this.geometry = new THREE.IcosahedronGeometry(0.52, 2);
     addInstanceAttributes(this.geometry, MAX_SMOKE_PUFFS, { iSmoke: 4, iCore: 3, iMid: 3, iDark: 3 });
-    this.material = createInstancedSmokeMaterial(textures);
+    this.material = createInstancedSmokeMaterial(textures, depth);
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, MAX_SMOKE_PUFFS);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.name = 'VfxSmoke';
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 9;
@@ -641,6 +670,7 @@ class SmokeBatch {
   }
 
   reset(): void {
+    this.cursor = 0;
     for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.items[i].active = false;
     commitInstances(this.mesh, 0);
   }
@@ -685,6 +715,7 @@ class RingBatch {
     addInstanceAttributes(this.geometry, MAX_SHOCK_RINGS, { iRing: 4, iRingColor: 3 });
     this.material = createInstancedShockRingMaterial();
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, MAX_SHOCK_RINGS);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.name = 'VfxRings';
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 7;
@@ -779,6 +810,7 @@ class RingBatch {
   }
 
   reset(): void {
+    this.cursor = 0;
     for (let i = 0; i < MAX_SHOCK_RINGS; i++) this.items[i].active = false;
     commitInstances(this.mesh, 0);
   }
@@ -816,6 +848,7 @@ class JellyBatch {
     this.geometry = new THREE.IcosahedronGeometry(0.18, 2);
     this.material = createJellyDropletMaterial();
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, MAX_JELLY_DROPS);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.name = 'VfxJelly';
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 6;
@@ -888,6 +921,7 @@ class JellyBatch {
   }
 
   reset(): void {
+    this.cursor = 0;
     for (let i = 0; i < MAX_JELLY_DROPS; i++) this.items[i].active = false;
     commitInstances(this.mesh, 0);
   }
@@ -925,6 +959,7 @@ class SplatBatch {
     addInstanceAttributes(this.geometry, MAX_JELLY_SPLATS, { iSplat: 4 });
     this.material = createJellySplatMaterial();
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, MAX_JELLY_SPLATS);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.name = 'VfxJellySplats';
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 2;
@@ -981,6 +1016,7 @@ class SplatBatch {
   }
 
   reset(): void {
+    this.cursor = 0;
     for (let i = 0; i < MAX_JELLY_SPLATS; i++) this.items[i].active = false;
     commitInstances(this.mesh, 0);
   }
@@ -989,6 +1025,233 @@ class SplatBatch {
     this.mesh.dispose();
     this.geometry.dispose();
     this.material.dispose();
+  }
+}
+
+const STRIP_POINTS = 17;
+const TRAIL_SLOTS = 10;
+const ORBIT_LINKS = 8;
+const HIT_BOLTS = 6;
+const STRIP_CAPACITY = TRAIL_SLOTS + ORBIT_LINKS * 2 + HIT_BOLTS;
+
+function arcNoise(key: number): number {
+  let n = Math.imul(key ^ (key >>> 16), 0x7feb352d);
+  n = Math.imul(n ^ (n >>> 15), 0x846ca68b);
+  return ((n ^ (n >>> 16)) >>> 0) / 2147483648 - 1;
+}
+
+/** One draw for all camera-facing weapon wakes, constellation filaments and discharges. */
+class WeaponStrips {
+  private readonly geo = new THREE.BufferGeometry();
+  private readonly pos = new THREE.BufferAttribute(new Float32Array(STRIP_CAPACITY * STRIP_POINTS * 6), 3);
+  private readonly ink = new THREE.BufferAttribute(new Float32Array(STRIP_CAPACITY * STRIP_POINTS * 6), 3);
+  private readonly mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    vertexShader: `
+      attribute vec3 stripInk;
+      varying vec3 vInk;
+      void main() {
+        vInk = stripInk;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec3 vInk;
+      void main() {
+        float edge = abs(vInk.y);
+        float trim = smoothstep(0.55, 0.79, edge);
+        vec3 teal = vec3(0.018, 0.32, 0.33);
+        vec3 cyan = vec3(0.29, 1.8, 1.95);
+        vec3 gold = vec3(2.1, 1.37, 0.31);
+        vec3 pigment = mix(teal, cyan, trim);
+        if (vInk.z > 0.5) pigment = mix(pigment, gold, smoothstep(0.12, 0.8, vInk.y));
+        if (vInk.z > 1.5) pigment = mix(vInk.z > 2.5 ? gold : cyan, vec3(2.55), (1.0 - edge) * 0.62);
+        float coverage = (1.0 - smoothstep(0.81, 1.0, edge)) * vInk.x;
+        gl_FragColor = vec4(pigment, coverage);
+      }`,
+  });
+  readonly mesh = new THREE.Mesh(this.geo, this.mat);
+  private readonly trails = Array.from({ length: TRAIL_SLOTS }, () => ({
+    id: -1, seen: false, head: 0, count: 0, age: -1,
+    points: new Float32Array(STRIP_POINTS * 3),
+  }));
+  private readonly bolts = Array.from({ length: HIT_BOLTS }, () => ({
+    age: 1, start: new THREE.Vector3(), end: new THREE.Vector3(), id: 0,
+  }));
+  private readonly orbs = Array.from({ length: ORBIT_LINKS }, () => new THREE.Vector3());
+  private readonly orbIds = new Int32Array(ORBIT_LINKS);
+  private readonly spine = Array.from({ length: STRIP_POINTS }, () => new THREE.Vector3());
+  private readonly eye = new THREE.Vector3();
+  private readonly view = new THREE.Vector3();
+  private readonly side = new THREE.Vector3();
+  private readonly tangent = new THREE.Vector3();
+  private hasCamera = false;
+  private orbCount = 0;
+  private evolved = false;
+  private boltCursor = 0;
+  private count = 0;
+  activeTrails = 0;
+  activeArcs = 0;
+
+  constructor() {
+    this.mesh.name = 'VfxWeaponStrips';
+    this.mesh.renderOrder = 9;
+    this.mesh.frustumCulled = false;
+    this.geo.setAttribute('position', this.pos.setUsage(THREE.DynamicDrawUsage));
+    this.geo.setAttribute('stripInk', this.ink.setUsage(THREE.DynamicDrawUsage));
+    const indices: number[] = [];
+    for (let s = 0; s < STRIP_CAPACITY; s++) {
+      for (let j = 0; j < STRIP_POINTS - 1; j++) {
+        const k = 2 * (s * STRIP_POINTS + j);
+        indices.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+      }
+    }
+    this.geo.setIndex(indices);
+    this.reset();
+  }
+
+  reset(): void {
+    for (const trail of this.trails) trail.id = -1;
+    for (const bolt of this.bolts) bolt.age = 1;
+    this.boltCursor = this.activeTrails = this.activeArcs = 0;
+    this.mesh.visible = false;
+    this.geo.setDrawRange(0, 0);
+  }
+
+  begin(projectiles: ProjectileSnapshot[], time: number, camera?: THREE.Camera): void {
+    this.count = this.activeTrails = this.activeArcs = this.orbCount = 0;
+    this.hasCamera = !!camera;
+    camera?.getWorldPosition(this.eye);
+    for (let j = 0; j < TRAIL_SLOTS; j++) this.trails[j].seen = false;
+    for (let i = 0; i < projectiles.length && this.orbCount < ORBIT_LINKS; i++) {
+      const pr = projectiles[i];
+      if (pr.kind !== 'spirit_orb') continue;
+      const floor = getTerrainHeight(pr.x, pr.z);
+      const y = Math.max(floor + 0.85, pr.y) + Math.sin(time * 6 + pr.id) * 0.08;
+      this.orbs[this.orbCount].set(pr.x, y, pr.z);
+      this.orbIds[this.orbCount++] = pr.id;
+      this.evolved = pr.evolved;
+    }
+  }
+
+  discharge(x: number, y: number, z: number, px: number, py: number, pz: number, id: number): void {
+    const bolt = this.bolts[this.boltCursor];
+    this.boltCursor = (this.boltCursor + 1) % HIT_BOLTS;
+    bolt.age = 0;
+    bolt.id = id;
+    bolt.start.set(px, py, pz);
+    bolt.end.set(x, y, z);
+    let best = Infinity;
+    for (let i = 0; i < this.orbCount; i++) {
+      const distance = this.orbs[i].distanceToSquared(bolt.end);
+      if (distance < best) {
+        best = distance;
+        bolt.start.copy(this.orbs[i]);
+      }
+    }
+  }
+
+  trail(pr: ProjectileSnapshot, y: number, evolved: boolean, reduced: boolean): void {
+    let free = -1, index = -1;
+    for (let i = 0; i < TRAIL_SLOTS; i++) {
+      if (this.trails[i].id === pr.id) { index = i; break; }
+      if (free === -1 && this.trails[i].id === -1) free = i;
+    }
+    if (index < 0 && free < 0) return;
+    const slot = this.trails[index < 0 ? free : index];
+    const points = slot.points;
+    const last = 3 * ((slot.head + STRIP_POINTS - 1) % STRIP_POINTS);
+    const dist = (pr.x - points[last]) ** 2 + (y - points[last + 1]) ** 2 + (pr.z - points[last + 2]) ** 2;
+    if (slot.id !== pr.id || pr.age < slot.age || dist > 25) {
+      slot.count = slot.head = 0;
+      slot.id = pr.id;
+    }
+    slot.seen = true;
+    if (!slot.count || dist > 0.016) {
+      const k = slot.head * 3;
+      points[k] = pr.x;
+      points[k + 1] = y;
+      points[k + 2] = pr.z;
+      slot.head = (slot.head + 1) % STRIP_POINTS;
+      slot.count = Math.min(STRIP_POINTS, slot.count + 1);
+    }
+    slot.age = pr.age;
+    const n = Math.min(slot.count, reduced ? 5 : STRIP_POINTS);
+    if (n < 2) return;
+    for (let i = 0; i < n; i++) {
+      const k = ((slot.head + STRIP_POINTS - n + i) % STRIP_POINTS) * 3;
+      this.spine[i].fromArray(points, k);
+    }
+    this.write(n, evolved ? 0.21 : 0.14, evolved ? 1 : 0, 0.94);
+    this.activeTrails++;
+  }
+
+  finish(dt: number, seed: number, time: number, reduced: boolean): void {
+    for (let i = 0; i < TRAIL_SLOTS; i++) if (!this.trails[i].seen) this.trails[i].id = -1;
+    const frame = Math.imul(Math.floor(time * 24), 0x45d9f3b) ^ seed;
+    const links = this.orbCount === 2 ? 1 : this.orbCount;
+    if (this.orbCount >= 2) {
+      for (let i = 0; i < links; i++) {
+        const a = this.orbs[i], b = this.orbs[(i + 1) % this.orbCount];
+        const key = frame ^ Math.imul(this.orbIds[i], 733);
+        this.arc(a, b, key, this.evolved ? 0.039 : 0.024, 2, this.evolved ? 0.86 : 0.52, reduced ? 0.02 : 0.07);
+        if (this.evolved) this.arc(a, b, ~key, 0.025, 3, 0.76, reduced ? 0.025 : 0.095);
+      }
+    }
+    for (let i = 0; i < HIT_BOLTS; i++) {
+      const bolt = this.bolts[i];
+      if (bolt.age >= 0.14) continue;
+      this.arc(bolt.start, bolt.end, frame ^ bolt.id, 0.075, 2, 1 - bolt.age / 0.14, reduced ? 0.04 : 0.12);
+      bolt.age += dt;
+    }
+    this.geo.setDrawRange(0, this.count * (STRIP_POINTS - 1) * 6);
+    this.mesh.visible = this.count > 0;
+    if (this.count) this.pos.needsUpdate = this.ink.needsUpdate = true;
+  }
+
+  private arc(a: THREE.Vector3, b: THREE.Vector3, key: number, width: number, style: number, opacity: number, jitter: number): void {
+    const last = STRIP_POINTS - 1;
+    this.spine[0].copy(a);
+    this.spine[last].copy(b);
+    const length = Math.min(6, a.distanceTo(b));
+    // Four midpoint-displacement octaves. Anchors remain exact at every time step.
+    for (let span = last; span >= 2; span >>= 1) {
+      for (let l = 0; l < last; l += span) {
+        const m = l + span / 2;
+        const p = this.spine[m].lerpVectors(this.spine[l], this.spine[l + span], 0.5);
+        const amplitude = length * jitter * span / last;
+        const n = key ^ Math.imul(m, 104729);
+        p.x += amplitude * arcNoise(n);
+        p.y += amplitude * arcNoise(n ^ 5741);
+        p.z += amplitude * arcNoise(n ^ 8191);
+      }
+    }
+    this.write(STRIP_POINTS, width, style, opacity);
+    this.activeArcs++;
+  }
+
+  private write(n: number, width: number, style: number, opacity: number): void {
+    const base = this.count++ * STRIP_POINTS * 2;
+    for (let j = 0; j < STRIP_POINTS; j++) {
+      const i = Math.min(j, n - 1);
+      const p = this.spine[i], t = i / (n - 1);
+      this.tangent.subVectors(this.spine[Math.min(i + 1, n - 1)], this.spine[Math.max(0, i - 1)]);
+      if (this.hasCamera) this.view.subVectors(this.eye, p);
+      else this.view.set(0, 1, 0);
+      this.side.crossVectors(this.tangent, this.view);
+      if (this.side.lengthSq() < 1e-8) this.side.set(1, 0, 0);
+      this.side.setLength(width * (style < 2 ? 0.03 + 0.97 * t : 0.7 + 0.3 * Math.sin(Math.PI * t)));
+      const v = base + j * 2;
+      this.pos.setXYZ(v, p.x - this.side.x, p.y - this.side.y, p.z - this.side.z);
+      this.pos.setXYZ(v + 1, p.x + this.side.x, p.y + this.side.y, p.z + this.side.z);
+      const alpha = opacity * (style < 2 ? t : 1);
+      this.ink.setXYZ(v, alpha, -1, style);
+      this.ink.setXYZ(v + 1, alpha, 1, style);
+    }
+  }
+
+  dispose(): void {
+    this.geo.dispose();
+    this.mat.dispose();
   }
 }
 
@@ -1018,7 +1281,21 @@ export class VfxSystem {
   private readonly textures = acquireVfxTextures();
   private opticalCallback: OpticalCallback | null = null;
   private disposed = false;
-  private rng = createSeededRandom(202604);
+  private seed = 202604;
+  private rng = createSeededRandom(this.seed);
+  private readonly depth: DepthSharedUniforms;
+  private sockets: HeroVfxSockets | null = null;
+  private coupling: HeroVfxCoupling | null = null;
+  private readonly socketAnchor = new THREE.Vector3();
+  private readonly charges = Array.from({ length: 6 }, () => ({ age: 1, angle: 0, evolved: false }));
+  private readonly strips = new WeaponStrips();
+  private readonly lightRoot = new THREE.Group();
+  private readonly compactViewport = typeof matchMedia === 'function'
+    ? matchMedia('(max-width: 540px)') : null;
+  private readonly optionalLayers: THREE.Mesh[] = [];
+  private readonly diagnostics: VfxDiagnostics = {
+    activeParticles: 0, activeEffects: 0, activeTrails: 0, activeArcs: 0, activeLights: 0,
+  };
   private lastEventsRef: GameplayEvent[] | null = null;
   private dashTrailCooldown = 0;
   private bombTrailTimer = 0;
@@ -1112,6 +1389,7 @@ export class VfxSystem {
   // Instanced particle batches
   private readonly sparkMesh: THREE.InstancedMesh;
   private readonly sparks: SparkParticle[] = [];
+  private readonly debrisMesh: THREE.InstancedMesh;
   private readonly potShardMesh: THREE.InstancedMesh;
   private readonly potShards: PotShardParticle[] = [];
   private readonly shardPalette: THREE.Color[] = [];
@@ -1131,7 +1409,9 @@ export class VfxSystem {
   private readonly tmpColor = new THREE.Color();
   private readonly tmpColor2 = new THREE.Color();
 
-  constructor(private readonly scene: THREE.Scene) {
+  constructor(private readonly scene: THREE.Scene, depthShared?: DepthSharedUniforms | null) {
+    this.depth = makeDepthUniforms(depthShared);
+    this.root.add(this.strips.mesh);
     this.root.name = 'VfxSystem';
     this.scene.add(this.root);
 
@@ -1144,7 +1424,7 @@ export class VfxSystem {
     this.domeGeo = this.trackGeo(createExplosionDomeGeometry(1.0, 28, 16));
     this.pillarCylGeo = this.trackGeo(new THREE.CylinderGeometry(0.52, 0.88, 1.0, 20, 1, true));
     this.pillarCylGeo.translate(0, 0.5, 0);
-    this.gustWallGeo = this.trackGeo(createGustWallGeometry(48));
+    this.gustWallGeo = this.trackGeo(createCupolaWaveGeometry(48));
 
     // 2. Instanced projectile meshes
     // Rune Boomerang: carved teal Sheikah crescent, dark body + cyan emissive inlay
@@ -1218,9 +1498,7 @@ export class VfxSystem {
       }),
     );
     this.skyfallLanceMesh = this.makeInstanced(lanceGeo, lanceMat, MAX_SKYFALL_ARROWS, true);
-    const streakGeo = this.trackGeo(new THREE.ConeGeometry(0.075, 5.5, 5, 1, true));
-    streakGeo.rotateX(Math.PI);
-    streakGeo.translate(0, 1.45, 0);
+    const streakGeo = this.trackGeo(createBeamHelixGeometry());
     const streakMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         color: '#ffffff',
@@ -1250,9 +1528,9 @@ export class VfxSystem {
     this.enemyOrbMaliceMesh = this.makeInstanced(maliceAuraGeo, maliceAuraMat, MAX_ENEMY_ORBS);
 
     // Instanced rune / sigil batch (rune wakes, lantern rings, braided auras, target sigils)
-    this.runeGeo = this.trackGeo(createFlatDiscGeometry(40));
+    this.runeGeo = this.trackGeo(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI * 0.5));
     addInstanceAttributes(this.runeGeo, MAX_RUNES, { iRune: 4, iRuneColor: 3 });
-    const runeMat = this.trackMat(createRuneBatchMaterial());
+    const runeMat = this.trackMat(createSdfSigilMaterial());
     this.runeMesh = this.makeInstanced(this.runeGeo, runeMat, MAX_RUNES);
     this.runeMesh.renderOrder = 8;
 
@@ -1264,7 +1542,7 @@ export class VfxSystem {
 
     // 3. Transient mesh pools (few, large shapes)
     for (let i = 0; i < MAX_DOMES; i++) {
-      const mat = this.trackMat(createExplosionDomeMaterial(this.textures));
+      const mat = this.trackMat(createExplosionDomeMaterial(this.textures, this.depth));
       const mesh = new THREE.Mesh(this.domeGeo, mat);
       mesh.visible = false;
       mesh.renderOrder = 8;
@@ -1282,7 +1560,7 @@ export class VfxSystem {
     }
 
     for (let i = 0; i < MAX_PILLARS; i++) {
-      const mat = this.trackMat(createLightPillarMaterial());
+      const mat = this.trackMat(createLightPillarMaterial(this.depth));
       const mesh = new THREE.Mesh(this.pillarCylGeo, mat);
       mesh.visible = false;
       mesh.renderOrder = 9;
@@ -1331,27 +1609,41 @@ export class VfxSystem {
       createBotwToonMaterial({ color: '#ffffff', rimColor: '#ffe7b2', rimStrength: 0.35 }),
     );
     this.potShardMesh = this.makeInstanced(shardGeo, shardMat, MAX_POT_SHARDS, true);
+    this.debrisMesh = this.makeInstanced(this.trackGeo(createDebrisChunkGeometry()),
+      this.trackMat(createFractureMaterial()), MAX_POT_SHARDS, true);
+    this.debrisMesh.name = 'VfxFractures';
     this.shardPalette.push(new THREE.Color('#cc5b3d'), new THREE.Color('#ebbd52'), new THREE.Color('#572b22'));
     for (let i = 0; i < MAX_POT_SHARDS; i++) {
       this.potShards.push({
         active: false, age: 0, duration: 0.75, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
-        rx: 0, ry: 0, rz: 0, vrx: 0, vry: 0, scale: 1, colorIdx: i % 5 === 0 ? 1 : i % 3 === 0 ? 2 : 0,
+        rx: 0, ry: 0, rz: 0, vrx: 0, vry: 0, scale: 1, kind: 0, colorIdx: i % 5 === 0 ? 1 : i % 3 === 0 ? 2 : 0,
       });
     }
 
     // 6. Single-draw-call batches
-    this.glints = new GlintBatch(this.root, this.textures);
-    this.smoke = new SmokeBatch(this.root, this.textures);
+    this.glints = new GlintBatch(this.root, this.textures, this.depth);
+    this.smoke = new SmokeBatch(this.root, this.textures, this.depth);
     this.rings = new RingBatch(this.root);
     this.jelly = new JellyBatch(this.root);
     this.splats = new SplatBatch(this.root);
     this.damageNumbers = new DamageNumbers(this.root);
+    // Drop secondary passes first when simultaneous casts fill a phone screen.
+    this.optionalLayers.push(this.enemyOrbMaliceMesh, this.glowShellMesh, this.splats.mesh,
+      this.jelly.mesh, this.potShardMesh, this.sparkMesh, this.skyfallStreakMesh);
+    for (const batch of this.shapeBatches) {
+      if (batch.mesh.geometry.type === 'BufferGeometry' && batch.mesh.renderOrder === 7)
+        this.optionalLayers.push(batch.mesh);
+    }
+    this.optionalLayers.push(this.smoke.mesh, this.rings.mesh, this.glints.mesh);
 
-    // 7. Pooled dynamic PointLights (intensity 0 when idle)
+    // 7. Pooled dynamic PointLights (kept visible at intensity 0 outside depth-excluded root
+    //    so WebGLLights never thrashes program variants between depth pre-pass and main pass)
+    this.lightRoot.name = 'VfxLights';
+    this.scene.add(this.lightRoot);
     for (let i = 0; i < POOLED_POINT_LIGHTS; i++) {
       const light = new THREE.PointLight('#ffd480', 0, 14, 1.8);
-      light.visible = false;
-      this.root.add(light);
+      light.visible = true;
+      this.lightRoot.add(light);
       this.lightPool.push({ active: false, age: 0, duration: 0.4, peakIntensity: 4, light });
     }
 
@@ -1389,11 +1681,38 @@ export class VfxSystem {
     for (let i = 0; i < this.shapeBatches.length; i++) this.shapeBatches[i].update();
   }
 
+  public setSeed(seed: number): void {
+    this.seed = seed >>> 0;
+    this.rng = createSeededRandom(this.seed);
+  }
+
+  public setHeroSockets(sockets: HeroVfxSockets | null, coupling?: HeroVfxCoupling | null): void {
+    this.sockets = sockets;
+    this.coupling = coupling ?? null;
+  }
+
+  /** Live counters. Copy the result when retaining samples across frames. */
+  public getDiagnostics(): VfxDiagnostics {
+    const d = this.diagnostics;
+    d.activeParticles = this.glints.activeCount + this.sparkMesh.count + this.potShardMesh.count +
+      this.debrisMesh.count + this.smoke.mesh.count + this.jelly.mesh.count;
+    d.activeEffects = this.rings.mesh.count + this.splats.mesh.count + this.boomerangMesh.count +
+      this.chakramMesh.count + this.spiritOrbCoreMesh.count + this.bombShellMesh.count +
+      this.skyfallLanceMesh.count + this.enemyOrbCoreMesh.count;
+    for (let i = 0; i < this.shapeBatches.length; i++) d.activeEffects += this.shapeBatches[i].mesh.count;
+    for (let i = 0; i < this.charges.length; i++) if (this.charges[i].age < 0.18) d.activeEffects++;
+    d.activeLights = 0;
+    for (let i = 0; i < this.lightPool.length; i++) if (this.lightPool[i].active) d.activeLights++;
+    d.activeTrails = this.strips.activeTrails;
+    d.activeArcs = this.strips.activeArcs;
+    return d;
+  }
+
   public setOpticalCallback(cb: OpticalCallback | null): void {
     this.opticalCallback = cb;
   }
 
-  public update(dt: number, elapsed: number, snapshot: WorldSnapshot, reducedMotion = false): void {
+  public update(dt: number, elapsed: number, snapshot: WorldSnapshot, reducedMotion = false, camera?: THREE.Camera): void {
     const stepDt = reducedMotion ? Math.min(dt, 0.05) : Math.min(dt, 0.08);
     const animTime = reducedMotion ? 0 : elapsed;
     this.reducedMotion = reducedMotion;
@@ -1403,6 +1722,7 @@ export class VfxSystem {
     this.pz = snapshot.player.z;
     this.py = getTerrainHeight(this.px, this.pz);
     this.readWeaponLevels(snapshot);
+    this.strips.begin(snapshot.projectiles, animTime, camera);
     this.trailTimer += stepDt;
     this.emitTrail = !reducedMotion && this.trailTimer >= TRAIL_INTERVAL;
     if (this.trailTimer >= TRAIL_INTERVAL) this.trailTimer = 0;
@@ -1437,6 +1757,7 @@ export class VfxSystem {
     this.updateProjectiles(stepDt, animTime, snapshot.projectiles, reducedMotion);
 
     // 4. Transient pools + batches
+    this.strips.finish(stepDt, this.seed, animTime, reducedMotion);
     this.updateTransientPools(stepDt, animTime);
     this.updateShapeBatches();
     this.glints.update(stepDt, this.px, this.py, this.pz);
@@ -1445,10 +1766,18 @@ export class VfxSystem {
     this.jelly.update(stepDt);
     this.splats.update(stepDt);
     this.damageNumbers.update(stepDt, reducedMotion);
+    if (this.compactViewport?.matches) this.limitMobileLayers();
   }
 
   public reset(): void {
-    this.rng = createSeededRandom(202604);
+    this.rng = createSeededRandom(this.seed);
+    this.strips.reset();
+    this.domeCursor = this.decalCursor = this.pillarCursor = this.ribbonCursor = 0;
+    this.sparkCursor = this.shardCursor = this.lightCursor = 0;
+    this.weaponLevel.fill(1);
+    this.weaponLv.fill(0);
+    this.weaponEvolved.fill(0);
+    for (const charge of this.charges) charge.age = 1;
     this.lastEventsRef = null;
     this.dashTrailCooldown = 0;
     this.bombTrailTimer = 0;
@@ -1480,7 +1809,6 @@ export class VfxSystem {
     for (const l of this.lightPool) {
       l.active = false;
       l.light.intensity = 0;
-      l.light.visible = false;
     }
     for (const sl of this.slashProjPool) {
       sl.group.visible = false;
@@ -1499,6 +1827,7 @@ export class VfxSystem {
     commitInstances(this.enemyOrbMaliceMesh, 0);
     commitInstances(this.runeMesh, 0);
     commitInstances(this.sparkMesh, 0);
+    commitInstances(this.debrisMesh, 0);
     commitInstances(this.potShardMesh, 0);
 
     this.glints.reset();
@@ -1515,6 +1844,10 @@ export class VfxSystem {
     this.disposed = true;
     this.reset();
     this.opticalCallback = null;
+    this.sockets = this.coupling = null;
+    this.strips.dispose();
+    for (const slot of this.lightPool) slot.light.dispose();
+    this.scene.remove(this.lightRoot);
     releaseVfxTextures();
     this.glints.dispose();
     this.smoke.dispose();
@@ -1529,7 +1862,7 @@ export class VfxSystem {
     // The smoke, ring and jelly batches own their instance buffers.
     for (const mesh of [this.boomerangMesh, this.chakramMesh, this.spiritOrbCoreMesh, this.bombShellMesh,
       this.glowShellMesh, this.skyfallLanceMesh, this.skyfallStreakMesh, this.enemyOrbCoreMesh,
-      this.enemyOrbMaliceMesh, this.runeMesh, this.sparkMesh, this.potShardMesh]) mesh.dispose();
+      this.enemyOrbMaliceMesh, this.runeMesh, this.sparkMesh, this.potShardMesh, this.debrisMesh]) mesh.dispose();
     this.scene.remove(this.root);
     for (const g of this.ownedGeometries) g.dispose();
     for (const m of this.ownedMaterials) m.dispose();
@@ -1540,6 +1873,58 @@ export class VfxSystem {
   // ============================================================================
   // Weapon level state
   // ============================================================================
+
+  private limitMobileLayers(): void {
+    let draws = 0;
+    for (let i = 0; i < this.root.children.length; i++) {
+      const node = this.root.children[i];
+      if (node.visible && node instanceof THREE.Mesh) draws++;
+    }
+    for (let i = 0; draws > 20 && i < this.optionalLayers.length; i++) {
+      const mesh = this.optionalLayers[i];
+      if (mesh.visible) {
+        mesh.visible = false;
+        draws--;
+      }
+    }
+  }
+
+  private locateSocket(index: number, angle: number): THREE.Vector3 {
+    const sockets = this.sockets;
+    const socket = index === W_BLADE ? sockets?.swordTip : index === W_ORBS || index === W_PULSE
+      ? sockets?.compass : index === W_SKYFALL ? sockets?.handL ?? sockets?.handR : sockets?.handR ?? sockets?.handL;
+    if (socket) return socket.getWorldPosition(this.socketAnchor);
+    return this.socketAnchor.set(this.px + Math.sin(angle) * 0.56, this.py + 1.13, this.pz + Math.cos(angle) * 0.56);
+  }
+
+  private updateSocketCharges(dt: number): void {
+    for (let i = 0; i < this.charges.length; i++) {
+      const c = this.charges[i];
+      if (c.age >= 0.18) continue;
+      const t = c.age / 0.18;
+      const radius = 0.28 + 0.34 * Math.sin(t * Math.PI);
+      const tint = c.evolved && i !== W_BOMBS ? C_CHAKRAM_GOLD : CAST_COLORS[i];
+      this.dummyObj.position.copy(this.locateSocket(i, c.angle));
+      this.dummyObj.rotation.set(0.65, c.angle + (this.reducedMotion ? 0 : t * 1.7), 0.25);
+      this.dummyObj.scale.setScalar(radius);
+      this.dummyObj.updateMatrix();
+      this.pushRune(5 + i, 0, t * 0.7, 1 - t, tint, 1.8);
+      this.pushGlow(tint, 2.25 * (1 - t));
+      c.age += dt;
+    }
+  }
+
+  private trackReturningBlade(pr: ProjectileSnapshot, y: number, evolved: boolean): void {
+    this.strips.trail(pr, y, evolved, this.curReduced);
+    if (this.curEmit && this.curLife > 0.85) {
+      const target = this.locateSocket(W_BOOMERANG, pr.angle);
+      const g = this.glints.spawn(G_STAR, pr.x, y, pr.z, 0.44, 0.09, 0.12,
+        evolved ? C_CHAKRAM_GOLD : C_BOOM_WAKE, 1.7);
+      g.vx = (target.x - pr.x) * 8;
+      g.vy = (target.y - y) * 8;
+      g.vz = (target.z - pr.z) * 8;
+    }
+  }
 
   private readWeaponLevels(snapshot: WorldSnapshot): void {
     const weapons = snapshot.weapons;
@@ -1673,6 +2058,7 @@ export class VfxSystem {
     for (let i = slashIdx; i < this.slashProjPool.length; i++) this.slashProjPool[i].group.visible = false;
     for (let i = cycloneIdx; i < this.cycloneProjPool.length; i++) this.cycloneProjPool[i].group.visible = false;
 
+    this.updateSocketCharges(stepDt);
     commitInstances(this.boomerangMesh, this.boomIdx);
     commitInstances(this.chakramMesh, this.chakramIdx);
     commitInstances(this.spiritOrbCoreMesh, this.orbIdx);
@@ -1724,6 +2110,7 @@ export class VfxSystem {
       this.dummyObj.updateMatrix();
       this.boomerangMesh.setMatrixAt(this.boomIdx, this.dummyObj.matrix);
       this.boomIdx++;
+      this.trackReturningBlade(pr, y, false);
 
       // Curved luminous rune wake trailing the spin (brighter per level)
       this.dummyObj.scale.setScalar(s * 1.22);
@@ -1758,6 +2145,7 @@ export class VfxSystem {
       this.dummyObj.updateMatrix();
       this.chakramMesh.setMatrixAt(this.chakramIdx, this.dummyObj.matrix);
       this.chakramIdx++;
+      this.trackReturningBlade(pr, y, true);
 
       // Twin sweeping orbital wakes (gold outer + cyan inner, opposite phase)
       this.dummyObj.scale.setScalar(s * 1.3);
@@ -1864,10 +2252,25 @@ export class VfxSystem {
       const intensity = heat * (0.45 + 0.55 * blink) * (1 + 0.25 * lv) * (isMeteor ? 1.2 : 1);
       this.tmpColor.copy(isMeteor ? C_METEOR_FUSE : C_BOMB_FUSE).lerp(C_BOMB_HOT, t * t * t);
       this.dummyObj.rotation.set(0, 0, 0);
-      this.dummyObj.scale.setScalar(s * (1.22 + 0.14 * blink * t));
+      this.dummyObj.scale.setScalar(s * (1.22 + 0.14 * blink * t) * (1 - 0.52 * smoothstep(0.82, 0.95, t)));
       this.dummyObj.updateMatrix();
       this.pushGlow(this.tmpColor, intensity);
 
+      const remaining = Math.max(0, pr.duration - pr.age);
+      const tx = pr.x + THREE.MathUtils.clamp(pr.vx * remaining, -30, 30);
+      const tz = pr.z + THREE.MathUtils.clamp(pr.vz * remaining, -30, 30);
+      this.dummyObj.position.set(tx, getTerrainHeight(tx, tz) + 0.07, tz);
+      this.dummyObj.scale.setScalar((isMeteor ? 3.8 : 2.45) * (1.14 - 0.14 * t));
+      this.dummyObj.updateMatrix();
+      this.pushRune(R_SIGIL, t, pr.id * 0.16, 0.42 + t * 0.48, C_METEOR_FUSE, 1.25);
+      if (t > 0.82 && emit) {
+        const a = this.rng() * TAU;
+        const dx = Math.cos(a) * s, dz = Math.sin(a) * s;
+        const g = this.glints.spawn(G_EMBER, pr.x + dx, by + 0.35, pr.z + dz, 0.36, 0.09, 0.12, C_BOMB_HOT, 2);
+        g.vx = -dx * 8;
+        g.vy = -2.6;
+        g.vz = -dz * 8;
+      }
       if (emitBombSparks) {
         this.spawnSparkBurst(pr.x, by, pr.z, isMeteor ? 2 : 1, 1.2, 1.4, 0.5, 0.28, isMeteor ? '#ffd24d' : '#ff7b29', 1.2);
       }
@@ -1918,6 +2321,12 @@ export class VfxSystem {
       this.tmpColor.copy(evo ? C_STREAK_CYAN : C_STREAK_GOLD).multiplyScalar(0.7 + 0.7 * lv);
       this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
       this.arrowIdx++;
+
+      this.dummyObj.position.set(pr.x, 10.1, pr.z);
+      this.dummyObj.rotation.set(0.24, pr.id + animTime, 0);
+      this.dummyObj.scale.setScalar(s * (0.8 + 0.26 * (1 - t)));
+      this.dummyObj.updateMatrix();
+      this.pushRune(R_WAKE, 0.86, animTime * 0.32, 1 - t, evo ? C_LANCE_CYAN : C_LANCE_GOLD, 1.95);
 
       // Pulsing ground target sigil: closing reticle charges up as the lance falls
       this.dummyObj.position.set(pr.x, groundY + 0.06, pr.z);
@@ -2158,13 +2567,14 @@ export class VfxSystem {
         // Catch sparkle at Aelion's hand
         const isAstral = kind === K_CHAKRAM;
         const c = isAstral ? C_CHAKRAM_GOLD : C_BOOM_WAKE;
-        this.glints.spawn(G_FLASH, this.px, this.py + 1.05, this.pz, 0.5, 1.2, 0.12, c, 1.8);
-        this.glints.spawn(G_RING, this.px, this.py + 1.05, this.pz, 0.4, isAstral ? 1.9 : 1.4, 0.22, c, 1.6);
+        const anchor = this.locateSocket(W_BOOMERANG, Math.atan2(x - this.px, z - this.pz));
+        this.glints.spawn(G_FLASH, anchor.x, anchor.y, anchor.z, 0.5, 1.2, 0.12, c, 1.8);
+        this.glints.spawn(G_RING, anchor.x, anchor.y, anchor.z, 0.4, isAstral ? 1.9 : 1.4, 0.22, c, 1.6);
         const n = isAstral ? 5 : 3;
         for (let i = 0; i < n; i++) {
           const a = (i / n) * TAU + this.rng();
           const g = this.glints.spawn(
-            G_STAR, this.px + Math.cos(a) * 0.35, this.py + 1.0 + this.rng() * 0.3, this.pz + Math.sin(a) * 0.35,
+            G_STAR, anchor.x + Math.cos(a) * 0.35, anchor.y + this.rng() * 0.3, anchor.z + Math.sin(a) * 0.35,
             0.55, 0.12, 0.26, i % 2 === 0 ? c : C_WHITE, 2.0,
           );
           if (!rm) {
@@ -2244,7 +2654,28 @@ export class VfxSystem {
           g.rot = this.rng() * TAU;
           this.rings.spawn(ev.x, ev.z, 0.2, 1.45, 0.24, '#ffe985', false, 0.75, 0, RS_SHOCK, 1.4, 0, 0);
         }
+        const hitAngle = Math.atan2(ev.x - this.px, ev.z - this.pz);
+        switch (ev.weaponId) {
+          case 'gale_blade':
+            this.glints.spawn(6, ev.x, y, ev.z, 1.65, 0.52, 0.13, C_SLASH_BODY, 2.55).rot = 0.7 + hitAngle;
+            if (ev.crit && ev.damage >= 20) this.opticalCallback?.('tempest_slash', ev.x, ev.z, 0.48, hitAngle);
+            break;
+          case 'rune_boomerang':
+            this.glints.spawn(G_STAR, ev.x, y, ev.z, 1.35, 0.3, 0.16, C_BOOM_WAKE, 2.7).spin = reducedMotion ? 0 : 9;
+            break;
+          case 'skyfall_arrows':
+            this.glints.spawn(7, ev.x, y, ev.z, 2.25, 0.46, 0.14, C_LANCE_GOLD, 2.8);
+            break;
+          case 'ember_bombs':
+            this.glints.spawn(G_EMBER, ev.x, y, ev.z, 0.62, 1.12, 0.13, C_METEOR_FUSE, 2.4).vy = 1.2;
+            break;
+          case 'gale_pulse':
+            this.spawnShockRing(ev.x, ev.z, 0.2, 1.14, 0.2, '#83ffe0');
+            break;
+        }
         if (ev.weaponId === 'spirit_orbs') {
+          this.strips.discharge(ev.x, y, ev.z, this.px, this.py + 1.1, this.pz, ev.enemyId);
+          this.glints.spawn(G_RUNE, ev.x, y, ev.z, 0.65, 0.22, 0.14, C_ORB_HALO, 2.0);
           // Lantern impact burst sparks
           this.glints.spawn(G_FLASH, ev.x, y, ev.z, 0.4, 0.9, 0.09, C_ORB_HALO, 1.7);
           if (!reducedMotion) this.spawnSparkBurst(ev.x, y, ev.z, 3, 3.5, 2.5, -6, 0.26, '#a6fbff', 1.6);
@@ -2261,6 +2692,7 @@ export class VfxSystem {
         const rad = Math.max(1.6, ev.radius);
         if (ev.kind === 'ember') this.handleEmberExplosion(ev.x, y, ev.z, rad, ev.evolved, reducedMotion);
         else if (ev.kind === 'gale') {
+          this.opticalCallback?.('bubble_lens', ev.x, ev.z, ev.evolved ? 0.68 : 0.42);
           // Outward gust shock + scattered wind leaves (the gust wall itself is the gale_pulse projectile)
           this.spawnShockRing(ev.x, ev.z, 0.5, rad * 1.18, 0.42, ev.evolved ? '#9dff9a' : '#5cffdf', false, 0.04, 0, RS_SHOCK, 1.35, 0.1);
           if (!reducedMotion) {
@@ -2274,8 +2706,9 @@ export class VfxSystem {
           setHexColor(this.tmpColor2, '#8ffcff');
           this.glints.spawn(G_FLASH, ev.x, y + 1.2, ev.z, rad * 0.6, rad * 1.4, 0.2, this.tmpColor2, 2.6);
         } else if (ev.kind === 'boss_slam') {
-          this.opticalCallback?.('shockwave', ev.x, ev.z, 1);
-          this.spawnExplosionDome(ev.x, y, ev.z, rad * 0.92, 0.58, '#fff0bb', '#ff6431', '#423238', 1.6);
+          this.opticalCallback?.('boss_slam', ev.x, ev.z, 1);
+          this.spawnFragments(ev.x, y, ev.z, rad, 3, 14);
+          this.spawnExplosionDome(ev.x, y, ev.z, rad * 0.92, 0.58, '#ffaaa2', '#de2347', '#291e32', 1.6);
           this.spawnShockRing(ev.x, ev.z, 0.6, rad * 1.25, 0.52, '#ff4757', false, 0.04, 0, RS_SHOCK, 1.4);
           this.spawnGroundDecal(ev.x, ev.z, rad * 0.96, 2.4, false, '#26141a', '#ff3b56', 1.3);
           this.spawnFlashLight(ev.x, y + 1.8, ev.z, '#ff4757', 6.0, 0.45);
@@ -2347,6 +2780,7 @@ export class VfxSystem {
       }
 
       case 'shrine_activated': {
+        this.opticalCallback?.('bubble_lens', ev.x, ev.z, 0.62);
         this.opticalCallback?.('shrine', ev.x, ev.z, 0.78);
         const y = getTerrainHeight(ev.x, ev.z);
         this.spawnLightPillar(ev.x, y, ev.z, 2.1, 24.0, 1.45, '#48f5e2', '#fff6cc', false, 1.7);
@@ -2423,11 +2857,22 @@ export class VfxSystem {
   ): void {
     const gy = getTerrainHeight(x, z);
     const y = gy + 0.78;
-    const lv = this.weaponLv[weaponIndex(weaponId)];
+    const index = weaponIndex(weaponId);
+    const lv = this.weaponLv[index];
+    const c = this.charges[index];
+    c.age = 0;
+    c.angle = angle;
+    c.evolved = evolved;
+    const anchor = this.locateSocket(index, angle);
+    const tint = evolved && index !== W_BOMBS ? C_CHAKRAM_GOLD : CAST_COLORS[index];
+    this.coupling?.onCastRim?.(tint.getHex(), reducedMotion ? 0.35 : evolved ? 0.93 : 0.68, 0.18);
+    this.coupling?.onWindImpulse?.(reducedMotion ? 0.15 : evolved ? 0.75 : 0.46, index === W_PULSE);
+    if (evolved && index === W_BLADE) this.opticalCallback?.('tempest_slash', x, z, 0.58, angle);
+
     switch (weaponId) {
       case 'gale_blade': {
         // Anticipation glint at the blade + trailing wind ribbon(s)
-        this.glints.spawn(G_FLASH, x + Math.sin(angle) * 0.6, y + 0.2, z + Math.cos(angle) * 0.6, 0.4, 1.1, 0.08, evolved ? C_TEMPEST_RIM : C_SLASH_BODY, 1.8 + lv);
+        this.glints.spawn(G_FLASH, anchor.x, anchor.y, anchor.z, 0.4, 1.1, 0.08, evolved ? C_TEMPEST_RIM : C_SLASH_BODY, 1.8 + lv);
         this.spawnTransientRibbon(
           x, y, z, angle, 0.26, Math.max(1.1, radius * 0.52), Math.max(1.6, radius * 0.75),
           '#ffffff', evolved ? '#58ffe8' : '#3df0c2', evolved ? '#ffd95e' : '#168c76', evolved ? 0.9 : 1.1 + 0.3 * lv,
@@ -2440,7 +2885,7 @@ export class VfxSystem {
       }
       case 'rune_boomerang': {
         const c = evolved ? C_CHAKRAM_GOLD : C_BOOM_WAKE;
-        const g = this.glints.spawn(G_STAR, x + Math.sin(angle) * 0.5, y + 0.3, z + Math.cos(angle) * 0.5, 1.0, 0.3, 0.14, c, 2.0 + lv);
+        const g = this.glints.spawn(G_STAR, anchor.x, anchor.y, anchor.z, 1.0, 0.3, 0.14, c, 2.0 + lv);
         g.rot = angle;
         break;
       }
@@ -2450,13 +2895,13 @@ export class VfxSystem {
       }
       case 'ember_bombs': {
         setHexColor(this.tmpColor2, evolved ? '#ffb02e' : '#ff7b29');
-        this.glints.spawn(G_FLASH, x, y + 0.5, z, 0.3, 0.9, 0.1, this.tmpColor2, 1.8);
+        this.glints.spawn(G_FLASH, anchor.x, anchor.y, anchor.z, 0.3, 0.9, 0.1, this.tmpColor2, 1.8);
         if (!reducedMotion) this.spawnSparkBurst(x, y + 0.5, z, 3, 1.5, 3.0, -6, 0.3, evolved ? '#ffd24d' : '#ff8b38', 1.3);
         break;
       }
       case 'skyfall_arrows': {
         // Sky-call: a rising glint above Aelion's head
-        const g = this.glints.spawn(G_STAR, x, gy + 2.2, z, 0.6, 1.4, 0.2, evolved ? C_LANCE_CYAN : C_LANCE_GOLD, 2.2 + lv);
+        const g = this.glints.spawn(G_STAR, anchor.x, anchor.y, anchor.z, 0.6, 1.4, 0.2, evolved ? C_LANCE_CYAN : C_LANCE_GOLD, 2.2 + lv);
         if (!reducedMotion) g.vy = 6;
         break;
       }
@@ -2549,6 +2994,8 @@ export class VfxSystem {
 
   private handleEmberExplosion(x: number, y: number, z: number, rad: number, evolved: boolean, reducedMotion: boolean): void {
     const lv = this.weaponLv[W_BOMBS];
+    this.opticalCallback?.('heat_haze', x, z, evolved ? 0.64 : 0.38);
+    this.spawnFragments(x, y, z, rad, 1, evolved ? 12 : 8);
     this.opticalCallback?.('shockwave', x, z, evolved ? 0.86 : 0.54);
     // Impact climax: white-hot HDR core flash + fiery orange-crimson dome
     setHexColor(this.tmpColor2, '#fffffc');
@@ -2578,18 +3025,16 @@ export class VfxSystem {
     }
     if (!reducedMotion) {
       this.spawnSparkBurst(x, y + 0.5, z, 16, 7.5, 6.2, -13.5, 0.55, '#ffb733', 2.2);
-      if (evolved) {
-        // Lingering ember sparks
-        for (let i = 0; i < 12; i++) {
-          const a = this.rng() * TAU;
-          const d = this.rng() * rad * 0.8;
-          setHexColor(this.tmpColor2, i % 3 === 0 ? '#ffd24d' : '#ff7a22');
-          const g = this.glints.spawn(G_EMBER, x + Math.cos(a) * d, y + 0.3 + this.rng() * 0.6, z + Math.sin(a) * d, 0.24, 0.1, 1.1 + this.rng() * 0.6, this.tmpColor2, 2.0);
-          g.vy = 0.6 + this.rng() * 0.9;
-          g.vx = Math.cos(a) * 0.4;
-          g.vz = Math.sin(a) * 0.4;
-          g.age = -0.15 - this.rng() * 0.2;
-        }
+      // Lingering ember sparks
+      for (let i = 0; i < (evolved ? 12 : 5); i++) {
+        const a = this.rng() * TAU;
+        const d = this.rng() * rad * 0.8;
+        setHexColor(this.tmpColor2, i % 3 === 0 ? '#ffd24d' : '#ff7a22');
+        const g = this.glints.spawn(G_EMBER, x + Math.cos(a) * d, y + 0.3 + this.rng() * 0.6, z + Math.sin(a) * d, 0.24, 0.1, 1.1 + this.rng() * 0.6, this.tmpColor2, 2.0);
+        g.vy = 0.6 + this.rng() * 0.9;
+        g.vx = Math.cos(a) * 0.4;
+        g.vz = Math.sin(a) * 0.4;
+        g.age = -0.15 - this.rng() * 0.2;
       }
     }
   }
@@ -2598,6 +3043,7 @@ export class VfxSystem {
     const y = getTerrainHeight(x, z);
     const rad = Math.max(1.4, radius);
     const lv = this.weaponLv[W_SKYFALL];
+    this.spawnFragments(x, y, z, rad, 2, evolved ? 10 : 6);
     // Sharp impact flash + vertical celestial light pillar
     setHexColor(this.tmpColor2, evolved ? '#e8feff' : '#fff6c8');
     this.glints.spawn(G_FLASH, x, y + 0.6, z, rad * 0.5, rad * 1.6, 0.12, this.tmpColor2, 3.0 + 0.6 * lv);
@@ -2811,7 +3257,7 @@ export class VfxSystem {
 
   /** 6. Instanced ceramic pot shards */
   private updateShards(dt: number): void {
-    let activeShardDraws = 0;
+    let activeShardDraws = 0, debrisCount = 0;
     for (let i = 0; i < MAX_POT_SHARDS; i++) {
       const sh = this.potShards[i];
       if (!sh.active) continue;
@@ -2838,12 +3284,25 @@ export class VfxSystem {
       const shrink = 1.0 - smoothstep(0.65, 1.0, sh.age / sh.duration);
       this.dummyObj.position.set(sh.x, sh.y, sh.z);
       this.dummyObj.rotation.set(sh.rx, sh.ry, sh.rz);
-      this.dummyObj.scale.setScalar(sh.scale * shrink);
+      const size = sh.scale * shrink;
+      if (sh.kind === 2) {
+        const rise = 0.1 + 0.9 * smoothstep(0, 0.12, sh.age);
+        this.dummyObj.scale.set(size * 0.36, size * 2.4 * rise, size * 0.42);
+      } else if (sh.kind === 3) this.dummyObj.scale.set(size, size * 0.48, size * 1.6);
+      else this.dummyObj.scale.setScalar(size);
       this.dummyObj.updateMatrix();
+      if (sh.kind !== 0) {
+        this.debrisMesh.setMatrixAt(debrisCount, this.dummyObj.matrix);
+        const hue = sh.kind === 3 ? C_MALICE : sh.kind === 2
+          ? ((i & 1) === 0 ? C_LANCE_GOLD : C_LANCE_CYAN) : C_BOMB_FUSE;
+        this.debrisMesh.setColorAt(debrisCount++, hue);
+        continue;
+      }
       this.potShardMesh.setMatrixAt(activeShardDraws, this.dummyObj.matrix);
       this.potShardMesh.setColorAt(activeShardDraws, this.shardPalette[sh.colorIdx]);
       activeShardDraws++;
     }
+    commitInstances(this.debrisMesh, debrisCount);
     commitInstances(this.potShardMesh, activeShardDraws);
   }
 
@@ -2856,7 +3315,6 @@ export class VfxSystem {
       if (fl.age >= fl.duration) {
         fl.active = false;
         fl.light.intensity = 0;
-        fl.light.visible = false;
         continue;
       }
       const p = fl.age / fl.duration;
@@ -2874,6 +3332,7 @@ export class VfxSystem {
   }
 
   private trackMat<T extends THREE.Material>(mat: T): T {
+    mat.forceSinglePass = true;
     this.ownedMaterials.push(mat);
     return mat;
   }
@@ -2928,7 +3387,7 @@ export class VfxSystem {
     if (this.glowCount >= MAX_GLOW_SHELLS) return;
     const idx = this.glowCount++;
     this.glowShellMesh.setMatrixAt(idx, this.dummyObj.matrix);
-    _color.copy(color).multiplyScalar(Math.max(0, intensity));
+    _color.copy(color).multiplyScalar(THREE.MathUtils.clamp(intensity, 0, 3.8));
     this.glowShellMesh.setColorAt(idx, _color);
   }
 
@@ -2999,10 +3458,10 @@ export class VfxSystem {
     const groundRing = new THREE.Mesh(this.shockRingGeo, this.cycloneOuterMat);
     groundRing.renderOrder = 7;
 
-    const wallMat = this.trackMat(createGustWallMaterial('#5cf5d0', '#ffffff'));
+    const wallMat = this.trackMat(createGustWallMaterial('#5cf5d0', '#ffffff', this.textures, this.depth));
     const wallMesh = new THREE.Mesh(this.gustWallGeo, wallMat);
     wallMesh.renderOrder = 8;
-    const innerWallMat = this.trackMat(createGustWallMaterial('#5cf5d0', '#eafff8'));
+    const innerWallMat = this.trackMat(createGustWallMaterial('#5cf5d0', '#eafff8', this.textures, this.depth));
     const innerWallMesh = new THREE.Mesh(this.gustWallGeo, innerWallMat);
     innerWallMesh.renderOrder = 8;
 
@@ -3196,12 +3655,41 @@ export class VfxSystem {
     }
   }
 
+  private spawnFragments(x: number, y: number, z: number, radius: number, kind: number, count: number): void {
+    const phase = this.rng() * TAU;
+    for (let i = 0; i < count; i++) {
+      const sh = this.potShards[this.shardCursor];
+      this.shardCursor = (this.shardCursor + 1) % MAX_POT_SHARDS;
+      const a = phase + (i + this.rng() * 0.44) * TAU / count;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const radial = radius * (kind === 3 ? 0.64 : 0.2 + 0.19 * this.rng());
+      const speed = (kind === 2 ? 0.65 : kind === 3 ? 2.9 : 4.1) * (0.75 + this.rng() * 0.65);
+      sh.active = true;
+      sh.kind = kind;
+      sh.age = 0;
+      sh.duration = 0.75 + 0.36 * this.rng();
+      sh.x = x + ca * radial;
+      sh.z = z + sa * radial;
+      sh.y = Math.max(y, getTerrainHeight(sh.x, sh.z)) + 0.13;
+      sh.vx = ca * speed;
+      sh.vz = sa * speed;
+      sh.vy = (kind === 2 ? 3.2 : 5) + this.rng() * 2;
+      sh.scale = (kind === 2 ? 1.05 : kind === 3 ? 0.85 : 0.37) * (0.7 + this.rng() * 0.66);
+      sh.rx = kind === 2 ? sa * 0.34 : this.rng();
+      sh.ry = -a;
+      sh.rz = kind === 2 ? -ca * 0.34 : this.rng() * 0.35;
+      sh.vrx = kind === 2 ? 0 : (this.rng() - 0.5) * 8;
+      sh.vry = kind === 2 ? 0.6 : this.rng() * 6;
+    }
+  }
+
   private spawnPotShard(x: number, y: number, z: number): void {
     const sh = this.potShards[this.shardCursor];
     this.shardCursor = (this.shardCursor + 1) % MAX_POT_SHARDS;
 
     const ang = this.rng() * TAU;
     const spd = 2.4 + this.rng() * 3.8;
+    sh.kind = 0;
     sh.active = true;
     sh.age = 0;
     sh.duration = 0.65 + this.rng() * 0.35;
@@ -3227,6 +3715,7 @@ export class VfxSystem {
     peakIntensity: number,
     duration: number,
   ): void {
+    if (this.compactViewport?.matches) this.lightCursor = 0;
     const slot = this.lightPool[this.lightCursor];
     this.lightCursor = (this.lightCursor + 1) % POOLED_POINT_LIGHTS;
 

@@ -90,6 +90,27 @@ function createEmptyPose(): HeroPose {
   };
 }
 
+// Hoisted so resetPose() never allocates a key array per frame.
+const ROTATION_KEYS = [
+  'pelvisRot',
+  'spineLower',
+  'spineUpper',
+  'neck',
+  'head',
+  'upperArmL',
+  'forearmL',
+  'handL',
+  'upperArmR',
+  'forearmR',
+  'handR',
+  'hipL',
+  'shinL',
+  'footL',
+  'hipR',
+  'shinR',
+  'footR',
+] as const;
+
 function resetPose(p: HeroPose): void {
   p.scale.x = 1;
   p.scale.y = 1;
@@ -97,29 +118,21 @@ function resetPose(p: HeroPose): void {
   p.pelvisPos.x = 0;
   p.pelvisPos.y = 0.92;
   p.pelvisPos.z = 0;
-  for (const k of [
-    'pelvisRot',
-    'spineLower',
-    'spineUpper',
-    'neck',
-    'head',
-    'upperArmL',
-    'forearmL',
-    'handL',
-    'upperArmR',
-    'forearmR',
-    'handR',
-    'hipL',
-    'shinL',
-    'footL',
-    'hipR',
-    'shinR',
-    'footR',
-  ] as const) {
-    p[k].x = 0;
-    p[k].y = 0;
-    p[k].z = 0;
+  for (let i = 0; i < ROTATION_KEYS.length; i++) {
+    const v = p[ROTATION_KEYS[i]];
+    v.x = 0;
+    v.y = 0;
+    v.z = 0;
   }
+}
+
+interface ShowcaseClipResult {
+  expression: HeroExpression;
+  bladeGlow: number;
+  trailEmitting: boolean;
+  compassBoost: number;
+  blendRate: number;
+  spinWhip: number;
 }
 
 function lerp3(out: Vec3Triple, target: Vec3Triple, alpha: number): void {
@@ -149,10 +162,70 @@ function angleDiff(a: number, b: number): number {
   return d;
 }
 
+/** One axis of a non-uniform (centripetal) Catmull-Rom segment, identical to three's CubicPoly. */
+function centripetalAxis(
+  x0: number,
+  x1: number,
+  x2: number,
+  x3: number,
+  dt0: number,
+  dt1: number,
+  dt2: number,
+  t: number,
+): number {
+  const t1 = ((x1 - x0) / dt0 - (x2 - x0) / (dt0 + dt1) + (x2 - x1) / dt1) * dt1;
+  const t2 = ((x2 - x1) / dt1 - (x3 - x1) / (dt1 + dt2) + (x3 - x2) / dt2) * dt1;
+  const c2 = -3 * x1 + 3 * x2 - 2 * t1 - t2;
+  const c3 = 2 * x1 - 2 * x2 + t1 + t2;
+  const tt = t * t;
+  return x1 + t1 * t + c2 * tt + c3 * tt * t;
+}
+
+/**
+ * Zero-allocation centripetal Catmull-Rom sample (same maths as
+ * THREE.CatmullRomCurve3(points, false, 'centripetal').getPoint(u)), writing into `out`.
+ * `scratchA` / `scratchB` hold the mirrored phantom end points.
+ */
+function sampleCentripetalInto(
+  out: THREE.Vector3,
+  pts: readonly THREE.Vector3[],
+  u: number,
+  scratchA: THREE.Vector3,
+  scratchB: THREE.Vector3,
+): THREE.Vector3 {
+  const l = pts.length;
+  if (l < 2) return out.copy(pts[0]);
+  const p = (l - 1) * clamp(u, 0, 1);
+  let seg = Math.floor(p);
+  let w = p - seg;
+  if (seg >= l - 1) {
+    seg = l - 2;
+    w = 1;
+  }
+  const p1 = pts[seg];
+  const p2 = pts[seg + 1];
+  const p0 = seg > 0 ? pts[seg - 1] : scratchA.subVectors(p1, p2).add(p1);
+  const p3 = seg + 2 < l ? pts[seg + 2] : scratchB.subVectors(p2, p1).add(p2);
+
+  let dt0 = Math.pow(p0.distanceToSquared(p1), 0.25);
+  let dt1 = Math.pow(p1.distanceToSquared(p2), 0.25);
+  let dt2 = Math.pow(p2.distanceToSquared(p3), 0.25);
+  if (dt1 < 1e-4) dt1 = 1.0;
+  if (dt0 < 1e-4) dt0 = dt1;
+  if (dt2 < 1e-4) dt2 = dt1;
+
+  return out.set(
+    centripetalAxis(p0.x, p1.x, p2.x, p3.x, dt0, dt1, dt2, w),
+    centripetalAxis(p0.y, p1.y, p2.y, p3.y, dt0, dt1, dt2, w),
+    centripetalAxis(p0.z, p1.z, p2.z, p3.z, dt0, dt1, dt2, w),
+  );
+}
+
 /**
  * Dynamic world-space blade smear ribbon attached to Aelion's Runic Wind-Blade.
- * Uses smooth Catmull-Rom curve subdivision so slashes paint a silky, painterly
- * Zelda wind-crescent arc with ZERO blocky polygon facets!
+ * Centripetal Catmull-Rom subdivision (inline, zero per-frame allocation) paints a
+ * calligraphic 3-value wind crescent: deep teal-ink trailing rim -> saturated turquoise
+ * body -> razor white-cyan leading edge (the only HDR part, so only the tip blooms).
  */
 class BladeTrailRibbon {
   readonly mesh: THREE.Mesh;
@@ -161,9 +234,13 @@ class BladeTrailRibbon {
   private readonly tipHistory: THREE.Vector3[] = [];
   private readonly baseHistory: THREE.Vector3[] = [];
   private readonly positions: Float32Array;
-  private readonly alphas: Float32Array;
   private readonly geometry: THREE.BufferGeometry;
+  private readonly positionAttr: THREE.BufferAttribute;
   private readonly material: THREE.ShaderMaterial;
+  private readonly tmpTipPt = new THREE.Vector3();
+  private readonly tmpBasePt = new THREE.Vector3();
+  private readonly tmpPhantomA = new THREE.Vector3();
+  private readonly tmpPhantomB = new THREE.Vector3();
   private activeStrength = 0;
 
   constructor() {
@@ -172,50 +249,77 @@ class BladeTrailRibbon {
       this.baseHistory.push(new THREE.Vector3());
     }
     this.positions = new Float32Array(this.renderSamples * 2 * 3);
-    this.alphas = new Float32Array(this.renderSamples * 2);
+    // Static (edge, along) coordinates: edge 0 = inner trailing rim, 1 = outer leading edge;
+    // along 0 = head at the blade, 1 = oldest tail sample.
+    const edgeU = new Float32Array(this.renderSamples * 2 * 2);
     const indices: number[] = [];
-    for (let i = 0; i < this.renderSamples - 1; i++) {
-      const a = i * 2;
-      const b = a + 1;
-      const c = a + 2;
-      const d = a + 3;
-      indices.push(a, b, c, b, d, c);
+    for (let i = 0; i < this.renderSamples; i++) {
+      const u = i / (this.renderSamples - 1);
+      edgeU[i * 4 + 0] = 0;
+      edgeU[i * 4 + 1] = u;
+      edgeU[i * 4 + 2] = 1;
+      edgeU[i * 4 + 3] = u;
+      if (i < this.renderSamples - 1) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, b, c, b, d, c);
+      }
     }
 
     this.geometry = new THREE.BufferGeometry();
-    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
-    this.geometry.setAttribute('aAlpha', new THREE.BufferAttribute(this.alphas, 1));
+    this.positionAttr = new THREE.BufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage);
+    this.geometry.setAttribute('position', this.positionAttr);
+    this.geometry.setAttribute('aEdgeU', new THREE.BufferAttribute(edgeU, 2));
     this.geometry.setIndex(indices);
 
     this.material = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       uniforms: {
-        uColorOuter: { value: new THREE.Color('#E8FFFD') },
-        uColorInner: { value: new THREE.Color('#2CDCC9') },
+        uInk: { value: new THREE.Color('#0D3A3C') },
+        uBody: { value: new THREE.Color('#1FD6C2') },
+        uEdge: { value: new THREE.Color('#E8FFFD') },
+        uEdgeHdr: { value: 1.45 },
         uOpacity: { value: 0 },
       },
-      vertexShader: `
-        attribute float aAlpha;
-        varying float vAlpha;
-        varying float vEdge;
+      vertexShader: /* glsl */ `
+        attribute vec2 aEdgeU;
+        varying vec2 vEdgeU;
         void main() {
-          vAlpha = aAlpha;
-          vEdge = mod(float(gl_VertexID), 2.0);
+          vEdgeU = aEdgeU;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
-      fragmentShader: `
-        uniform vec3 uColorOuter;
-        uniform vec3 uColorInner;
+      fragmentShader: /* glsl */ `
+        uniform vec3 uInk;
+        uniform vec3 uBody;
+        uniform vec3 uEdge;
+        uniform float uEdgeHdr;
         uniform float uOpacity;
-        varying float vAlpha;
-        varying float vEdge;
+        varying vec2 vEdgeU;
         void main() {
-          vec3 col = mix(uColorInner, uColorOuter, smoothstep(0.25, 0.92, vEdge));
-          float alpha = vAlpha * uOpacity * smoothstep(0.0, 0.65, vEdge);
+          float e = clamp(vEdgeU.x, 0.0, 1.0);
+          float u = clamp(vEdgeU.y, 0.0, 1.0);
+          // Tapered calligraphic stroke: soft lead-in at the blade, long brush decay to the tail.
+          float head = smoothstep(0.0, 0.07, u);
+          float tail = pow(max(0.0001, 1.0 - u), 1.6);
+          // Leading band is widest at the head and thins to a hairline toward the tail.
+          float leadW = mix(0.17, 0.045, u);
+          float lead = smoothstep(1.0 - leadW - 0.05, 1.0 - leadW * 0.3, e);
+          float body = smoothstep(0.16, 0.44, e);
+          // Dry-brush streaks so the smear reads painted, not plastic.
+          float streak = 0.86 + 0.14 * sin(e * 41.0 + u * 7.0);
+          vec3 col = mix(uInk, uBody * streak, body);
+          // HDR only on the razor edge near the head; the tail edge stays LDR.
+          float hot = head * (1.0 - smoothstep(0.12, 0.55, u));
+          vec3 edgeCol = uEdge * mix(0.95, uEdgeHdr, hot);
+          col = mix(col, edgeCol, lead * (1.0 - u * 0.75));
+          float inkFeather = smoothstep(0.0, 0.10, e);
+          float alpha = uOpacity * head * tail * mix(0.6, 1.0, body) * inkFeather;
           if (alpha < 0.01) discard;
           gl_FragColor = vec4(col, alpha);
         }
@@ -244,22 +348,20 @@ class BladeTrailRibbon {
     this.tipHistory[0].copy(tip);
     this.baseHistory[0].copy(base);
 
-    const target = emitting ? 0.84 : 0;
+    const target = emitting ? 0.92 : 0;
     const rate = emitting ? 28 : 16;
     this.activeStrength += (target - this.activeStrength) * (1 - Math.exp(-rate * dt));
     this.material.uniforms.uOpacity.value = this.activeStrength;
 
     if (this.activeStrength < 0.005) return;
 
-    const tipCurve = new THREE.CatmullRomCurve3(this.tipHistory, false, 'centripetal', 0.5);
-    const baseCurve = new THREE.CatmullRomCurve3(this.baseHistory, false, 'centripetal', 0.5);
-
+    const tp = this.tmpTipPt;
+    const b = this.tmpBasePt;
     for (let i = 0; i < this.renderSamples; i++) {
       const u = i / (this.renderSamples - 1);
-      const fade = Math.pow(1 - u, 1.85);
-      const b = baseCurve.getPoint(u);
-      const tp = tipCurve.getPoint(u);
-      // Taper inner edge slightly toward tip at tail end so smear ends in a sharp crescent!
+      sampleCentripetalInto(b, this.baseHistory, u, this.tmpPhantomA, this.tmpPhantomB);
+      sampleCentripetalInto(tp, this.tipHistory, u, this.tmpPhantomA, this.tmpPhantomB);
+      // Taper inner edge toward tip at the tail end so the smear ends in a sharp crescent!
       b.lerp(tp, 0.28 + u * 0.52);
 
       const idx = i * 6;
@@ -269,13 +371,9 @@ class BladeTrailRibbon {
       this.positions[idx + 3] = tp.x;
       this.positions[idx + 4] = tp.y;
       this.positions[idx + 5] = tp.z;
-
-      this.alphas[i * 2] = fade * 0.25;
-      this.alphas[i * 2 + 1] = fade;
     }
 
-    (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
+    this.positionAttr.needsUpdate = true;
   }
 
   dispose(): void {
@@ -326,6 +424,25 @@ export class AelionAnimator {
   private readonly tmpBase = new THREE.Vector3();
   private trailInitialized = false;
 
+  // Reusable showcase clip result (no per-frame object literals).
+  private readonly clipOut: ShowcaseClipResult = {
+    expression: 'cheerful',
+    bladeGlow: 0,
+    trailEmitting: false,
+    compassBoost: 0,
+    blendRate: 12,
+    spinWhip: 0,
+  };
+
+  // Character <-> VFX reactive coupling.
+  // windImpulse > 0 whips scarf/ponytail outward (blasts, slashes); < 0 pulls them inward (suction).
+  private windImpulse = 0;
+  private windWhipPhase = 0;
+  private castFlashHex = 0x000000;
+  private castFlashIntensity = 0;
+  private castFlashDuration = 0;
+  private castFlashTime = 0;
+
   constructor(private readonly rig: AelionRig) {
     // Initialize pose cleanly at standing idle
     this.evaluateIdle(this.currentPose, 0);
@@ -341,6 +458,7 @@ export class AelionAnimator {
     this.activeAction = 'none';
     this.actionTime = 0;
     this.trailInitialized = false;
+    this.clearReactiveCoupling();
     this.rig.setSwordDrawn(true);
     this.rig.setEmissiveOverlay(0x000000, 0);
   }
@@ -351,9 +469,60 @@ export class AelionAnimator {
     this.actionDuration = 0.85;
   }
 
+  /**
+   * Injects a decaying wind impulse into the scarf / ponytail / tunic / compass springs.
+   * `inward = true` (e.g. Gale Pulse suction) briefly pulls the cloth in toward Aelion;
+   * otherwise (explosions, slashes) the terracotta scarf and ponytail whip outward.
+   * Strength is clamped to 0..1.6 and the strongest live impulse wins.
+   */
+  triggerWindImpulse(strength: number, inward = false): void {
+    if (!Number.isFinite(strength) || strength <= 0) return;
+    const s = clamp(strength, 0, 1.6);
+    if (inward) {
+      this.windImpulse = Math.max(-1.6, Math.min(this.windImpulse, -s));
+    } else {
+      this.windImpulse = Math.min(1.6, Math.max(this.windImpulse, s));
+    }
+  }
+
+  /**
+   * Brief reactive emissive rim pulse on Aelion's body, seating him into his own relic casts.
+   * Fast ~35 ms attack, quadratic decay over `duration` seconds. Hurt flash and level-up
+   * glow take priority; a weaker flash never cuts a stronger one short.
+   */
+  triggerCastRimFlash(hexColor: number, intensity: number, duration = 0.24): void {
+    if (!Number.isFinite(intensity) || intensity <= 0) return;
+    const level = clamp(intensity, 0, 0.65);
+    const remaining = this.castFlashLevel();
+    if (level < remaining) return;
+    this.castFlashHex = (Number.isFinite(hexColor) ? hexColor : 0xffffff) & 0xffffff;
+    this.castFlashIntensity = level;
+    this.castFlashDuration = clamp(Number.isFinite(duration) ? duration : 0.24, 0.06, 1.2);
+    // Continue from the current brightness instead of dipping back through the attack ramp.
+    this.castFlashTime = remaining > 0 ? 0.035 * clamp(remaining / level, 0, 1) : 0;
+  }
+
+  private castFlashLevel(): number {
+    if (this.castFlashIntensity <= 0 || this.castFlashTime >= this.castFlashDuration) return 0;
+    const u = clamp(this.castFlashTime / Math.max(1e-4, this.castFlashDuration), 0, 1);
+    const attack = clamp(this.castFlashTime / 0.035, 0, 1);
+    const decay = (1 - u) * (1 - u);
+    return this.castFlashIntensity * attack * decay;
+  }
+
+  private clearReactiveCoupling(): void {
+    this.windImpulse = 0;
+    this.windWhipPhase = 0;
+    this.castFlashIntensity = 0;
+    this.castFlashDuration = 0;
+    this.castFlashTime = 0;
+  }
+
   update(dt: number, elapsed: number, input: HeroMotionInput): void {
     const safeDt = clamp(dt, 0.0001, 0.05);
     if (input.reducedMotion) {
+      if (this.castFlashIntensity > 0) this.rig.setEmissiveOverlay(0x000000, 0);
+      this.clearReactiveCoupling();
       this.evaluateIdle(this.targetPose, 0.4);
       this.applyPoseToBones(this.targetPose);
       this.rig.updateScarfRibbons();
@@ -538,16 +707,29 @@ export class AelionAnimator {
 
     this.updateSecondaryPhysics(safeDt, elapsed, effectiveSpeed, effectiveTurn, spinWhip);
 
+    // Advance the reactive cast rim flash envelope
+    let castLevel = 0;
+    if (this.castFlashIntensity > 0) {
+      this.castFlashTime += safeDt;
+      castLevel = this.castFlashLevel();
+      if (this.castFlashTime >= this.castFlashDuration) this.castFlashIntensity = 0;
+    }
+    // The hip relic compass answers the cast too
+    compassBoost += castLevel * 1.4;
+
     // Update glowing relic materials & hurt flash
     this.rig.bladeGlowMat.opacity = clamp(bladeGlow * 0.62, 0, 0.72);
     this.rig.bladeMat.emissiveIntensity = 0.25 + bladeGlow * 0.9;
     this.rig.compassCoreMat.emissiveIntensity = 0.85 + Math.sin(elapsed * 3.2) * 0.18 + compassBoost;
 
+    // Emissive overlay priority: hurt flash > level-up glow > cast rim flash > off
     if (input.hurtTimer > 0) {
       const pulse = Math.sin(elapsed * 36) * 0.5 + 0.5;
       this.rig.setEmissiveOverlay(0xff4433, clamp(input.hurtTimer * 1.4 * pulse, 0, 0.55));
     } else if (this.activeAction === 'levelup') {
       this.rig.setEmissiveOverlay(0xffe07d, 0.22);
+    } else if (castLevel > 0.002) {
+      this.rig.setEmissiveOverlay(this.castFlashHex, castLevel);
     } else {
       this.rig.setEmissiveOverlay(0x000000, 0);
     }
@@ -567,47 +749,54 @@ export class AelionAnimator {
     }
   }
 
-  private evaluateShowcaseClip(
-    clip: ShowcaseClipId,
-    t: number,
-    dt: number,
-  ): {
-    expression: HeroExpression;
-    bladeGlow: number;
-    trailEmitting: boolean;
-    compassBoost: number;
-    blendRate: number;
-    spinWhip: number;
-  } {
+  private clip(
+    expression: HeroExpression,
+    bladeGlow: number,
+    trailEmitting: boolean,
+    compassBoost: number,
+    blendRate: number,
+    spinWhip: number,
+  ): ShowcaseClipResult {
+    const out = this.clipOut;
+    out.expression = expression;
+    out.bladeGlow = bladeGlow;
+    out.trailEmitting = trailEmitting;
+    out.compassBoost = compassBoost;
+    out.blendRate = blendRate;
+    out.spinWhip = spinWhip;
+    return out;
+  }
+
+  private evaluateShowcaseClip(clip: ShowcaseClipId, t: number, dt: number): ShowcaseClipResult {
     this.rig.setSwordDrawn(clip !== 'idle' || Math.floor(t / 4) % 2 === 1);
     switch (clip) {
       case 'idle':
         this.rig.setSwordDrawn(true);
         this.evaluateIdle(this.targetPose, t);
-        return { expression: 'cheerful', bladeGlow: 0, trailEmitting: false, compassBoost: 0.1, blendRate: 12, spinWhip: 0 };
+        return this.clip('cheerful', 0, false, 0.1, 12, 0);
       case 'walk':
         this.rig.setSwordDrawn(true);
         this.evaluateLocomotion(this.targetPose, t * 6.4, 0.22, 0);
-        return { expression: 'cheerful', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 14, spinWhip: 0 };
+        return this.clip('cheerful', 0, false, 0, 14, 0);
       case 'run':
         this.rig.setSwordDrawn(true);
         this.evaluateLocomotion(this.targetPose, t * 11.2, 1.0, 0);
-        return { expression: 'determined', bladeGlow: 0.1, trailEmitting: false, compassBoost: 0, blendRate: 16, spinWhip: 0 };
+        return this.clip('determined', 0.1, false, 0, 16, 0);
       case 'sprint_turn': {
         this.rig.setSwordDrawn(true);
         const turn = Math.sin(t * 2.4) * 3.8;
         this.evaluateLocomotion(this.targetPose, t * 11.6, 1.05, turn);
-        return { expression: 'determined', bladeGlow: 0.12, trailEmitting: false, compassBoost: 0, blendRate: 16, spinWhip: 0 };
+        return this.clip('determined', 0.12, false, 0, 16, 0);
       }
       case 'dash': {
         this.rig.setSwordDrawn(true);
         const u = (t % 1.05) / 0.72;
         if (u <= 1) {
           this.evaluateDash(this.targetPose, u);
-          return { expression: 'fierce', bladeGlow: 0.65, trailEmitting: true, compassBoost: 0.3, blendRate: 26, spinWhip: 0 };
+          return this.clip('fierce', 0.65, true, 0.3, 26, 0);
         }
         this.evaluateLocomotion(this.targetPose, t * 11, 0.85, 0);
-        return { expression: 'determined', bladeGlow: 0.1, trailEmitting: false, compassBoost: 0, blendRate: 14, spinWhip: 0 };
+        return this.clip('determined', 0.1, false, 0, 14, 0);
       }
       case 'slash_left': {
         this.rig.setSwordDrawn(true);
@@ -616,16 +805,9 @@ export class AelionAnimator {
         const u = clamp(cycle, 0, 1);
         if (cycle < 1) {
           this.layerSlash(this.targetPose, u, 1, false);
-          return {
-            expression: u > 0.18 && u < 0.72 ? 'fierce' : 'determined',
-            bladeGlow: Math.sin(u * Math.PI) * 1.0,
-            trailEmitting: u > 0.18 && u < 0.7,
-            compassBoost: 0.2,
-            blendRate: 26,
-            spinWhip: 0,
-          };
+          return this.clip(u > 0.18 && u < 0.72 ? 'fierce' : 'determined', Math.sin(u * Math.PI) * 1.0, u > 0.18 && u < 0.7, 0.2, 26, 0);
         }
-        return { expression: 'determined', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 12, spinWhip: 0 };
+        return this.clip('determined', 0, false, 0, 12, 0);
       }
       case 'slash_right': {
         this.rig.setSwordDrawn(true);
@@ -634,33 +816,19 @@ export class AelionAnimator {
         const u = clamp(cycle, 0, 1);
         if (cycle < 1) {
           this.layerSlash(this.targetPose, u, -1, false);
-          return {
-            expression: u > 0.18 && u < 0.72 ? 'fierce' : 'determined',
-            bladeGlow: Math.sin(u * Math.PI) * 1.0,
-            trailEmitting: u > 0.18 && u < 0.7,
-            compassBoost: 0.2,
-            blendRate: 26,
-            spinWhip: 0,
-          };
+          return this.clip(u > 0.18 && u < 0.72 ? 'fierce' : 'determined', Math.sin(u * Math.PI) * 1.0, u > 0.18 && u < 0.7, 0.2, 26, 0);
         }
-        return { expression: 'determined', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 12, spinWhip: 0 };
+        return this.clip('determined', 0, false, 0, 12, 0);
       }
       case 'spin_attack': {
         this.rig.setSwordDrawn(true);
         const cycle = (t % 0.92) / 0.80;
         if (cycle < 1) {
           this.evaluateSpinAttack(this.targetPose, cycle);
-          return {
-            expression: 'fierce',
-            bladeGlow: Math.sin(cycle * Math.PI) * 1.2,
-            trailEmitting: cycle > 0.15 && cycle < 0.85,
-            compassBoost: 0.8,
-            blendRate: 28,
-            spinWhip: cycle > 0.16 && cycle < 0.78 ? 1.0 : 0,
-          };
+          return this.clip('fierce', Math.sin(cycle * Math.PI) * 1.2, cycle > 0.15 && cycle < 0.85, 0.8, 28, cycle > 0.16 && cycle < 0.78 ? 1.0 : 0);
         }
         this.evaluateIdle(this.targetPose, t);
-        return { expression: 'determined', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 12, spinWhip: 0 };
+        return this.clip('determined', 0, false, 0, 12, 0);
       }
       case 'cast': {
         this.rig.setSwordDrawn(true);
@@ -668,44 +836,30 @@ export class AelionAnimator {
         const cycle = (t % 1.15) / 0.72;
         if (cycle < 1) {
           this.layerCast(this.targetPose, cycle);
-          return {
-            expression: 'determined',
-            bladeGlow: 0.2,
-            trailEmitting: false,
-            compassBoost: Math.sin(cycle * Math.PI) * 2.0,
-            blendRate: 20,
-            spinWhip: 0,
-          };
+          return this.clip('determined', 0.2, false, Math.sin(cycle * Math.PI) * 2.0, 20, 0);
         }
-        return { expression: 'cheerful', bladeGlow: 0, trailEmitting: false, compassBoost: 0.3, blendRate: 12, spinWhip: 0 };
+        return this.clip('cheerful', 0, false, 0.3, 12, 0);
       }
       case 'hurt': {
         this.rig.setSwordDrawn(true);
         const u = clamp((t % 0.9) / 0.55, 0, 1);
         this.evaluateHurt(this.targetPose, u);
-        return { expression: 'wince', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 24, spinWhip: 0 };
+        return this.clip('wince', 0, false, 0, 24, 0);
       }
       case 'levelup': {
         this.rig.setSwordDrawn(true);
         const u = clamp((t % 1.35) / 1.05, 0, 1);
         this.evaluateLevelUp(this.targetPose, u);
-        return {
-          expression: 'triumphant',
-          bladeGlow: Math.sin(u * Math.PI) * 1.1,
-          trailEmitting: u > 0.15 && u < 0.65,
-          compassBoost: 1.8,
-          blendRate: 18,
-          spinWhip: 0,
-        };
+        return this.clip('triumphant', Math.sin(u * Math.PI) * 1.1, u > 0.15 && u < 0.65, 1.8, 18, 0);
       }
       case 'victory':
         this.rig.setSwordDrawn(true);
         this.evaluateVictory(this.targetPose, t);
-        return { expression: 'triumphant', bladeGlow: 0.35, trailEmitting: false, compassBoost: 0.9, blendRate: 10, spinWhip: 0 };
+        return this.clip('triumphant', 0.35, false, 0.9, 10, 0);
       case 'defeat':
         this.rig.setSwordDrawn(true);
         this.evaluateDefeat(this.targetPose, t);
-        return { expression: 'exhausted', bladeGlow: 0, trailEmitting: false, compassBoost: -0.5, blendRate: 8, spinWhip: 0 };
+        return this.clip('exhausted', 0, false, -0.5, 8, 0);
     }
     void dt;
   }
@@ -1287,28 +1441,46 @@ export class AelionAnimator {
     const pelvisVelY = (this.currentPose.pelvisPos.y - this.prevPelvisY) / Math.max(0.004, dt);
     this.prevPelvisY = this.currentPose.pelvisPos.y;
 
+    // Reactive VFX wind impulse: decays over ~0.5 s, drives a fast deterministic whip phase.
+    const impulseMag = Math.abs(this.windImpulse);
+    const windOut = Math.max(0, this.windImpulse);
+    const windIn = Math.max(0, -this.windImpulse);
+    this.windWhipPhase += dt * (9 + impulseMag * 18);
+    if (this.windWhipPhase > 6283.1853) this.windWhipPhase -= 6283.1853; // 1000 * 2PI keeps phase continuous
+    const inwardHold = 1 - clamp(windIn * 0.7, 0, 0.85);
+
     // 1. Twin Terracotta Wind-Scarf Tails (smooth aerodynamic breeze + velocity lift + turn/spin whip!)
     const windBase = 0.38 + speedNorm * 0.9 + spinWhip * 0.95;
-    const smoothK = 1 - Math.exp(-11 * dt);
+    const smoothK = 1 - Math.exp(-(11 + impulseMag * 16) * dt);
     for (let i = 0; i < b.scarfTailA.length; i++) {
       const lag = i * 0.58;
-      const flutter = Math.sin(elapsed * (5.2 + speedNorm * 4.5) - lag) * (0.14 + i * 0.042);
-      const flutterB = Math.sin(elapsed * (5.8 + speedNorm * 4.8) - lag + 1.1) * (0.16 + i * 0.046);
+      const gust = Math.sin(this.windWhipPhase - lag * 1.4) * (0.12 + i * 0.05) * (windOut * 1.3 + windIn * 0.4);
+      const flutter = Math.sin(elapsed * (5.2 + speedNorm * 4.5) - lag) * (0.14 + i * 0.042) * inwardHold + gust;
+      const flutterB = Math.sin(elapsed * (5.8 + speedNorm * 4.8) - lag + 1.1) * (0.16 + i * 0.046) * inwardHold - gust;
 
-      const hangPitchA = -0.30 + Math.min(0.45, windBase * 0.34) - i * (0.065 - Math.min(0.062, speedNorm * 0.055));
+      const hangPitchA =
+        -0.30 +
+        Math.min(0.45, windBase * 0.34) -
+        i * (0.065 - Math.min(0.062, speedNorm * 0.055)) +
+        windOut * (0.52 + i * 0.06) -
+        windIn * (0.36 + i * 0.05);
       const targetPitchA = hangPitchA + flutter * 0.62 - clamp(pelvisVelY * 0.07, -0.24, 0.24);
       const targetYawA =
-        -0.10 +
-        Math.cos(elapsed * 3.1 - lag) * (0.12 + i * 0.03) -
-        clamp(turnRate * 0.07, -0.35, 0.35) +
-        spinWhip * (0.34 + i * 0.05);
+        (-0.10 +
+          Math.cos(elapsed * 3.1 - lag) * (0.12 + i * 0.03) -
+          clamp(turnRate * 0.07, -0.35, 0.35) +
+          spinWhip * (0.34 + i * 0.05)) *
+          inwardHold -
+        windOut * (0.24 + i * 0.04);
 
       const targetPitchB = hangPitchA - 0.10 + flutterB * 0.68 - clamp(pelvisVelY * 0.08, -0.24, 0.24);
       const targetYawB =
-        0.16 +
-        Math.sin(elapsed * 3.6 - lag + 0.8) * (0.14 + i * 0.032) -
-        clamp(turnRate * 0.08, -0.38, 0.38) +
-        spinWhip * (0.38 + i * 0.05);
+        (0.16 +
+          Math.sin(elapsed * 3.6 - lag + 0.8) * (0.14 + i * 0.032) -
+          clamp(turnRate * 0.08, -0.38, 0.38) +
+          spinWhip * (0.38 + i * 0.05)) *
+          inwardHold +
+        windOut * (0.24 + i * 0.04);
 
       this.scarfPitchA[i] += (targetPitchA - this.scarfPitchA[i]) * smoothK;
       this.scarfAnglesA[i] += (targetYawA - this.scarfAnglesA[i]) * smoothK;
@@ -1320,14 +1492,18 @@ export class AelionAnimator {
     }
 
     // 2. Bouncing Tied Ponytail + Jaunty Ahoge + Expressive Ears!
-    const ponyK = 1 - Math.exp(-13 * dt);
+    const ponyK = 1 - Math.exp(-(13 + impulseMag * 14) * dt);
     for (let i = 0; i < 3; i++) {
       const targetP =
         0.18 +
         speedNorm * 0.32 +
-        Math.sin(elapsed * (6 + speedNorm * 5) - i * 0.7) * (0.08 + speedNorm * 0.08) -
-        clamp(pelvisVelY * 0.12, -0.35, 0.35);
-      const targetY = -clamp(turnRate * 0.09, -0.38, 0.38) + spinWhip * 0.45;
+        Math.sin(elapsed * (6 + speedNorm * 5) - i * 0.7) * (0.08 + speedNorm * 0.08) * inwardHold -
+        clamp(pelvisVelY * 0.12, -0.35, 0.35) +
+        windOut * (0.40 + i * 0.05) -
+        windIn * (0.30 + i * 0.04);
+      const targetY =
+        (-clamp(turnRate * 0.09, -0.38, 0.38) + spinWhip * 0.45) * inwardHold +
+        Math.sin(this.windWhipPhase * 0.8 - i * 0.9) * windOut * 0.26;
       this.ponyPitch[i] += (targetP - this.ponyPitch[i]) * ponyK;
       this.ponyYaw[i] += (targetY - this.ponyYaw[i]) * ponyK;
       b.ponytail[i].rotation.set(this.ponyPitch[i], this.ponyYaw[i], 0);
@@ -1344,7 +1520,7 @@ export class AelionAnimator {
     const maxLegForward = Math.max(0, -this.currentPose.hipL.x, -this.currentPose.hipR.x);
     const maxLegBack = Math.max(0, this.currentPose.hipL.x, this.currentPose.hipR.x);
     const windFlutter = Math.sin(elapsed * (6.2 + speedNorm * 4)) * (0.035 + speedNorm * 0.04);
-    const spinFlare = spinWhip * 0.58;
+    const spinFlare = spinWhip * 0.58 + windOut * 0.32;
 
     b.tunicFlapFront.rotation.x = -(0.06 + maxLegForward * 0.58 + spinFlare * 0.7 + windFlutter * 0.5);
     b.tunicFlapBack.rotation.x = -(0.08 + maxLegBack * 0.52 + speedNorm * 0.28 + spinFlare + windFlutter);
@@ -1352,7 +1528,8 @@ export class AelionAnimator {
     b.tunicFlapR.rotation.x = -(0.08 + Math.max(0, -this.currentPose.hipR.x) * 0.32 + spinFlare - windFlutter * 0.6);
 
     // 4. Left Hip Glowing Relic Compass (real damped 2-axis pendulum!)
-    const targetCompassRoll = 0.08 + speedNorm * 0.22 + spinWhip * 0.65 - clamp(turnRate * 0.05, -0.25, 0.25);
+    const targetCompassRoll =
+      0.08 + speedNorm * 0.22 + spinWhip * 0.65 - clamp(turnRate * 0.05, -0.25, 0.25) + this.windImpulse * 0.28;
     const targetCompassPitch = -speedNorm * 0.34 - clamp(pelvisVelY * 0.08, -0.3, 0.3);
     const kSpring = 42;
     const damping = 7.5;
@@ -1361,6 +1538,10 @@ export class AelionAnimator {
     this.compassRoll += this.compassRollVel * dt;
     this.compassPitch += this.compassPitchVel * dt;
     b.compassPivot.rotation.set(this.compassPitch, 0, this.compassRoll);
+
+    // Decay the reactive wind impulse (frame-rate independent)
+    this.windImpulse *= Math.exp(-4.2 * dt);
+    if (Math.abs(this.windImpulse) < 1e-3) this.windImpulse = 0;
   }
 
   private updateFaceExpression(

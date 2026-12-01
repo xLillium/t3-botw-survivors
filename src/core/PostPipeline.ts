@@ -3,6 +3,7 @@ import {
   BlendFunction, BloomEffect, Effect, EffectComposer, EffectPass, RenderPass,
   SMAAEffect, SMAAPreset, ToneMappingEffect, ToneMappingMode,
 } from 'postprocessing';
+import { makeDepthUniforms, type DepthSharedUniforms } from '../vfx/DepthShared';
 
 export type GraphicsQuality = 'high' | 'low';
 
@@ -41,91 +42,205 @@ class PhaseGradeEffect extends Effect {
   }
 }
 
-// Sample the scene only inside an active ring. mainImage composes with SMAA in
-// one EffectPass (postprocessing forbids combining mainUv with convolution).
+// mainImage lets optics share the final EffectPass with SMAA and grading.
+// The postprocessing EffectMaterial supplies the drawing-buffer aspect ratio.
 class ImpactOpticalEffect extends Effect {
-  readonly first = new THREE.Uniform(new THREE.Vector4());
-  readonly second = new THREE.Uniform(new THREE.Vector4());
+  readonly first = new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0));
+  readonly second = new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0));
   readonly flash = new THREE.Uniform(0);
-  readonly aspect = new THREE.Uniform(1);
+  readonly heat = new THREE.Uniform(new THREE.Vector3());
+  readonly time = new THREE.Uniform(0);
+  readonly lens = new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0));
+  readonly frameShape = new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0));
+  readonly frame = new THREE.Uniform(0);
 
   constructor() {
     super('ImpactOptics', /* glsl */ `
-      uniform vec4 uWaveA;
-      uniform vec4 uWaveB;
-      uniform float uFlash;
-      uniform float uAspect;
+      uniform vec4 uWaveA, uWaveB;
+      uniform float uFlash, uTime, uImpactFrame;
+      uniform vec3 uHeat;
+      uniform vec4 uLens, uFrameShape;
 
-      vec2 ringOffset(vec4 wave, vec2 uv) {
-        vec2 delta = (uv - wave.xy) * vec2(uAspect, 1.0);
+      vec2 ringOffset(vec4 wave, vec2 uv, vec2 metric) {
+        if (wave.w <= 0.001) return vec2(0.0);
+        vec2 delta = (uv - wave.xy) * metric;
         float dist = length(delta);
         float age = clamp(wave.z, 0.0, 1.0);
         float radius = 0.018 + 0.45 * age * (2.0 - age);
-        float band = 1.0 - smoothstep(0.0, 0.035 + 0.018 * age, abs(dist - radius));
-        vec2 normal = delta / max(0.0001, dist);
-        return (normal / vec2(uAspect, 1.0)) * band * wave.w * (1.0 - age) * 0.008;
+        float t = (dist - radius) / max(0.012 + 0.011 * age, 0.0001);
+        float band = exp(-t * t);
+        return (delta / max(dist, 0.0001)) * band * wave.w * (1.0 - age) * 0.009;
+      }
+
+      vec2 thermalOffset(vec2 uv, vec2 metric) {
+        if (uHeat.z <= 0.001) return vec2(0.0);
+        vec2 p = (uv - uHeat.xy) * metric;
+        p.y -= 0.055 * uTime;
+        vec2 q = p * vec2(10.0, 6.0);
+        float envelope = exp(-dot(q, q)) * uHeat.z;
+        float strand = sin(p.y * 85.0 - uTime * 9.0 + sin(p.x * 47.0));
+        return envelope * vec2(0.0038 * strand, 0.0014 * sin(p.x * 73.0 + p.y * 20.0 - uTime * 7.0));
+      }
+
+      vec2 lensOffset(vec2 uv, vec2 metric) {
+        if (uLens.w <= 0.001) return vec2(0.0);
+        vec2 p = (uv - uLens.xy) * metric;
+        float r = length(p);
+        float normR = clamp(r / max(uLens.z, 0.0001), 0.0, 1.0);
+        float arc = sin(normR * 3.14159265);
+        return p / max(r, 0.0001) * (arc * arc * uLens.z * 0.10 * uLens.w);
+      }
+
+      vec3 frameAccent(vec3 sceneColor, vec2 uv, vec2 metric) {
+        vec2 p = (uv - uFrameShape.xy) * metric;
+        float r = length(p);
+        float theta = atan(p.y, abs(p.x) + 0.00001);
+        float ink;
+        vec3 tint;
+        if (uFrameShape.z < 0.5) {
+          float dial = 1.0 - smoothstep(0.001, 0.006, abs(r - 0.093));
+          float ticks = smoothstep(0.85, 0.99, cos(theta * 24.0));
+          ink = max(0.7 * dial, ticks * smoothstep(0.077, 0.084, r) * (1.0 - smoothstep(0.1, 0.118, r)));
+          tint = mix(vec3(0.12, 0.88, 0.94), vec3(1.37, 0.87, 0.31), ticks);
+        } else if (uFrameShape.z < 1.5) {
+          vec2 axis = vec2(cos(uFrameShape.w), sin(uFrameShape.w));
+          vec2 cut = vec2(dot(p, axis), dot(p, vec2(-axis.y, axis.x)));
+          ink = (1.0 - smoothstep(0.001, 0.009, abs(cut.y + 0.22 * cut.x * cut.x)))
+              * (1.0 - smoothstep(0.04, 0.29, abs(cut.x)));
+          tint = vec3(0.70, 1.21, 1.04);
+        } else {
+          float spikes = smoothstep(0.0, 1.0, cos(theta * 18.0));
+          float shell = abs(r - (0.105 + 0.024 * spikes));
+          ink = 1.0 - smoothstep(0.003, 0.018, shell);
+          tint = mix(vec3(0.058, 0.012, 0.045), vec3(1.24, 0.12, 0.20), 1.0 - smoothstep(0.0, 0.009, shell));
+        }
+        return mix(sceneColor, tint, ink * clamp(uImpactFrame, 0.0, 0.72));
       }
 
       void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
         outputColor = inputColor;
-        if (uWaveA.w + uWaveB.w + uFlash <= 0.0) return;
-        vec2 bend = ringOffset(uWaveA, uv) + ringOffset(uWaveB, uv);
+        float waves = max(uWaveA.w, uWaveB.w);
+        if (max(max(waves, uFlash), max(uHeat.z, max(uLens.w, uImpactFrame))) <= 0.001) return;
+        vec2 metric = vec2(max(aspect, 0.0001), 1.0);
+        vec2 ring = (ringOffset(uWaveA, uv, metric) + ringOffset(uWaveB, uv, metric)) / max(metric, vec2(0.0001));
+        vec2 bend = ring + (thermalOffset(uv, metric) + lensOffset(uv, metric)) / max(metric, vec2(0.0001));
         bend += (uv - vec2(0.5)) * (0.003 * uFlash);
         float weight = smoothstep(0.00001, 0.0012, length(bend));
         if (weight > 0.0) {
-          vec3 split;
-          split.r = texture2D(inputBuffer, clamp(uv + bend * 1.14, 0.0, 1.0)).r;
-          split.g = texture2D(inputBuffer, clamp(uv + bend, 0.0, 1.0)).g;
-          split.b = texture2D(inputBuffer, clamp(uv + bend * 0.86, 0.0, 1.0)).b;
+          vec2 sampleUv = uv + bend;
+          vec3 split = texture2D(inputBuffer, clamp(sampleUv, 0.0, 1.0)).rgb;
+          if (waves > 0.001) {
+            split.r = texture2D(inputBuffer, clamp(sampleUv + ring * 0.13, 0.0, 1.0)).r;
+            split.b = texture2D(inputBuffer, clamp(sampleUv - ring * 0.13, 0.0, 1.0)).b;
+          }
           outputColor.rgb = mix(inputColor.rgb, split, weight);
         }
         outputColor.rgb += uFlash * vec3(0.044, 0.026, 0.010);
+        if (uImpactFrame > 0.001) outputColor.rgb = frameAccent(outputColor.rgb, uv, metric);
       }
     `, { blendFunction: BlendFunction.SRC });
     this.uniforms.set('uWaveA', this.first);
     this.uniforms.set('uWaveB', this.second);
     this.uniforms.set('uFlash', this.flash);
-    this.uniforms.set('uAspect', this.aspect);
+    this.uniforms.set('uHeat', this.heat);
+    this.uniforms.set('uTime', this.time);
+    this.uniforms.set('uLens', this.lens);
+    this.uniforms.set('uFrameShape', this.frameShape);
+    this.uniforms.set('uImpactFrame', this.frame);
   }
 }
 
+class DecayEnvelope {
+  remaining = 0;
+  private duration = 0;
+  private peak = 0;
+
+  start(peak: number, duration: number): void {
+    this.peak = peak;
+    this.duration = this.remaining = duration;
+  }
+
+  advance(dt: number): number {
+    if (this.remaining === 0) return 0;
+    this.remaining = Math.max(0, this.remaining - dt);
+    const t = this.remaining / this.duration;
+    return this.peak * t * t * (3 - 2 * t);
+  }
+
+  clear(): void {
+    this.peak = this.duration = this.remaining = 0;
+  }
+}
+
+const BASE_BLOOM = 0.36;
+const MAX_BLOOM = 0.54;
+
+function validBurst(x: number, y: number, strength: number, duration: number): boolean {
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(strength) && strength > 0
+    && Number.isFinite(duration) && duration > 0;
+}
+
+const screenCoord = (value: number) => THREE.MathUtils.clamp(value, -2, 3);
+
 export class PostPipeline {
+  readonly bloomThreshold = 1.08;
+  readonly depthUniforms: DepthSharedUniforms;
+  private readonly depthTarget = new THREE.WebGLRenderTarget(1, 1, {
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    depthTexture: new THREE.DepthTexture(1, 1, THREE.FloatType),
+  });
+  private depthEnabled = true;
+  private desktopViewport = false;
+  private exclusions: THREE.Object3D[] = [];
+  private priorVisibility: boolean[] = [];
+  private readonly hiddenMaterials: (THREE.Material | null)[] = [];
+  private hiddenCount = 0;
   private readonly composer: EffectComposer;
   private readonly optics = new ImpactOpticalEffect();
   private reducedMotion = false;
-  private flashPeak = 0;
-  private flashTime = 0;
+  private readonly flashPulse = new DecayEnvelope();
+  private readonly heatPulse = new DecayEnvelope();
+  private readonly lensPulse = new DecayEnvelope();
+  private readonly framePulse = new DecayEnvelope();
+  private readonly bloomPulse = new DecayEnvelope();
+  private framesLeft = 0;
   private readonly grade = new PhaseGradeEffect();
   private readonly bloom: BloomEffect;
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
-    scene: THREE.Scene,
-    camera: THREE.Camera,
+    private readonly scene: THREE.Scene,
+    private readonly camera: THREE.Camera,
     private readonly quality: GraphicsQuality,
+    depthUniforms?: DepthSharedUniforms,
   ) {
+    this.depthUniforms = depthUniforms ?? makeDepthUniforms();
+    this.depthTarget.depthTexture!.format = THREE.DepthFormat;
+    this.depthTarget.depthTexture!.name = 'VFX opaque depth';
     this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 0 });
     this.composer.addPass(new RenderPass(scene, camera));
     this.bloom = new BloomEffect({
       blendFunction: BlendFunction.ADD,
       mipmapBlur: true,
-      luminanceThreshold: 1.12,
-      luminanceSmoothing: 0.12,
-      intensity: 0.44,
-      radius: 0.38,
+      luminanceThreshold: this.bloomThreshold,
+      luminanceSmoothing: 0.10,
+      intensity: BASE_BLOOM,
+      radius: 0.30,
       resolutionScale: quality === 'low' ? 0.5 : 1,
     });
     const effects: Effect[] = [];
-    const isMobileViewport = (renderer.domElement.clientWidth || window.innerWidth) <= 540;
-    if (quality === 'high' && !isMobileViewport) effects.push(new SMAAEffect({ preset: SMAAPreset.MEDIUM }));
+    if (quality === 'high' && renderer.domElement.clientWidth > 540) {
+      effects.push(new SMAAEffect({ preset: SMAAPreset.MEDIUM }));
+    }
     effects.push(this.optics, this.bloom, this.grade, new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC }));
     this.composer.addPass(new EffectPass(camera, ...effects));
     this.setSize(renderer.domElement.clientWidth, renderer.domElement.clientHeight);
   }
 
   setSize(width: number, height: number): void {
-    this.optics.aspect.value = Math.max(1, width) / Math.max(1, height);
+    this.desktopViewport = width > 540;
     this.composer.setSize(Math.max(1, width), Math.max(1, height), false);
+    this.syncDepth();
     // In 6.39 resolutionScale alone doesn't resize the luminance or mipmap passes.
     if (this.quality === 'low') {
       const w = Math.max(1, Math.ceil(this.renderer.domElement.width / 2));
@@ -135,25 +250,113 @@ export class PostPipeline {
     }
   }
 
+  private syncDepth(): void {
+    const uniforms = this.depthUniforms;
+    const size = this.renderer.getDrawingBufferSize(uniforms.uResolution.value);
+    const target = this.depthTarget;
+    if (target.width !== size.x || target.height !== size.y) {
+      target.setSize(size.x, size.y);
+      target.depthTexture!.image.width = size.x;
+      target.depthTexture!.image.height = size.y;
+    }
+    if (this.camera instanceof THREE.PerspectiveCamera) {
+      uniforms.uCameraNear.value = this.camera.near;
+      uniforms.uCameraFar.value = this.camera.far;
+    }
+    const active = this.isDepthPassActive();
+    uniforms.uHasDepth.value = active ? 1 : 0;
+    uniforms.tDepth.value = active ? target.depthTexture : null;
+  }
+
+  setDepthExclusions(objects: THREE.Object3D[]): void {
+    this.exclusions = [...new Set(objects)];
+    this.priorVisibility = new Array<boolean>(this.exclusions.length);
+  }
+
+  setDepthPassEnabled(enabled: boolean): void {
+    this.depthEnabled = enabled;
+    this.syncDepth();
+  }
+
+  isDepthPassActive(): boolean {
+    return this.depthEnabled && this.quality === 'high' && this.desktopViewport && this.renderer.capabilities.isWebGL2;
+  }
+
+  setBloomEnabled(enabled: boolean): void {
+    this.bloom.blendMode.opacity.value = enabled ? 1 : 0;
+  }
+
+  isBloomEnabled(): boolean {
+    return this.bloom.blendMode.opacity.value > 0;
+  }
+
+  pulseBloom(boost: number, duration = 0.18): void {
+    if (this.reducedMotion || !Number.isFinite(boost) || boost <= 0 || !Number.isFinite(duration) || duration <= 0) return;
+    const peak = Math.min(MAX_BLOOM, Math.max(this.bloom.intensity, BASE_BLOOM + boost));
+    this.bloomPulse.start(peak - BASE_BLOOM, duration);
+    this.bloom.intensity = peak;
+  }
+
   triggerShockwave(screenX: number, screenY: number, strength = 1): void {
-    if (this.reducedMotion || !Number.isFinite(screenX) || !Number.isFinite(screenY) || !(strength > 0)) return;
+    if (this.reducedMotion || !validBurst(screenX, screenY, strength, 0.42)) return;
     const a = this.optics.first.value;
     const b = this.optics.second.value;
     const slot = a.w === 0 || (b.w > 0 && a.z >= b.z) ? a : b;
-    slot.set(screenX, screenY, 0, Math.min(1, strength));
+    slot.set(screenCoord(screenX), screenCoord(screenY), 0, Math.min(1, strength));
   }
 
   triggerImpactFlash(strength: number): void {
-    if (this.reducedMotion || !(strength > 0)) return;
-    this.flashPeak = Math.max(this.optics.flash.value, Math.min(1, strength));
-    this.flashTime = 0.09;
-    this.optics.flash.value = this.flashPeak;
+    if (this.reducedMotion || !Number.isFinite(strength) || strength <= 0) return;
+    const peak = Math.max(this.optics.flash.value, Math.min(1, strength));
+    this.flashPulse.start(peak, 0.09);
+    this.optics.flash.value = peak;
+  }
+
+  triggerHeatHaze(screenX: number, screenY: number, strength: number, duration = 0.9): void {
+    if (this.reducedMotion || this.quality === 'low' || !validBurst(screenX, screenY, strength, duration)) return;
+    const peak = Math.min(1, strength);
+    this.heatPulse.start(peak, duration);
+    this.optics.heat.value.set(screenCoord(screenX), screenCoord(screenY), peak);
+    this.optics.time.value = 0;
+  }
+
+  triggerBubbleLens(screenX: number, screenY: number, radius: number, strength: number, duration = 0.45): void {
+    if (this.reducedMotion || this.quality === 'low' || !validBurst(screenX, screenY, strength, duration)
+      || !Number.isFinite(radius) || radius <= 0) return;
+    const peak = Math.min(1, strength);
+    this.lensPulse.start(peak, duration);
+    this.optics.lens.value.set(screenCoord(screenX), screenCoord(screenY), Math.min(radius, 2), peak);
+  }
+
+  triggerImpactFrame(screenX: number, screenY: number, mode: 0 | 1 | 2, angle: number, strength: number, duration = 0.065): void {
+    if (this.reducedMotion || this.quality === 'low' || !validBurst(screenX, screenY, strength, duration)
+      || !Number.isFinite(angle)) return;
+    const peak = Math.min(0.72, strength);
+    this.framePulse.start(peak, duration);
+    this.framesLeft = 3;
+    this.optics.frameShape.value.set(screenCoord(screenX), screenCoord(screenY), mode, angle % (2 * Math.PI));
+    this.optics.frame.value = peak;
+  }
+
+  isOpticalActive(): boolean {
+    const o = this.optics;
+    return Math.max(o.first.value.w, o.second.value.w, o.flash.value, o.heat.value.z, o.lens.value.w, o.frame.value) > 0.001;
   }
 
   reset(): void {
-    this.optics.first.value.set(0, 0, 0, 0);
-    this.optics.second.value.set(0, 0, 0, 0);
-    this.flashTime = this.flashPeak = this.optics.flash.value = 0;
+    const o = this.optics;
+    o.first.value.set(0, 0, 0, 0);
+    o.second.value.set(0, 0, 0, 0);
+    o.heat.value.set(0, 0, 0);
+    o.lens.value.set(0, 0, 0, 0);
+    o.frameShape.value.set(0, 0, 0, 0);
+    o.time.value = o.frame.value = o.flash.value = this.framesLeft = 0;
+    this.flashPulse.clear();
+    this.heatPulse.clear();
+    this.lensPulse.clear();
+    this.framePulse.clear();
+    this.bloomPulse.clear();
+    this.bloom.intensity = BASE_BLOOM;
   }
 
   setReducedMotion(enabled: boolean): void {
@@ -166,12 +369,15 @@ export class PostPipeline {
     for (let i = 0; i < 2; i++) {
       const wave = i === 0 ? this.optics.first.value : this.optics.second.value;
       if (wave.w === 0) continue;
-      wave.z += dt / 0.42;
+      wave.z = Math.min(1, wave.z + dt / 0.42);
       if (wave.z >= 1) wave.w = 0;
     }
-    this.flashTime = Math.max(0, this.flashTime - dt);
-    const envelope = this.flashTime / 0.09;
-    this.optics.flash.value = this.flashPeak * envelope * envelope;
+    this.optics.flash.value = this.flashPulse.advance(dt);
+    this.optics.heat.value.z = this.heatPulse.advance(dt);
+    this.optics.time.value = this.heatPulse.remaining > 0 ? (this.optics.time.value + dt) % 1024 : 0;
+    this.optics.lens.value.w = this.lensPulse.advance(dt);
+    this.optics.frame.value = this.framePulse.advance(dt);
+    this.bloom.intensity = BASE_BLOOM + this.bloomPulse.advance(dt);
   }
 
   setPhase(warmth: number, climax: number): void {
@@ -179,11 +385,87 @@ export class PostPipeline {
     this.grade.climax.value = climax;
   }
 
+  // Also omit transparent submaterials on mixed world meshes outside VFX groups.
+  private hideMaterial(material: THREE.Material): void {
+    const transmissive = (material as THREE.MeshPhysicalMaterial).transmission > 0;
+    if (material.visible && (material.transparent || transmissive)) {
+      this.hiddenMaterials[this.hiddenCount++] = material;
+      material.visible = false;
+    }
+  }
+
+  private readonly filterDepthMaterials = (object: THREE.Object3D): void => {
+    const material = (object as THREE.Mesh).material;
+    if (Array.isArray(material)) {
+      for (let i = 0; i < material.length; i++) this.hideMaterial(material[i]);
+    } else if (material) this.hideMaterial(material);
+  };
+
+  private hasUninitializedShadowMap = false;
+
+  private readonly checkShadowMaps = (object: THREE.Object3D): void => {
+    const light = object as THREE.Light & { shadow?: THREE.LightShadow };
+    if (light.isLight && light.castShadow && light.shadow && !light.shadow.map) {
+      this.hasUninitializedShadowMap = true;
+    }
+  };
+
   render(): void {
+    this.syncDepth();
+    const ranDepthPass = this.depthUniforms.uHasDepth.value > 0;
+    if (ranDepthPass) {
+      const renderer = this.renderer;
+      const shadow = renderer.shadowMap;
+      const autoUpdate = shadow.autoUpdate;
+      const prevNeedsUpdate = shadow.needsUpdate;
+      this.hasUninitializedShadowMap = false;
+      if (shadow.enabled) this.scene.traverseVisible(this.checkShadowMaps);
+
+      for (let i = 0; i < this.exclusions.length; i++) {
+        this.priorVisibility[i] = this.exclusions[i].visible;
+        this.exclusions[i].visible = false;
+      }
+      try {
+        this.scene.traverseVisible(this.filterDepthMaterials);
+        // Composer owns regular shadow updates (so transparent shadow casters like Chuchus cast
+        // sun shadows). Only bootstrap an unallocated shadow.map here to keep sampler2DShadow valid.
+        shadow.autoUpdate = false;
+        shadow.needsUpdate = this.hasUninitializedShadowMap;
+        // An unregistered shader can still bind its sampler even if its depth branch is off.
+        this.depthUniforms.tDepth.value = null;
+        this.depthUniforms.uHasDepth.value = 0;
+        renderer.setRenderTarget(this.depthTarget);
+        renderer.clear();
+        renderer.render(this.scene, this.camera);
+      } finally {
+        shadow.autoUpdate = autoUpdate;
+        if (prevNeedsUpdate && !this.hasUninitializedShadowMap) shadow.needsUpdate = true;
+        for (let i = 0; i < this.exclusions.length; i++) this.exclusions[i].visible = this.priorVisibility[i];
+        for (let i = 0; i < this.hiddenCount; i++) {
+          this.hiddenMaterials[i]!.visible = true;
+          this.hiddenMaterials[i] = null;
+        }
+        this.hiddenCount = 0;
+        renderer.setRenderTarget(null);
+        this.depthUniforms.tDepth.value = this.depthTarget.depthTexture;
+        this.depthUniforms.uHasDepth.value = 1;
+      }
+    }
     this.composer.render(0);
+    if (this.framesLeft > 0 && --this.framesLeft === 0) {
+      this.framePulse.clear();
+      this.optics.frame.value = 0;
+    }
   }
 
   dispose(): void {
+    this.depthUniforms.tDepth.value = null;
+    this.depthUniforms.uHasDepth.value = 0;
+    const depthTexture = this.depthTarget.depthTexture;
+    this.depthTarget.depthTexture = null;
+    depthTexture?.dispose();
+    this.depthTarget.dispose();
+    this.hiddenMaterials.length = 0;
     this.composer.dispose();
   }
 }

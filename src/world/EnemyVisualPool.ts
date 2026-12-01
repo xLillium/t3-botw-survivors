@@ -25,7 +25,24 @@ interface LaserTelegraphSlot {
   beamMat: THREE.ShaderMaterial;
   reticleMesh: THREE.Mesh;
   reticleMat: THREE.ShaderMaterial;
+  /** Double-helix energy wrap coiled along the beam (shared geometry, per-slot uniforms). */
+  helixMesh: THREE.Mesh;
+  helixMat: THREE.ShaderMaterial;
+  /** Camera-facing plasma charge core + rotating SDF reticle at the Stalker's eye. */
+  eyeMesh: THREE.Mesh;
+  eyeMat: THREE.ShaderMaterial;
+  /** 24 fps stepped fractal discharge arc (dual orthogonal strips, world-space dynamic positions). */
+  arcMesh: THREE.Mesh;
+  arcMat: THREE.ShaderMaterial;
+  arcPositions: Float32Array;
+  arcPositionAttr: THREE.BufferAttribute;
 }
+
+/** Fractal arc resolution: 2^5 segments for clean midpoint displacement. */
+const ARC_SEGMENTS = 32;
+const ARC_POINTS = ARC_SEGMENTS + 1;
+const ARC_FPS = 24;
+const HELIX_SEGMENTS = 120;
 
 const SWARM_KINDS: readonly SwarmKind[] = ['chuchu', 'boko', 'keese', 'lizal'];
 const BOSSES = ['stalker', 'warden'] as const;
@@ -65,6 +82,8 @@ const engravings = /* glsl */ `
   const vec3 ink = vec3(0.045,0.023,0.035);
   const vec3 ember = vec3(0.98,0.29,0.055);
   const vec3 amber = vec3(1.48,0.89,0.32);
+  const vec3 crimson = vec3(0.62,0.05,0.07);
+  const vec3 lockHot = vec3(3.2,2.05,0.85);
   float inside(float d) {
     float aa = max(fwidth(d)*0.65, 0.0008);
     return 1.0-smoothstep(-aa,aa,d);
@@ -97,6 +116,8 @@ export class EnemyVisualPool {
   private readonly telegraphGroup = new THREE.Group();
   private readonly slamGeo: THREE.BufferGeometry;
   private readonly laserBeamGeo: THREE.BufferGeometry;
+  private readonly laserHelixGeo: THREE.BufferGeometry;
+  private readonly laserEyeGeo: THREE.BufferGeometry;
   private readonly lungeLaneGeo: THREE.BufferGeometry;
   private readonly slams: DiscBatch;
   private readonly laserPool: LaserTelegraphSlot[] = [];
@@ -115,6 +136,14 @@ export class EnemyVisualPool {
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpPerpA = new THREE.Vector3();
+  private readonly tmpPerpB = new THREE.Vector3();
+  private readonly tmpPoint = new THREE.Vector3();
+
+  // Fractal discharge scratch (reused by every laser slot, every frame)
+  private readonly arcOffA = new Float32Array(ARC_POINTS);
+  private readonly arcOffB = new Float32Array(ARC_POINTS);
+  private arcState = 1;
 
   constructor(private readonly scene: THREE.Scene) {
     this.root.name = 'EnemyVisualPool';
@@ -227,8 +256,11 @@ export class EnemyVisualPool {
 
     // 4. Shared Telegraph Geometries & Initial Warm Pools
     this.slamGeo = this.trackGeo(this.createCuppedDiscGeometry(1.0, 56));
-    this.laserBeamGeo = this.trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 1.0, 8, 1, true));
+    // Tapered targeting beam: thick at the eye (y = 0), focusing toward the target (y = 1).
+    this.laserBeamGeo = this.trackGeo(new THREE.CylinderGeometry(0.038, 0.07, 1.0, 10, 1, true));
     this.laserBeamGeo.translate(0, 0.5, 0);
+    this.laserHelixGeo = this.trackGeo(this.createHelixRibbonGeometry(HELIX_SEGMENTS));
+    this.laserEyeGeo = this.trackGeo(new THREE.PlaneGeometry(1, 1));
     this.lungeLaneGeo = this.trackGeo(new THREE.PlaneGeometry(1.0, 1.0, 1, 8));
     this.lungeLaneGeo.rotateX(-Math.PI * 0.5);
     this.lungeLaneGeo.translate(0, 0.04, 0.5);
@@ -373,14 +405,42 @@ export class EnemyVisualPool {
           const len = Math.max(0.25, this.tmpDir.length());
           this.tmpDir.divideScalar(len);
 
+          // 5-beat charge envelope: swell (0..0.75) -> pinch / pre-impact hold (0.80..0.88) -> HDR spike (0.88..1)
+          const swell = THREE.MathUtils.smoothstep(prog, 0, 0.75);
+          const pinch = THREE.MathUtils.smoothstep(prog, 0.78, 0.83) * (1 - THREE.MathUtils.smoothstep(prog, 0.87, 0.9));
+          const heat = THREE.MathUtils.smoothstep(prog, 0.88, 0.98);
+
           slot.beamMesh.position.copy(this.tmpStart);
           this.tmpQuat.setFromUnitVectors(this.upAxis, this.tmpDir);
           slot.beamMesh.quaternion.copy(this.tmpQuat);
-          const beamThickness = prog > 0.82 ? 1.85 : 1.0 + prog * 0.4;
+          const beamThickness = (1.0 + swell * 0.4) * (1 - pinch * 0.45) * (1 + heat * 0.9);
           slot.beamMesh.scale.set(beamThickness, len, beamThickness);
           slot.beamMat.uniforms.uProgress.value = prog;
           slot.beamMat.uniforms.uTime.value = elapsed;
 
+          // b) Helical energy wrap, coiled along the same axis, tightening as prog -> 1
+          slot.helixMesh.position.copy(this.tmpStart);
+          slot.helixMesh.quaternion.copy(this.tmpQuat);
+          const helixU = slot.helixMat.uniforms;
+          helixU.uProgress.value = prog;
+          helixU.uTime.value = elapsed;
+          helixU.uLen.value = len;
+          helixU.uPinch.value = pinch;
+
+          // c) Eye-socket plasma charge core + rotating SDF reticle
+          slot.eyeMesh.position.copy(this.tmpStart);
+          const eyeU = slot.eyeMat.uniforms;
+          eyeU.uSize.value = (0.5 + swell * 0.62) * (1 - pinch * 0.42) * (1 + heat * 0.45);
+          eyeU.uSwell.value = swell;
+          eyeU.uPinch.value = pinch;
+          eyeU.uHeat.value = heat;
+          eyeU.uTime.value = elapsed;
+          eyeU.uVis.value = THREE.MathUtils.smoothstep(prog, 0.02, 0.12);
+
+          // d) 24 fps stepped fractal discharge arc once the charge is committed
+          this.writeLaserArc(slot, e.id, elapsed, len, prog, heat);
+
+          // e) Ground lock-on reticle
           slot.reticleMesh.position.set(tx, ty + 0.05, tz);
           const retR = Math.max(0.85, e.telegraphRadius || 1.15);
           slot.reticleMesh.scale.set(retR, 1, retR);
@@ -581,9 +641,14 @@ export class EnemyVisualPool {
           void main() {
             float r = length(vXZ);
             float a = polarAngle(vXZ);
+            // Pre-impact hold: past 0.86 the charge front compresses inward, an implosion ring
+            // converges on the centre, then everything snaps back for detonation.
+            float pinchT = clamp((uProgress-0.86)/0.14, 0.0, 1.0);
+            float pinchEnv = sin(pinchT*3.14159265);
+            float heat = smoothstep(0.86, 1.0, uProgress);
             float border = inside(abs(r-0.916)-0.081);
             float edge = inside(abs(r-0.964)-0.014);
-            float front = 0.10 + 0.74*uProgress;
+            float front = (0.10 + 0.74*uProgress)*(1.0 - 0.16*pinchEnv);
             float charged = inside(r-front);
             float seam = inside(abs(r-front)-0.010);
             // Repeating stepped hooks are cut into a broad dark rim.
@@ -592,10 +657,44 @@ export class EnemyVisualPool {
             float glyph = inside(max(abs(r-stepHeight)-0.009,abs(cell)-0.31));
             glyph = max(glyph,inside(max(abs(cell+0.02)-0.041,abs(r-0.903)-0.021)));
             float ticks = inside(max(abs(cell-0.40)-0.027,abs(r-0.900)-0.024));
+
+            // Radial fracture fault-lines: 9 jagged primary cracks + offset outer branches.
+            float sa = a*9.0*0.15915494;
+            float sid = floor(sa+0.5);
+            float sidm = mod(sid, 9.0);
+            float jag = (0.16*sin(r*19.0+sidm*2.7) + 0.08*sin(r*47.0+sidm*5.3))*smoothstep(0.05,0.30,r);
+            float dLine = abs(sa-sid+jag)*r*0.6981317;
+            float crackW = mix(0.016, 0.006, r);
+            float lineMask = smoothstep(0.06, 0.14, r)*inside(r-0.84);
+            float sb = sa+0.5;
+            float bid = floor(sb+0.5);
+            float bidm = mod(bid, 9.0);
+            float bjag = 0.12*sin(r*27.0+bidm*3.9);
+            float dBranch = abs(sb-bid+bjag)*r*0.6981317;
+            float branchMask = smoothstep(0.42, 0.55, r)*inside(r-0.82);
+            float crackD = min(dLine-crackW+(1.0-lineMask), dBranch-crackW*0.7+(1.0-branchMask));
+            float interior = 1.0-border;
+            float crackInk = inside(crackD-0.012)*interior;
+            float crackCore = inside(crackD)*interior;
+            // Cracks light up progressively from the centre outward as the slam charges.
+            float lit = inside(r-(0.06+0.92*uProgress))*smoothstep(0.15, 0.40, uProgress);
+            vec3 crackHot = mix(ember, amber*mix(1.0, 1.32, heat), smoothstep(0.45, 1.0, uProgress));
+
+            float implR = mix(0.97, 0.12, pinchT);
+            float impl = inside(abs(r-implR)-0.013)*step(0.001, pinchT)*(1.0-step(0.999, pinchT));
+            float implInk = inside(abs(r-implR)-0.034)*step(0.001, pinchT)*(1.0-step(0.999, pinchT));
+
             vec3 col = mix(vec3(0.50,0.16,0.06),ink,border);
             col = mix(col,ember,max(glyph,ticks));
             col = mix(col,amber,max(edge,seam)*mix(0.75,1.0,uProgress));
-            float alpha = max(max(border*0.95, seam*0.88),0.075+charged*0.16);
+            col = mix(col,ink,crackInk*0.85);
+            col = mix(col,crackHot,crackCore*lit);
+            col = mix(col,ink,implInk*(1.0-impl));
+            col = mix(col,amber*1.3,impl);
+            float alpha = max(max(border*0.95, seam*0.88),0.075+charged*(0.16+0.08*heat));
+            alpha = max(alpha, crackInk*mix(0.22,0.58,uProgress));
+            alpha = max(alpha, crackCore*lit*0.92);
+            alpha = max(alpha, max(implInk*0.8, impl*0.95));
             gl_FragColor = vec4(col,alpha*inside(r-0.998));
           }
         `,
@@ -603,10 +702,127 @@ export class EnemyVisualPool {
     );
     return this.discBatch(mat);
   }
+
+  /**
+   * Double-helix ribbon in parametric form. position = (t along 0..1, side -1|1, strand 0|1);
+   * the vertex shader wraps it around the beam axis, so one geometry serves every laser slot.
+   */
+  private createHelixRibbonGeometry(segments: number): THREE.BufferGeometry {
+    const verts = 2 * (segments + 1) * 2;
+    const positions = new Float32Array(verts * 3);
+    const indices: number[] = [];
+    let v = 0;
+    for (let strand = 0; strand < 2; strand++) {
+      const base = strand * (segments + 1) * 2;
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments;
+        positions[v++] = t;
+        positions[v++] = -1;
+        positions[v++] = strand;
+        positions[v++] = t;
+        positions[v++] = 1;
+        positions[v++] = strand;
+        if (i < segments) {
+          const a = base + i * 2;
+          indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    return geo;
+  }
+
+  /** Deterministic mulberry32 step on `arcState`, returning -1..1 (never Math.random). */
+  private arcRand(): number {
+    let t = (this.arcState = (this.arcState + 0x6d2b79f5) | 0);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+  }
+
+  /**
+   * Zero-allocation fractal discharge along the current beam (tmpStart -> tmpDir * len).
+   * The bolt shape is re-rolled only on 24 fps steps, seeded by enemy id + quantized frame.
+   */
+  private writeLaserArc(slot: LaserTelegraphSlot, enemyId: number, elapsed: number, len: number, prog: number, heat: number): void {
+    const gate = THREE.MathUtils.smoothstep(prog, 0.65, 0.72);
+    const frame = Math.floor(elapsed * ARC_FPS);
+    this.arcState = (Math.imul((enemyId | 0) + 1, 0x9e3779b1) ^ Math.imul(frame | 0, 0x85ebca77)) | 0;
+    // Stepped flicker: some 24 fps frames go dark so the crackle stutters like real discharge
+    // (~32% dark frames early, ~12% at the HDR spike so the crackle densifies toward firing).
+    const flicker = this.arcRand();
+    if (gate <= 0.001 || flicker < -0.35 - heat * 0.4) {
+      slot.arcMesh.visible = false;
+      return;
+    }
+    slot.arcMesh.visible = true;
+
+    // Midpoint displacement on two perpendicular axes, endpoints anchored at eye and target.
+    const A = this.arcOffA;
+    const B = this.arcOffB;
+    A[0] = A[ARC_SEGMENTS] = B[0] = B[ARC_SEGMENTS] = 0;
+    let amp = 1;
+    for (let step = ARC_SEGMENTS; step > 1; step >>= 1) {
+      const half = step >> 1;
+      for (let i = half; i < ARC_POINTS; i += step) {
+        A[i] = (A[i - half] + A[i + half]) * 0.5 + this.arcRand() * amp;
+        B[i] = (B[i - half] + B[i + half]) * 0.5 + this.arcRand() * amp;
+      }
+      amp *= 0.56;
+    }
+
+    // Orthonormal frame around the beam
+    this.tmpPerpA.crossVectors(this.tmpDir, this.upAxis);
+    if (this.tmpPerpA.lengthSq() < 1e-6) this.tmpPerpA.set(1, 0, 0);
+    else this.tmpPerpA.normalize();
+    this.tmpPerpB.crossVectors(this.tmpDir, this.tmpPerpA).normalize();
+
+    const spread = (0.085 + heat * 0.05) * Math.min(1, len / 4);
+    const pos = slot.arcPositions;
+    const stripB = ARC_POINTS * 6;
+    for (let i = 0; i < ARC_POINTS; i++) {
+      const t = i / ARC_SEGMENTS;
+      const envelope = Math.sin(t * Math.PI);
+      const oa = A[i] * spread * envelope;
+      const ob = B[i] * spread * envelope;
+      this.tmpPoint
+        .copy(this.tmpStart)
+        .addScaledVector(this.tmpDir, t * len)
+        .addScaledVector(this.tmpPerpA, oa)
+        .addScaledVector(this.tmpPerpB, ob);
+      const w = (0.022 + 0.018 * envelope) * (1 + heat * 0.6);
+      const px = this.tmpPoint.x;
+      const py = this.tmpPoint.y;
+      const pz = this.tmpPoint.z;
+      const ia = i * 6;
+      // Strip A extrudes along perpB, strip B along perpA: readable from any camera angle.
+      pos[ia + 0] = px - this.tmpPerpB.x * w;
+      pos[ia + 1] = py - this.tmpPerpB.y * w;
+      pos[ia + 2] = pz - this.tmpPerpB.z * w;
+      pos[ia + 3] = px + this.tmpPerpB.x * w;
+      pos[ia + 4] = py + this.tmpPerpB.y * w;
+      pos[ia + 5] = pz + this.tmpPerpB.z * w;
+      const ib = stripB + i * 6;
+      pos[ib + 0] = px - this.tmpPerpA.x * w;
+      pos[ib + 1] = py - this.tmpPerpA.y * w;
+      pos[ib + 2] = pz - this.tmpPerpA.z * w;
+      pos[ib + 3] = px + this.tmpPerpA.x * w;
+      pos[ib + 4] = py + this.tmpPerpA.y * w;
+      pos[ib + 5] = pz + this.tmpPerpA.z * w;
+    }
+    slot.arcPositionAttr.needsUpdate = true;
+    slot.arcMat.uniforms.uAlpha.value = gate;
+    slot.arcMat.uniforms.uHeat.value = heat;
+  }
+
   private allocateLaserSlot(): LaserTelegraphSlot {
     const group = new THREE.Group();
     group.visible = false;
 
+    // a) Main tapered targeting beam: crisp ink silhouette -> crimson -> ember shell, amber core,
+    //    HDR only on the core filament once the lock spikes.
     const beamMat = this.trackMat(
       new THREE.ShaderMaterial({
         transparent: true,
@@ -636,11 +852,13 @@ export class EnemyVisualPool {
           uniform float uTime;
           void main() {
             float face = max(0.0,dot(normalize(vNormalV+vec3(1e-5)),normalize(vView+vec3(1e-5))));
-            float pulse = 0.5+0.5*cos(vUv.y*38.0-uTime*16.0);
-            float core = smoothstep(0.60,0.88,face);
-            float lock = smoothstep(0.65,0.98,uProgress);
-            vec3 shell = mix(ink,ember,smoothstep(0.14,0.52,face));
-            vec3 filament = mix(amber,vec3(3.4,2.4,1.2),lock);
+            float lock = smoothstep(0.65,0.88,uProgress);
+            float heat = smoothstep(0.88,0.98,uProgress);
+            float pulse = 0.5+0.5*cos(vUv.y*38.0-uTime*(16.0+heat*18.0));
+            float core = smoothstep(0.62,0.90,face);
+            vec3 shell = mix(ink,crimson,smoothstep(0.10,0.30,face));
+            shell = mix(shell,ember,smoothstep(0.30,0.60,face)*(0.45+0.55*lock));
+            vec3 filament = mix(amber,lockHot,heat);
             gl_FragColor = vec4(mix(shell,filament,core*(0.78+0.22*pulse)),0.85+0.15*lock);
           }
         `,
@@ -651,6 +869,207 @@ export class EnemyVisualPool {
     beamMesh.renderOrder = 6;
     group.add(beamMesh);
 
+    // b) Twisting double-helix energy wrap, scrolling toward the target and tightening on lock.
+    const helixMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.NormalBlending,
+        uniforms: {
+          uProgress: { value: 0 },
+          uTime: { value: 0 },
+          uLen: { value: 1 },
+          uPinch: { value: 0 },
+        },
+        vertexShader: /* glsl */ `
+          uniform float uProgress, uTime, uLen, uPinch;
+          varying vec2 vRib;
+          void main() {
+            float t = position.x;
+            float side = position.y;
+            float strand = position.z;
+            float turns = max(2.0, uLen*1.3);
+            float tighten = mix(1.0, 0.42, smoothstep(0.25, 1.0, uProgress)) * (1.0 - 0.3*uPinch);
+            float radius = 0.17 * tighten * mix(1.0, 0.6, t);
+            // Constant-phase points travel toward +t (the reticle) as time advances.
+            float ang = 6.2831853*(t*turns - uTime*(1.1 + uProgress*1.6)) + strand*3.14159265;
+            vec3 p = vec3(cos(ang)*radius, t*uLen + side*0.032, sin(ang)*radius);
+            vRib = vec2(t, side);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          ${engravings}
+          uniform float uProgress, uTime, uLen;
+          varying vec2 vRib;
+          void main() {
+            float s = abs(vRib.y);
+            float inkEdge = smoothstep(0.50, 0.80, s);
+            float dash = fract(vRib.x*uLen*1.8 - uTime*(3.2 + uProgress*3.0));
+            float litDash = smoothstep(0.0, 0.10, dash)*(1.0 - smoothstep(0.50, 0.72, dash));
+            float ends = smoothstep(0.0, 0.07, vRib.x)*(1.0 - smoothstep(0.86, 1.0, vRib.x));
+            float heat = smoothstep(0.88, 0.98, uProgress);
+            vec3 col = mix(crimson, mix(amber, lockHot*0.8, heat), litDash);
+            col = mix(col, ink, inkEdge);
+            float vis = smoothstep(0.06, 0.28, uProgress);
+            float alpha = ends*vis*mix(0.5, 0.95, max(litDash, inkEdge));
+            if (alpha < 0.01) discard;
+            gl_FragColor = vec4(col, alpha);
+          }
+        `,
+      }),
+    );
+    const helixMesh = new THREE.Mesh(this.laserHelixGeo, helixMat);
+    helixMesh.frustumCulled = false;
+    helixMesh.renderOrder = 6;
+    group.add(helixMesh);
+
+    // c) Eye-socket plasma core + rotating SDF reticle (billboard).
+    const eyeMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.NormalBlending,
+        uniforms: {
+          uSize: { value: 0.5 },
+          uSwell: { value: 0 },
+          uPinch: { value: 0 },
+          uHeat: { value: 0 },
+          uTime: { value: 0 },
+          uVis: { value: 0 },
+        },
+        vertexShader: /* glsl */ `
+          uniform float uSize;
+          varying vec2 vP;
+          void main() {
+            vP = position.xy*2.0;
+            vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+            mv.xy += position.xy*uSize;
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          ${engravings}
+          uniform float uSwell, uPinch, uHeat, uTime, uVis;
+          varying vec2 vP;
+          float band(float d, float w, float aa) {
+            return 1.0 - smoothstep(w-aa, w+aa, d);
+          }
+          void main() {
+            float r = length(vP);
+            float aa = max(fwidth(r)*0.8, 0.0015);
+            if (r > 1.0) discard;
+            float ang = atan(vP.y, abs(vP.x) < 0.00001 ? 0.00001 : vP.x);
+            // Plasma core with swirling turbulence; whitens to HDR only during the spike.
+            float coreR = 0.30 + 0.04*uSwell - 0.06*uPinch;
+            float core = band(r, coreR, aa);
+            float coreRim = band(abs(r-coreR-0.035), 0.03, aa);
+            float swirl = 0.5 + 0.5*sin(ang*5.0 + r*14.0 - uTime*9.0);
+            vec3 coreCol = mix(mix(ember, amber, 0.25 + 0.55*swirl), lockHot, uHeat);
+            // Rotating three-gap reticle ring with inward lock ticks; contracts on the pinch.
+            float ringR = 0.78 - 0.2*uPinch + 0.08*uHeat;
+            float seg = fract((ang - uTime*(2.4 + uHeat*5.0))*0.47746483);
+            float gaps = smoothstep(0.0, 0.04, seg)*(1.0 - smoothstep(0.80, 0.84, seg));
+            float ringFace = band(abs(r-ringR), 0.035, aa)*gaps;
+            float ringInk = band(abs(r-ringR), 0.075, aa)*gaps;
+            float tickArc = abs(seg-0.92)*2.0943951*r;
+            float tick = band(tickArc, 0.03, aa)*band(abs(r-(ringR-0.15)), 0.06, aa);
+            float tickInk = band(tickArc, 0.06, aa)*band(abs(r-(ringR-0.15)), 0.09, aa);
+            float halo = exp(-r*3.2)*0.38*uSwell;
+
+            vec3 col = ember*0.7;
+            float a = halo;
+            col = mix(col, ink, max(ringInk, tickInk));
+            a = max(a, max(ringInk, tickInk)*0.9);
+            vec3 ringCol = mix(ember, mix(amber, lockHot*0.75, uHeat), 0.35 + 0.65*uSwell);
+            col = mix(col, ringCol, max(ringFace, tick));
+            a = max(a, max(ringFace, tick));
+            col = mix(col, ink, coreRim);
+            a = max(a, coreRim*0.92);
+            col = mix(col, coreCol, core);
+            a = max(a, core);
+            gl_FragColor = vec4(col, a*uVis);
+          }
+        `,
+      }),
+    );
+    const eyeMesh = new THREE.Mesh(this.laserEyeGeo, eyeMat);
+    eyeMesh.frustumCulled = false;
+    eyeMesh.renderOrder = 7;
+    group.add(eyeMesh);
+
+    // d) Fractal discharge arc: per-slot dynamic world-space strip (identity transform).
+    const arcVerts = ARC_POINTS * 2 * 2;
+    const arcPositions = new Float32Array(arcVerts * 3);
+    const arcCoords = new Float32Array(arcVerts * 2);
+    const arcIndices: number[] = [];
+    for (let strip = 0; strip < 2; strip++) {
+      const base = strip * ARC_POINTS * 2;
+      for (let i = 0; i < ARC_POINTS; i++) {
+        const t = i / ARC_SEGMENTS;
+        const v = (base + i * 2) * 2;
+        arcCoords[v + 0] = t;
+        arcCoords[v + 1] = -1;
+        arcCoords[v + 2] = t;
+        arcCoords[v + 3] = 1;
+        if (i < ARC_SEGMENTS) {
+          const a = base + i * 2;
+          arcIndices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+        }
+      }
+    }
+    const arcGeo = this.trackGeo(new THREE.BufferGeometry());
+    const arcPositionAttr = new THREE.BufferAttribute(arcPositions, 3).setUsage(THREE.DynamicDrawUsage);
+    arcGeo.setAttribute('position', arcPositionAttr);
+    arcGeo.setAttribute('aArc', new THREE.BufferAttribute(arcCoords, 2));
+    arcGeo.setIndex(arcIndices);
+    const arcMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.NormalBlending,
+        uniforms: {
+          uAlpha: { value: 0 },
+          uHeat: { value: 0 },
+        },
+        vertexShader: /* glsl */ `
+          attribute vec2 aArc;
+          varying vec2 vArc;
+          void main() {
+            vArc = aArc;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          ${engravings}
+          uniform float uAlpha, uHeat;
+          varying vec2 vArc;
+          void main() {
+            float s = abs(vArc.y);
+            float core = 1.0 - smoothstep(0.16, 0.40, s);
+            float body = 1.0 - smoothstep(0.55, 0.95, s);
+            float ends = smoothstep(0.0, 0.05, vArc.x)*(1.0 - smoothstep(0.95, 1.0, vArc.x));
+            vec3 col = mix(ink, ember, body);
+            col = mix(col, mix(amber, lockHot*0.85, uHeat), core);
+            float alpha = uAlpha*ends*(1.0 - smoothstep(0.85, 1.0, s));
+            if (alpha < 0.01) discard;
+            gl_FragColor = vec4(col, alpha);
+          }
+        `,
+      }),
+    );
+    const arcMesh = new THREE.Mesh(arcGeo, arcMat);
+    arcMesh.frustumCulled = false;
+    arcMesh.matrixAutoUpdate = false;
+    arcMesh.renderOrder = 7;
+    arcMesh.visible = false;
+    group.add(arcMesh);
+
+    // e) Ground lock-on reticle: converging corner brackets, progress ring, and an inner
+    //    spinning malice lock triangle that snaps still and hot right before firing.
     const reticleMat = this.trackMat(
       new THREE.ShaderMaterial({
         transparent: true,
@@ -668,17 +1087,43 @@ export class EnemyVisualPool {
           varying vec2 vXZ;
           uniform float uProgress;
           uniform float uTime;
+          float sdTri(vec2 p, float r) {
+            const float k = 1.7320508;
+            p.x = abs(p.x) - r;
+            p.y = p.y + r/k;
+            if (p.x + k*p.y > 0.0) p = vec2(p.x - k*p.y, -k*p.x - p.y)*0.5;
+            p.x -= clamp(p.x, -2.0*r, 0.0);
+            return -length(p)*sign(p.y);
+          }
           void main() {
             float r = length(vXZ);
             if (r > 1.0) discard;
-            float a = uTime*0.68 + uProgress*0.45;
+            float snap = smoothstep(0.86, 0.92, uProgress);
+            float heat = smoothstep(0.88, 1.0, uProgress);
+            // Brackets have 4-fold symmetry, so mod(PI/2) lets the snap settle in <= 90 degrees.
+            float a = mod(uTime*0.68, 1.5707963)*(1.0-snap);
             vec2 p = abs(mat2(cos(a),sin(a),-sin(a),cos(a))*vXZ);
-            float size = mix(0.67,0.39,uProgress);
+            float size = mix(0.86, 0.40, smoothstep(0.0, 0.88, uProgress))*(1.0 - 0.06*snap);
             float bracket = max(abs(max(p.x,p.y)-size),size*0.58-min(p.x,p.y));
+            // Inner malice triangle: 3-fold symmetry spin, freezes pointing on snap.
+            float ta = mod(uTime*2.6, 2.0943951)*(1.0-snap);
+            vec2 tq = mat2(cos(ta),sin(ta),-sin(ta),cos(ta))*vXZ;
+            float triR = mix(0.30, 0.19, uProgress);
+            float tri = abs(sdTri(tq, triR));
             float center = abs(vXZ.x)+abs(vXZ.y);
-            float backing = max(inside(bracket-0.084),inside(center-0.15));
-            float face = max(inside(bracket-0.033),inside(center-0.068));
-            gl_FragColor = vec4(mix(ink,mix(ember,amber,uProgress),face),backing);
+            // Lock progress ring fills clockwise as the charge builds.
+            float ang = polarAngle(vXZ);
+            float fill = inside(ang*0.15915494+0.5-uProgress);
+            float ringD = abs(r-0.95);
+            float backing = max(max(inside(bracket-0.084), inside(tri-0.05)), max(inside(center-0.09), inside(ringD-0.035)*0.9));
+            float face = max(inside(bracket-0.033), inside(center-0.045));
+            float triFace = inside(tri-0.018);
+            float ringFace = inside(ringD-0.012)*fill;
+            vec3 col = ink;
+            col = mix(col, mix(ember, amber, uProgress), face);
+            col = mix(col, mix(ember, mix(amber, lockHot, heat), snap), triFace);
+            col = mix(col, mix(ember, amber, uProgress), ringFace);
+            gl_FragColor = vec4(col, backing);
           }
         `,
       }),
@@ -688,7 +1133,21 @@ export class EnemyVisualPool {
     group.add(reticleMesh);
 
     this.telegraphGroup.add(group);
-    const slot = { group, beamMesh, beamMat, reticleMesh, reticleMat };
+    const slot: LaserTelegraphSlot = {
+      group,
+      beamMesh,
+      beamMat,
+      reticleMesh,
+      reticleMat,
+      helixMesh,
+      helixMat,
+      eyeMesh,
+      eyeMat,
+      arcMesh,
+      arcMat,
+      arcPositions,
+      arcPositionAttr,
+    };
     this.laserPool.push(slot);
     return slot;
   }
@@ -726,12 +1185,25 @@ export class EnemyVisualPool {
             float width = mix(0.34,0.47,along)*(1.0-smoothstep(0.78,1.0,along));
             float d = x-width;
             float outline = inside(d);
+            // Crisp dark-ink contour + soft outer ink halo so the lane reads with bloom off.
+            float halo = inside(d-0.035)*(1.0-outline);
+            float inkEdge = inside(abs(d+0.018)-0.018);
             float rail = inside(abs(d+0.079)-0.027);
-            float wave = abs(fract(along*4.6+x*1.30-uTime*(1.9+vProgress))-0.5);
-            float arrows = inside(wave-0.095)*inside(d+0.14);
+            // Velocity chevrons: apex points at the target, speed ramps with the charge.
+            float speed = 1.9 + vProgress*2.6;
+            float wave = abs(fract(along*4.6+x*1.30-uTime*speed)-0.5);
+            float arrowsBack = inside(wave-0.16)*inside(d+0.10);
+            float arrows = inside(wave-0.085)*inside(d+0.14);
+            float heat = smoothstep(0.80,1.0,vProgress);
+            float lead = smoothstep(0.35,1.0,along);
+            vec3 chevron = mix(ember, amber, 0.45+0.55*lead)*mix(1.0, 1.28, heat*lead);
             vec3 col = mix(ink,ember,rail);
-            col = mix(col,amber,arrows);
-            gl_FragColor = vec4(col,outline*max(0.28+vProgress*0.15,max(inside(-d-0.105),arrows)*0.95));
+            col = mix(col,ink,max(inkEdge,arrowsBack*(1.0-arrows)));
+            col = mix(col,chevron,arrows);
+            float fill = 0.28+vProgress*0.15;
+            float a = outline*max(fill,max(max(inkEdge*0.95,rail*0.9),max(arrowsBack*0.88,arrows*0.97)));
+            a = max(a, halo*0.42);
+            gl_FragColor = vec4(col,a);
           }
         `,
       }),
@@ -775,15 +1247,28 @@ export class EnemyVisualPool {
             float d = across-width;
             float gate = inside(0.22-along)*inside(along-0.985)*(uFan<0.5 ? 1.0 : step(abs(spoke),3.0));
             float lane = inside(d)*gate;
+            // Crisp ink halo just outside each lane keeps silhouettes legible without bloom.
+            float halo = inside(d-0.014)*gate*(1.0-lane);
             float rail = inside(abs(d+0.012)-0.005)*gate;
-            float wave = abs(fract(along*4.8 + across*6.8-uTime*1.42)-0.5);
+            // Outward velocity chevrons, faster and brighter toward the release.
+            float speed = 1.42 + uProgress*1.9;
+            float wave = abs(fract(along*4.8 + across*6.8-uTime*speed)-0.5);
             float ticks = inside(wave-0.11)*inside(d+0.015)*gate;
+            float ticksBack = inside(wave-0.17)*inside(d+0.004)*gate*(1.0-ticks);
+            // Bright spearhead contour where the lane tapers to its point.
+            float tip = inside(abs(d+0.004)-0.004)*smoothstep(0.80,0.86,along)*gate;
             float diamond = abs(vXZ.x)+abs(vXZ.y);
             float base = inside(abs(diamond-0.24)-0.042);
             float sigil = inside(abs(diamond-0.24)-0.011);
+            float heat = smoothstep(0.82,1.0,uProgress);
+            vec3 hot = amber*mix(1.0,1.26,heat);
             vec3 color = mix(ink,ember,max(rail,sigil));
-            color = mix(color,amber,ticks*(0.72+0.28*uProgress));
-            gl_FragColor = vec4(color,max(base*0.93,lane*(0.68+0.30*max(rail,ticks))));
+            color = mix(color,ink,ticksBack);
+            color = mix(color,hot,ticks*(0.72+0.28*uProgress));
+            color = mix(color,hot,tip);
+            float alpha = max(base*0.93,lane*(0.68+0.30*max(max(rail,ticks),max(ticksBack,tip))));
+            alpha = max(alpha, halo*0.45);
+            gl_FragColor = vec4(color,alpha);
           }
         `,
       }),

@@ -1,3 +1,4 @@
+import { DEPTH_FADE_GLSL, makeDepthUniforms, type DepthSharedUniforms } from './DepthShared';
 import * as THREE from 'three';
 import type { ProceduralVfxTextures } from './ProceduralVfxTextures';
 
@@ -40,12 +41,15 @@ export function setHexColor(target: THREE.Color, hex: string): THREE.Color {
 const FLOW_GLSL = /* glsl */ `
   uniform sampler2D uNoise;
   uniform sampler2D uFlow;
-  float flowingNoise(vec2 uv, float time) {
+  vec4 flowingInk(vec2 uv, float time) {
     vec2 velocity = (texture2D(uFlow, uv * 0.5).rg * 2.0 - 1.0) * 0.32;
     float phase = fract(time);
     float other = fract(time + 0.5);
-    return mix(texture2D(uNoise, uv - velocity * phase).r,
-               texture2D(uNoise, uv - velocity * other).r, abs(2.0 * phase - 1.0));
+    return mix(texture2D(uNoise, uv - velocity * phase),
+               texture2D(uNoise, uv - velocity * other), abs(2.0 * phase - 1.0));
+  }
+  float flowingNoise(vec2 uv, float time) {
+    return flowingInk(uv, time).r;
   }
 `;
 
@@ -346,6 +350,78 @@ export function createRuneLanternCrystalGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+export function createCupolaWaveGeometry(segments = 48): THREE.BufferGeometry {
+  const profile = [
+    new THREE.Vector2(1.09, 0), new THREE.Vector2(0.99, 0.09),
+    new THREE.Vector2(0.86, 0.29), new THREE.Vector2(0.78, 0.56),
+    new THREE.Vector2(0.79, 0.82), new THREE.Vector2(0.86, 0.98),
+    new THREE.Vector2(0.94, 1.02), new THREE.Vector2(0.98, 0.93),
+  ];
+  return new THREE.LatheGeometry(profile, segments);
+}
+
+export function createFractureMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: `
+      varying vec3 vFacet;
+      varying vec3 vEye;
+      varying vec3 vPigment;
+      void main() {
+        vec3 scale2 = vec3(dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz),
+                           dot(instanceMatrix[1].xyz, instanceMatrix[1].xyz),
+                           dot(instanceMatrix[2].xyz, instanceMatrix[2].xyz));
+        vFacet = normalMatrix * mat3(instanceMatrix) * (normal / max(vec3(0.0001), scale2));
+        vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        vEye = -mv.xyz;
+        vPigment = instanceColor;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec3 vFacet;
+      varying vec3 vEye;
+      varying vec3 vPigment;
+      void main() {
+        vec3 n = normalize(vFacet + vec3(1e-5));
+        float facing = abs(dot(n, normalize(vEye + vec3(1e-5))));
+        float band = step(0.06, dot(n, vec3(-0.45, 0.8, 0.39)));
+        float rim = 1.0 - smoothstep(0.06, 0.26, facing);
+        float crystal = step(0.45, vPigment.g);
+        vec3 stone = vec3(0.036, 0.034, 0.049) + vPigment * (0.035 + crystal * 0.26);
+        vec3 lit = stone + vPigment * band * (0.18 + crystal * 0.39);
+        gl_FragColor = vec4(mix(lit, vPigment * 2.45, rim), 1.0);
+      }`,
+  });
+}
+
+export function createBeamHelixGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(1, 1, 1, 40);
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const t = pos.getY(i) + 0.5;
+    const theta = t * Math.PI * 4.5;
+    const radius = 0.06 + Math.sin(t * Math.PI) * 0.26;
+    const y = t * 4.3 - 1.45 + pos.getX(i) * 0.18;
+    pos.setXYZ(i, radius * Math.cos(theta), y, radius * Math.sin(theta));
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Uneven bevels and a pointed crown catch light as a slab tumbles. */
+export function createDebrisChunkGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.LatheGeometry([
+    new THREE.Vector2(0, -0.5), new THREE.Vector2(0.39, -0.42),
+    new THREE.Vector2(0.54, -0.20), new THREE.Vector2(0.47, 0.24),
+    new THREE.Vector2(0.27, 0.43), new THREE.Vector2(0, 0.66),
+  ], 5);
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    pos.setX(i, pos.getX(i) * (1 + pos.getZ(i) * 0.36) + y * 0.23);
+  }
+  return toFaceted(geo);
+}
+
 /** Open cylinder band (radius 1, height 1, base at y=0) for gust wave walls. */
 export function createGustWallGeometry(segs = 48): THREE.BufferGeometry {
   const geo = new THREE.CylinderGeometry(1, 1.06, 1, segs, 1, true);
@@ -380,6 +456,7 @@ export function createBillboardQuadGeometry(
     geo.setAttribute(name, attr);
   }
   geo.instanceCount = 0;
+  base.dispose();
   return geo;
 }
 
@@ -455,18 +532,19 @@ export function createWindSlashMaterial(
 
         float leadEdge = smoothstep(0.7, 0.95, vUv.y) * (1.0 - smoothstep(0.95, 1.0, vUv.y));
         float bodyBand = smoothstep(innerEdge, innerEdge + 0.25, vUv.y) * (1.0 - smoothstep(0.88, 1.0, vUv.y));
-        float wisp = flowingNoise(vec2(vUv.x * 1.5 - uTime * 0.32, vUv.y * 3.2), uTime * 0.6);
+        vec4 ink = flowingInk(vec2(vUv.x * 1.5 - uTime * 0.32, vUv.y * 2.2), uTime * 0.6);
+        float wisp = ink.g * (0.25 + 0.75 * ink.b);
         float wispStreaks = smoothstep(0.40, 0.66, wisp) * smoothstep(innerEdge * 0.6, 0.65, vUv.y) * 0.55;
         float head = uHead < 0.0 ? 0.0 : exp(-abs(vUv.x - uHead) * 7.0);
 
         // Saturated body stays below the bloom threshold; only the leading edge goes HDR.
         vec3 body = mix(uRimColor, uBodyColor, smoothstep(0.2, 0.7, vUv.y)) * 0.8;
-        vec3 edge = mix(uBodyColor, uCoreColor, 0.55 + 0.45 * head) * max(0.0, uIntensity);
+        vec3 edge = mix(uBodyColor, uCoreColor, 0.55 + 0.45 * head) * clamp(uIntensity, 0.0, 3.8);
         vec3 col = mix(body, edge, clamp(leadEdge * 1.25, 0.0, 1.0));
 
         float alpha = (leadEdge * 1.0 + bodyBand * (0.32 + 0.3 * wisp) + wispStreaks * 0.7) * tipFade * uOpacity * (0.8 + 0.4 * head);
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+        gl_FragColor = vec4(min(col, vec3(3.8)), clamp(alpha, 0.0, 1.0));
       }
     `,
   });
@@ -513,12 +591,12 @@ export function createSlashBackingMaterial(darkHex: string): THREE.ShaderMateria
   });
 }
 
-export function createExplosionDomeMaterial(textures: ProceduralVfxTextures): THREE.ShaderMaterial {
+export function createExplosionDomeMaterial(textures: ProceduralVfxTextures, depthShared?: DepthSharedUniforms | null): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    uniforms: {
+    uniforms: { ...makeDepthUniforms(depthShared),
       ...flowUniforms(textures),
       uHotColor: { value: new THREE.Color('#fff7cc') },
       uMidColor: { value: new THREE.Color('#ff6b1a') },
@@ -554,6 +632,7 @@ export function createExplosionDomeMaterial(textures: ProceduralVfxTextures): TH
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DEPTH_FADE_GLSL}
       varying vec2 vUv;
       varying vec3 vNormalV;
       varying vec3 vViewDir;
@@ -575,11 +654,13 @@ export function createExplosionDomeMaterial(textures: ProceduralVfxTextures): TH
         float ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
 
         vec2 uv = vec2(vUv.x * 4.0, vObjPos.y * 1.2 - prog * 0.5) + fract(uSeed);
-        float cell = flowingNoise(uv, prog * 1.3);
+        vec4 ink = flowingInk(uv, prog * 1.3);
+        float cell = ink.r + ink.a * 0.16;
+        float contactRim = (1.0 - smoothstep(0.0, 0.60, getSceneDepthDiff())) * step(0.5, uHasDepth);
         float density = cell * 1.16 + ndotv * 0.27;
 
         float threshold = smoothstep(0.18, 0.98, prog) * 1.08;
-        if (density < threshold) discard;
+        if (density + contactRim * 0.16 < threshold) discard;
 
         // Crisp 3-step thermal ramp: dark smoke rim -> fiery orange-crimson body -> white-hot HDR core
         // (the core is the camera-facing centre of the dome, so the silhouette stays fiery/dark)
@@ -588,7 +669,7 @@ export function createExplosionDomeMaterial(textures: ProceduralVfxTextures): TH
         float hotMask = step(0.2, edgeDist) * core;
         float midMask = step(0.06, edgeDist) * (1.0 - smoothstep(0.5, 0.95, prog));
 
-        float boost = clamp(uHotBoost, 0.0, 4.0);
+        float boost = clamp(uHotBoost, 0.0, 3.8);
         vec3 col = uDarkColor;
         col = mix(col, uMidColor, midMask);
         col = mix(col, uMidColor * 1.25 + vec3(0.12, 0.04, 0.0), step(0.5, ndotv) * midMask * 0.6);
@@ -599,7 +680,8 @@ export function createExplosionDomeMaterial(textures: ProceduralVfxTextures): TH
         col += uMidColor * cutGlow * (1.0 - prog * 0.8) * (0.5 + 0.3 * boost);
 
         float baseFade = smoothstep(0.005, 0.28, vGroundClearance);
-        gl_FragColor = vec4(col, clamp(baseFade * (1.0 - prog * 0.35), 0.0, 1.0));
+        col = mix(col, uHotColor * 2.55, max(contactRim, ink.a * ink.a * (1.0 - prog) * 0.72));
+        gl_FragColor = vec4(min(vec3(3.8), col), clamp(max(baseFade, contactRim) * (1.0 - prog * 0.35), 0.0, 1.0));
       }
     `,
   });
@@ -669,11 +751,11 @@ export function createCelSmokePuffMaterial(): THREE.ShaderMaterial {
  * iCore/iMid/iDark palette. style 0 = spirit defeat smoke (warm sun rim),
  * style 1 = dark-rimmed explosion smoke with an early HDR ember glow.
  */
-export function createInstancedSmokeMaterial(textures: ProceduralVfxTextures): THREE.ShaderMaterial {
+export function createInstancedSmokeMaterial(textures: ProceduralVfxTextures, depthShared?: DepthSharedUniforms | null): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    uniforms: { ...flowUniforms(textures), uPuff: { value: textures.smokePuffTex } },
+    uniforms: { ...makeDepthUniforms(depthShared), ...flowUniforms(textures), uPuff: { value: textures.smokePuffTex } },
     vertexShader: /* glsl */ `
       attribute vec4 iSmoke;
       attribute vec3 iCore;
@@ -706,6 +788,7 @@ export function createInstancedSmokeMaterial(textures: ProceduralVfxTextures): T
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DEPTH_FADE_GLSL}
       varying vec3 vNormalV;
       varying vec3 vViewDir;
       varying vec3 vPos;
@@ -727,7 +810,7 @@ export function createInstancedSmokeMaterial(textures: ProceduralVfxTextures): T
         vec2 uv = vPos.xy + 0.43 * vPos.z + fract(seed);
         vec4 puff = texture2D(uPuff, n.xy * 0.44 + 0.5);
         float spiral = flowingNoise(uv, prog * 0.95);
-        float density = ndotv * 0.48 + spiral * 0.67 + puff.r * 0.1;
+        float density = ndotv * 0.48 + spiral * 0.48 + puff.g * 0.14 + puff.b * 0.19;
         // Spirit smoke dissipates sooner (wispy), blast smoke lingers as solid billows
         float cut = vSmoke.z < 0.5 ? smoothstep(0.02, 0.85, prog) * 1.12 : smoothstep(0.15, 0.98, prog) * 1.06;
         if (density < cut) discard;
@@ -735,7 +818,7 @@ export function createInstancedSmokeMaterial(textures: ProceduralVfxTextures): T
         float rim = (1.0 - smoothstep(0.18, 0.55, ndotv));
         // Top-lit cel bands (sun from above) broken up by the spiral curl -> billows, not spheres
         float up = n.y;
-        float lit = step(0.0, up * 0.85 + (spiral - 0.5) * 0.7);
+        float lit = step(0.0, (puff.r - 0.48) * 1.4 + up * 0.45 + (spiral - 0.5) * 0.7);
         float crest = step(0.5, up + (spiral - 0.5) * 0.3);
         float early = 1.0 - smoothstep(0.0, 0.2, prog);
         vec3 col = mix(vDark, vMid, lit);
@@ -746,7 +829,7 @@ export function createInstancedSmokeMaterial(textures: ProceduralVfxTextures): T
           col = mix(col, vCore * 1.7, early * lit * 0.9);
           col = mix(col, vDark * 0.5, rim * (1.0 - lit) * 0.85);
         }
-        gl_FragColor = vec4(max(col, vec3(0.0)), clamp(smoothstep(0.0, 0.24, vHeight) * mix(0.27, 1.0, puff.a) * smoothstep(0.0, 0.085, density - cut), 0.0, 1.0));
+        gl_FragColor = vec4(max(col, vec3(0.0)), clamp(smoothstep(0.0, 0.75, getSceneDepthDiff()) * smoothstep(0.0, 0.24, vHeight) * mix(0.27, 1.0, puff.a) * smoothstep(0.0, 0.085, density - cut), 0.0, 1.0));
       }
     `,
   });
@@ -893,32 +976,36 @@ export function createGroundDecalMaterial(): THREE.ShaderMaterial {
           float fade = 1.0 - smoothstep(0.35, 1.0, prog);
           float alpha = (outer * 0.9 + inner * 0.75 + star * 0.65) * fade;
           if (alpha < 0.01) discard;
-          gl_FragColor = vec4(uGlowColor * max(0.0, uIntensity), clamp(alpha, 0.0, 1.0));
+          gl_FragColor = vec4(uGlowColor * clamp(uIntensity, 0.0, 3.8), clamp(alpha, 0.0, 1.0));
         } else {
           // Painterly blast scorch mark + cooling ember cracks
           float jagged = 0.84 + 0.14 * sin(ang * 9.0) + 0.08 * cos(ang * 15.0);
           float mask = 1.0 - smoothstep(jagged * 0.55, jagged, r);
-          float cracks = smoothstep(0.82, 0.97, sin(ang * 13.0 + r * 9.0) * 0.5 + 0.5) * step(0.15, r) * step(r, jagged * 0.7);
-          float emberRim = (smoothstep(jagged * 0.5, jagged * 0.62, r) * (1.0 - smoothstep(jagged * 0.66, jagged * 0.8, r)) + cracks * 0.8) * mask
+          float kink = abs(fract(r * 4.2 + sin(ang * 3.0)) - 0.5);
+          float cleft = abs(sin(ang * 4.0 + kink * 1.6 + r * 1.4)) * r;
+          float branch = abs(sin(ang * 4.0 - kink * 2.5)) * r;
+          float cracks = (1.0 - smoothstep(0.006, 0.023, min(cleft, branch + 0.012)))
+                       * smoothstep(0.06, 0.18, r) * (1.0 - smoothstep(0.55, jagged, r));
+          float emberRim = (smoothstep(jagged * 0.5, jagged * 0.62, r) * (1.0 - smoothstep(jagged * 0.66, jagged * 0.8, r)) + cracks * 2.6) * mask
                          * (1.0 - smoothstep(0.0, 0.42, prog));
           float fade = 1.0 - smoothstep(0.55, 1.0, prog);
-          vec3 col = mix(uColor, uGlowColor * max(0.0, uIntensity), clamp(emberRim * 0.85, 0.0, 1.0));
+          vec3 col = mix(uColor, uGlowColor * clamp(uIntensity, 0.0, 3.8), clamp(emberRim * 0.85, 0.0, 1.0));
           float alpha = mask * 0.68 * fade;
           if (alpha < 0.01) discard;
-          gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+          gl_FragColor = vec4(min(col, vec3(3.8)), clamp(alpha, 0.0, 1.0));
         }
       }
     `,
   });
 }
 
-export function createLightPillarMaterial(): THREE.ShaderMaterial {
+export function createLightPillarMaterial(depthShared?: DepthSharedUniforms | null): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
     blending: THREE.NormalBlending,
-    uniforms: {
+    uniforms: { ...makeDepthUniforms(depthShared),
       uColor: { value: new THREE.Color('#ffe680') },
       uCoreColor: { value: new THREE.Color('#ffffff') },
       uProgress: { value: 0 },
@@ -937,6 +1024,7 @@ export function createLightPillarMaterial(): THREE.ShaderMaterial {
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DEPTH_FADE_GLSL}
       varying vec2 vUv;
       varying vec2 vFromAnchor;
       uniform vec3 uColor;
@@ -964,10 +1052,12 @@ export function createLightPillarMaterial(): THREE.ShaderMaterial {
         vec2 spine = viewMatrix[1].xy * 2.2;
         float along = clamp(dot(vFromAnchor, spine) / max(0.0001, dot(spine, spine)), 0.0, 1.0);
         float clearance = smoothstep(0.23, 0.59, length(vFromAnchor - spine * along));
-        float alpha = strip * env * clearance * smoothstep(0.0, 0.08, vUv.y)
+        float contact = (1.0 - smoothstep(0.0, 0.52, getSceneDepthDiff())) * step(0.5, uHasDepth);
+        col = mix(col, uCoreColor * 2.2, contact);
+        float alpha = max(strip, contact * 0.72) * env * mix(clearance, 1.0, contact) * max(contact, smoothstep(0.0, 0.08, vUv.y))
                     * (1.0 - smoothstep(0.73, 1.0, vUv.y)) * 0.70;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+        gl_FragColor = vec4(min(col, vec3(3.8)), clamp(alpha, 0.0, 1.0));
       }
     `,
   });
@@ -981,7 +1071,8 @@ export function createLightPillarMaterial(): THREE.ShaderMaterial {
  * 2 skyfall target sigil (param = charge 0..1, closing reticle),
  * 3 braided aura strands, 4 soft floor glow card.
  */
-export function createRuneBatchMaterial(): THREE.ShaderMaterial {
+// Socket sigils share the existing rune draw. Modes 5..10 select six cut-metal glyphs.
+export function createSdfSigilMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -1009,8 +1100,8 @@ export function createRuneBatchMaterial(): THREE.ShaderMaterial {
       float sdTri(vec2 p, float r) {
         const float k = 1.7320508;
         p.x = abs(p.x) - r;
-        p.y = p.y + r / k;
-        if (p.x + k * p.y > 0.0) p = vec2(p.x - k * p.y, -k * p.x - p.y) / 2.0;
+        p.y += r * 0.57735027;
+        if (p.x + k * p.y > 0.0) p = vec2(p.x - k * p.y, -k * p.x - p.y) * 0.5;
         p.x -= clamp(p.x, -2.0 * r, 0.0);
         return -length(p) * sign(p.y);
       }
@@ -1018,6 +1109,7 @@ export function createRuneBatchMaterial(): THREE.ShaderMaterial {
       void main() {
         vec2 p = vLocal;
         float r = length(p);
+        float fwR = fwidth(r);
         if (r > 1.0) discard;
         float ang = atan(p.y, p.x + 1e-5);
         float u = ang * 0.15915494 + 0.5;
@@ -1051,7 +1143,9 @@ export function createRuneBatchMaterial(): THREE.ShaderMaterial {
           float c = cos(phase * 6.2831853);
           float s = sin(phase * 6.2831853);
           vec2 q = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
-          float tri = (1.0 - smoothstep(0.0, 0.06, abs(sdTri(q, 0.38))));
+          float hex = max(abs(q.y), dot(abs(q), vec2(0.8660254, 0.5)));
+          float hexSeal = 1.0 - smoothstep(0.01, 0.037, abs(hex - mix(0.78, 0.30, charge)));
+          float tri = max(hexSeal, 1.0 - smoothstep(0.009, 0.032, abs(sdTri(q, 0.38))));
           float center = (1.0 - smoothstep(0.0, 0.12, r)) * charge;
           mask = outer + ticks * 0.8 + closing * (0.5 + charge) + tri * 0.7 + center * 1.5;
         } else if (mode < 3.5) {
@@ -1059,17 +1153,42 @@ export function createRuneBatchMaterial(): THREE.ShaderMaterial {
           float s1 = (1.0 - smoothstep(0.0, 0.04, abs(r - (0.8 + wave))));
           float s2 = (1.0 - smoothstep(0.0, 0.04, abs(r - (0.8 - wave))));
           mask = s1 + s2 * 0.85;
-        } else {
+        } else if (mode < 4.5) {
           mask = pow(max(0.0001, 1.0 - r), 2.0) * 0.6;
+        } else {
+          float style = mode - 5.0;
+          float a = ang + phase;
+          float sectors = 2.0 + style;
+          float tooth = abs(fract(a * 0.15915494 * sectors + 0.5) - 0.5);
+          float engraving;
+          vec2 q = vec2(cos(phase) * p.x - sin(phase) * p.y, sin(phase) * p.x + cos(phase) * p.y);
+          // A saber's hooked edge, paired return crescents, three satellite gems,
+          // a split ember, a lance head and three curled vanes share a broken seal.
+          if (style < 0.5) engraving = max(abs(q.y - 0.55 * q.x * q.x) - 0.04, abs(q.x) - 0.67);
+          else if (style < 1.5) engraving = abs(length(vec2(abs(q.x) - 0.24, q.y)) - 0.36);
+          else if (style < 2.5) {
+            float sector = mod(a + 1.0472, 2.0944) - 1.0472;
+            vec2 gem = vec2(cos(sector) * r - 0.39, sin(sector) * r);
+            engraving = abs(abs(gem.x) + abs(gem.y) - 0.17);
+          } else if (style < 3.5) engraving = min(abs(length(q * vec2(1.35, 1.0)) - 0.46),
+            max(abs(q.x - 0.1 * sin(q.y * 11.0)), abs(q.y) - 0.42));
+          else if (style < 4.5) engraving = abs(sdTri(q, 0.31));
+          else engraving = max(abs(sin(a * 1.5 + r * 2.15)) * r, max(0.14 - r, r - 0.66));
+          float stroke = max(0.025, fwR * 0.8);
+          float crest = 1.0 - smoothstep(stroke, stroke * 2.0, engraving);
+          float brokenHalo = (1.0 - smoothstep(stroke, stroke * 2.0, abs(r - 0.82))) * step(0.10, tooth);
+          mask = max(crest, brokenHalo);
         }
 
         float a = mask * vRune.w;
         if (a < 0.004) discard;
-        gl_FragColor = vec4(max(vColor, vec3(0.0)), clamp(a, 0.0, 1.0));
+        gl_FragColor = vec4(clamp(vColor, vec3(0.0), vec3(3.8)), clamp(a, 0.0, 1.0));
       }
     `,
   });
 }
+
+export const createRuneBatchMaterial = createSdfSigilMaterial;
 
 /**
  * Camera-facing additive billboard glints (single draw call). Per-instance:
@@ -1077,11 +1196,11 @@ export function createRuneBatchMaterial(): THREE.ShaderMaterial {
  * shape 0 radial flash, 1 four-point star glint, 2 thin ring, 3 Sheikah rune
  * glyph, 4 ember dot, 5 wind leaf sliver.
  */
-export function createGlintBatchMaterial(textures: ProceduralVfxTextures): THREE.ShaderMaterial {
+export function createGlintBatchMaterial(textures: ProceduralVfxTextures, depthShared?: DepthSharedUniforms | null): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    uniforms: { uStar: { value: textures.starGlintTex } },
+    uniforms: { ...makeDepthUniforms(depthShared), uStar: { value: textures.starGlintTex } },
     blending: THREE.AdditiveBlending,
     vertexShader: /* glsl */ `
       attribute vec3 iPos;
@@ -1105,6 +1224,7 @@ export function createGlintBatchMaterial(textures: ProceduralVfxTextures): THREE
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DEPTH_FADE_GLSL}
       varying vec2 vP;
       varying float vShape;
       varying float vAlpha;
@@ -1128,26 +1248,32 @@ export function createGlintBatchMaterial(textures: ProceduralVfxTextures): THREE
           mask = circle * 0.8 + diamond + dot0;
         } else if (vShape < 4.5) {
           mask = pow(max(0.0001, 1.0 - r), 2.2);
-        } else {
+        } else if (vShape < 5.5) {
           float leaf = 1.0 - smoothstep(0.7, 1.0, length(vec2(p.x * 2.6, p.y)));
           mask = leaf * (0.6 + 0.4 * (1.0 - abs(p.y)));
+        } else if (vShape < 6.5) {
+          float cut = min(abs(p.y - p.x * 0.49), abs(p.y + p.x * 1.7) + 0.02);
+          mask = (1.0 - smoothstep(0.02, 0.085, cut)) * (1.0 - r);
+        } else {
+          mask = texture2D(uStar, vec2(p.x * 2.65, p.y) * 0.5 + 0.5).r * (1.0 - smoothstep(0.2, 0.38, abs(p.x)));
         }
         float a = mask * vAlpha;
+        if (vShape < 0.5) a *= smoothstep(0.0, 0.45, getSceneDepthDiff());
         if (a < 0.004) discard;
-        gl_FragColor = vec4(max(vColor, vec3(0.0)), clamp(a, 0.0, 1.0));
+        gl_FragColor = vec4(clamp(vColor, vec3(0.0), vec3(3.8)), clamp(a, 0.0, 1.0));
       }
     `,
   });
 }
 
 /** Multi-layer gust wave wall: swirling diagonal wind streaks + bright base lip + curling crest. */
-export function createGustWallMaterial(colorHex: string, coreHex: string): THREE.ShaderMaterial {
+export function createGustWallMaterial(colorHex: string, coreHex: string, textures: ProceduralVfxTextures, depthShared?: DepthSharedUniforms | null): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
-    uniforms: {
+    uniforms: { ...flowUniforms(textures), ...makeDepthUniforms(depthShared),
       uColor: { value: new THREE.Color(colorHex) },
       uCoreColor: { value: new THREE.Color(coreHex) },
       uProgress: { value: 0 },
@@ -1170,6 +1296,8 @@ export function createGustWallMaterial(colorHex: string, coreHex: string): THREE
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DEPTH_FADE_GLSL}
+      ${FLOW_GLSL}
       varying vec2 vUv;
       varying vec3 vNormalV;
       varying vec3 vViewDir;
@@ -1186,15 +1314,18 @@ export function createGustWallMaterial(colorHex: string, coreHex: string): THREE
         float graze = 1.0 - abs(dot(normalize(vNormalV + vec3(1e-5)), normalize(vViewDir + vec3(1e-5))));
         float vert = pow(max(0.0001, 1.0 - h), 1.3) * smoothstep(0.0, 0.06, h);
         float swirl = sin(vUv.x * 6.2831853 * uDensity + h * 5.0 - uTime * 7.0) * 0.5 + 0.5;
-        float streak = smoothstep(0.45, 0.92, swirl);
+        vec4 ink = flowingInk(vec2(vUv.x * 3.0 + h * 0.2, h - uTime * 0.2), uTime * 0.55);
+        float streak = smoothstep(0.32, 0.68, ink.g * 0.45 + ink.b * 0.35 + swirl * 0.2);
+        float seam = (1.0 - smoothstep(0.0, 0.48, getSceneDepthDiff())) * step(0.5, uHasDepth);
         float lip = (1.0 - smoothstep(0.0, 0.22, h));
         float crestH = 0.55 + 0.22 * sin(vUv.x * 18.849556 + uTime * 3.0);
         float crest = (1.0 - smoothstep(0.0, 0.07, abs(h - crestH))) * 0.6;
         float env = smoothstep(0.0, 0.12, prog) * pow(max(0.0001, 1.0 - prog), 1.1);
-        vec3 col = mix(uColor, uCoreColor, clamp(lip * 0.8 + crest, 0.0, 1.0)) * max(0.0, uIntensity);
-        float a = (vert * (0.22 + streak * 0.78) + lip * 0.5 + crest) * env * uOpacity * (0.45 + 0.85 * graze);
+        vec3 col = mix(uColor, uCoreColor, clamp(lip * 0.8 + crest, 0.0, 1.0)) * clamp(uIntensity, 0.0, 3.8);
+        col = mix(col, uCoreColor * 2.25, seam);
+        float a = (seam + vert * (0.12 + streak * 0.88) + lip * 0.5 + crest) * env * uOpacity * (0.45 + 0.85 * graze);
         if (a < 0.01) discard;
-        gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
+        gl_FragColor = vec4(min(col, vec3(3.8)), clamp(a, 0.0, 1.0));
       }
     `,
   });
@@ -1232,13 +1363,13 @@ export function createJellyDropletMaterial(): THREE.ShaderMaterial {
         vec3 v = normalize(vViewDir + vec3(1e-5));
         float ndv = clamp(dot(n, v), 0.0, 1.0);
         float fres = pow(max(0.0001, 1.0 - ndv), 2.0);
-        vec3 l = normalize(vec3(-0.35, 0.8, 0.5));
+        vec3 l = normalize(vec3(-0.35, 0.8, 0.5) + vec3(1e-5));
         vec3 h = normalize(l + v + vec3(1e-5));
         float spec = pow(max(0.0001, dot(n, h)), 26.0);
         float lit = step(0.15, dot(n, l));
         vec3 col = mix(uDeep, uBody, 0.35 + 0.65 * lit);
         col += uRim * fres * 0.75 + vec3(1.0) * step(0.55, spec) * 1.6;
-        gl_FragColor = vec4(col, clamp(0.66 + fres * 0.3, 0.0, 1.0));
+        gl_FragColor = vec4(min(col, vec3(3.8)), clamp(0.66 + fres * 0.3, 0.0, 1.0));
       }
     `,
   });
@@ -1308,7 +1439,7 @@ export function createJellySplatMaterial(): THREE.ShaderMaterial {
         float fade = 1.0 - smoothstep(0.62, 1.0, prog);
         float alpha = mask * (0.54 + 0.36 * rimBand) * fade * vSplat.z;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+        gl_FragColor = vec4(min(col, vec3(3.8)), clamp(alpha, 0.0, 1.0));
       }
     `,
   });
@@ -1337,7 +1468,8 @@ export function createFresnelShellMaterial(power = 2.0): THREE.ShaderMaterial {
       #ifdef USE_INSTANCING_COLOR
         vColor = instanceColor;
       #endif
-        vec4 mvPos = modelViewMatrix * vfxInstanceLocal(position);
+        float facets = sin(position.x * 23.0) * cos(position.y * 17.0);
+        vec4 mvPos = modelViewMatrix * vfxInstanceLocal(position + normal * facets * 0.012);
         vNormalV = normalize(normalMatrix * vfxInstanceNormal(normal) + vec3(1e-5));
         vViewDir = normalize(-mvPos.xyz + vec3(1e-5));
         gl_Position = projectionMatrix * mvPos;
@@ -1352,7 +1484,7 @@ export function createFresnelShellMaterial(power = 2.0): THREE.ShaderMaterial {
         float ndv = abs(dot(normalize(vNormalV + vec3(1e-5)), normalize(vViewDir + vec3(1e-5))));
         float f = pow(max(0.0001, 1.0 - ndv), max(0.5, uPower));
         float a = clamp(f * 1.1 + 0.025, 0.0, 1.0);
-        gl_FragColor = vec4(max(vColor, vec3(0.0)), a);
+        gl_FragColor = vec4(clamp(vColor, vec3(0.0), vec3(3.8)), a);
       }
     `,
   });
@@ -1377,6 +1509,7 @@ export class ShapeBatch {
     let varyings = '';
     let assignments = '';
     for (const [name, uniform] of Object.entries(template.uniforms)) {
+      if (name === 'tDepth' || name === 'uResolution' || name === 'uCameraNear' || name === 'uCameraFar' || name === 'uHasDepth') continue;
       const color = uniform.value instanceof THREE.Color;
       if (!color && typeof uniform.value !== 'number') continue;
       const type = color ? 'vec3' : 'float';
@@ -1401,6 +1534,7 @@ export class ShapeBatch {
       transparent: true,
       depthWrite: false,
     });
+    material.forceSinglePass = true;
     this.mesh = new THREE.InstancedMesh(geometry, material, sources.length);
     this.mesh.name = 'VfxBatch/' + source.geometry.type + '/' + source.renderOrder;
     this.mesh.renderOrder = source.renderOrder;

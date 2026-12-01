@@ -27,6 +27,17 @@ interface ThreeGameDiagnostics {
     height: number;
     dpr: number;
   };
+  vfx?: {
+    depthPassActive: boolean;
+    bloomEnabled: boolean;
+    bloomThreshold: number;
+    opticalActive: boolean;
+    activeParticles: number;
+    activeEffects: number;
+    activeTrails: number;
+    activeArcs: number;
+    activeLights: number;
+  };
 }
 
 interface ThreeGameTestHooks {

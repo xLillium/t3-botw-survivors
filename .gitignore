@@ -5,3 +5,4 @@ artifacts/
 .omc/
 *.log
 .DS_Store
+.vercel

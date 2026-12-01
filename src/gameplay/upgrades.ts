@@ -55,6 +55,24 @@ export const blessings = {
 export const weaponIds = Object.keys(relics) as WeaponId[];
 export const blessingIds = Object.keys(blessings) as BlessingId[];
 
+export const weaponRankDescriptions: Partial<
+  Record<WeaponId, Partial<Record<2 | 3 | 4 | 5 | 'evolution', string>>>
+> = {};
+
+export function describeWeaponUpgrade(
+  id: WeaponId,
+  nextLevel: number,
+  isEvolution: boolean,
+): string {
+  const table = weaponRankDescriptions[id];
+  if (isEvolution && table?.evolution) return table.evolution;
+  if (!isEvolution && nextLevel >= 2 && nextLevel <= 5) {
+    const entry = table?.[nextLevel as 2 | 3 | 4 | 5];
+    if (entry) return entry;
+  }
+  return relics[id][3];
+}
+
 export function weaponSlot(id: WeaponId, level = 1): WeaponSlotState {
   const [name, evolvedName, evolutionBlessing] = relics[id];
   return {
@@ -84,15 +102,16 @@ export function draft(world: WorldSnapshot, random: () => number): UpgradeChoice
     const ready = level === 5 && !slot?.evolved && rank(world, blessing) > 0;
     if (level === 5 && !ready) continue;
     const kind = ready ? 'evolution' : 'weapon';
+    const nextLevel = ready ? 5 : level + 1;
     (ready ? evolutions : options).push({
       id: kind + '_' + id,
       kind,
       weaponId: id,
       title: ready ? evolution : name,
-      subtitle: ready ? 'Weapon Evolution' : 'Relic · Rank ' + (level + 1),
-      description,
+      subtitle: ready ? 'Weapon Evolution' : 'Relic · Rank ' + nextLevel,
+      description: describeWeaponUpgrade(id, nextLevel, ready) || description,
       currentLevel: level,
-      nextLevel: ready ? 5 : level + 1,
+      nextLevel,
       isNew: !level,
       isEvolution: ready,
       synergyHint: name + ' V + ' + blessings[blessing][0] + ' → ' + evolution,

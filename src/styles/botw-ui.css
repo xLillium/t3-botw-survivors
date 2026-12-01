@@ -1894,6 +1894,32 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   overflow-wrap: anywhere;
 }
 
+.ws-card__tag {
+  display: inline-block;
+  padding: 0 5px;
+  margin-right: 3px;
+  border: 1px solid rgba(90, 232, 240, 0.55);
+  border-radius: 3px;
+  background: rgba(24, 96, 108, 0.45);
+  color: #8df8ff;
+  font-family: var(--ws-display);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  vertical-align: 1px;
+}
+
+.ws-card__tag--evo {
+  border-color: rgba(247, 211, 114, 0.7);
+  background: rgba(128, 86, 18, 0.5);
+  color: var(--ws-gold-bright);
+}
+
+.ws-card__ability {
+  color: var(--ws-ivory);
+  font-weight: 700;
+}
+
 .ws-card__synergy {
   display: flex;
   align-items: flex-start;

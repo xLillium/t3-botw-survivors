@@ -1,7 +1,7 @@
-import type { InputIntent, WorldSnapshot, GameplayEvent } from '../types/contracts.js';
+import type { InputIntent, WorldSnapshot, GameplayEvent, WeaponId } from '../types/contracts.js';
 import { ZERO_META_BONUSES, type MetaBonuses } from '../meta/types.js';
 import { createSeededRandom } from '../utils/random.js';
-import { applyUpgrade, draft, rank, weaponSlot } from './upgrades.js';
+import { applyUpgrade, blessings, describeWeaponUpgrade, draft, rank, relics, weaponSlot } from './upgrades.js';
 import { clamp, distance, Simulation, slideActor, TAU } from './simulation.js';
 import { Arsenal } from './weapons.js';
 import { Waves } from './waves.js';
@@ -399,6 +399,130 @@ export class GameplayEngine {
       { id: 'echo_prism', name: 'Echo Prism', level: 2, maxLevel: 5 },
     ];
     this.waves.presetBoss(s);
+    return this.getSnapshot();
+  }
+  forceWeaponTest(
+    weaponId: WeaponId,
+    level: number,
+    evolved = false,
+    options?: {
+      enemyCount?: number;
+      withStalker?: boolean;
+      withElite?: boolean;
+      withPots?: boolean;
+      bannerText?: string;
+    },
+  ): WorldSnapshot {
+    this.startRun();
+    const s = this.sim,
+      w = s.world,
+      p = w.player;
+    const clampedLevel = Math.max(1, Math.min(5, Math.round(level)));
+    w.elapsed = evolved ? 150 : 75;
+    w.waveLabel = options?.bannerText ?? `${relics[weaponId][evolved ? 1 : 0]} · ${evolved ? 'Evolved' : `LV ${clampedLevel}`}`;
+    w.waveNumber = evolved ? 4 : 2;
+    w.sunWarmth = evolved ? 0.55 : 0.12;
+    p.level = evolved ? 14 : 2 + clampedLevel * 2;
+    p.hp = p.maxHp = 500;
+    p.stamina = p.maxStamina = 100;
+    p.xp = 0;
+    p.xpToNext = 99999;
+    const slot = weaponSlot(weaponId, evolved ? 5 : clampedLevel);
+    slot.evolved = evolved;
+    w.weapons = [slot];
+    const evoBlessing = relics[weaponId][2];
+    w.blessings = evolved
+      ? [{ id: evoBlessing, name: blessings[evoBlessing][0], level: 2, maxLevel: 5 }]
+      : [];
+    if (evolved && evoBlessing === 'hearty_truffle') {
+      p.maxHp = p.hp = 540;
+    }
+    w.enemies = [];
+    const enemyCount = options?.enemyCount ?? 22;
+    for (let i = 0; i < enemyCount; i++) {
+      const a = (i / enemyCount) * TAU + (i % 2) * 0.12;
+      const dist = 3.2 + (i % 4) * 1.9;
+      const kind = i % 5 === 0 ? 'lizal' : i % 2 === 0 ? 'boko' : 'chuchu';
+      const foe = this.waves.spawn(s, kind, dist, a);
+      if (options?.withElite && i === 0) {
+        foe.isElite = true;
+        foe.hp = foe.maxHp = Math.round(foe.maxHp * 3.5);
+        foe.radius *= 1.18;
+      } else {
+        foe.hp = foe.maxHp = Math.round(foe.maxHp * 1.6);
+      }
+    }
+    if (options?.withStalker) {
+      const stalker = this.waves.spawn(s, 'stalker', 8.5, 0.35);
+      stalker.hp = stalker.maxHp = 900;
+    }
+    if (options?.withPots) {
+      w.pots = [];
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * TAU + 0.3;
+        w.pots.push({
+          id: s.nextId++,
+          x: Math.sin(a) * 4.8,
+          z: Math.cos(a) * 4.8,
+          hp: 15,
+          broken: false,
+        });
+      }
+    }
+    if (options?.bannerText) {
+      w.bannerText = options.bannerText;
+      w.bannerTimer = 2.6;
+    }
+    s.grid.rebuild(w.enemies);
+    return this.getSnapshot();
+  }
+  forceWeaponLevelUp(weaponId: WeaponId, currentLevel: number, readyForEvolution = false): WorldSnapshot {
+    this.startRun();
+    const w = this.sim.world;
+    const p = w.player;
+    p.level = currentLevel + 1;
+    const clamped = Math.max(1, Math.min(5, Math.round(currentLevel)));
+    const slot = weaponSlot(weaponId, clamped);
+    w.weapons = [slot];
+    const [name, evoName, blessingId] = relics[weaponId];
+    if (readyForEvolution) {
+      w.blessings = [{ id: blessingId, name: blessings[blessingId][0], level: 1, maxLevel: 5 }];
+    }
+    w.phase = 'levelup';
+    p.animState = 'levelup';
+    const cards = [];
+    const nextLv = readyForEvolution ? 5 : Math.min(5, clamped + 1);
+    cards.push({
+      id: (readyForEvolution ? 'evolution_' : 'weapon_') + weaponId,
+      kind: (readyForEvolution ? 'evolution' : 'weapon') as 'evolution' | 'weapon',
+      weaponId,
+      title: readyForEvolution ? evoName : name,
+      subtitle: readyForEvolution ? 'Weapon Evolution' : `Relic · Rank ${nextLv}`,
+      description: describeWeaponUpgrade(weaponId, nextLv, readyForEvolution),
+      currentLevel: clamped,
+      nextLevel: nextLv,
+      isNew: false,
+      isEvolution: readyForEvolution,
+      synergyHint: `${name} V + ${blessings[blessingId][0]} → ${evoName}`,
+    });
+    // Fill remaining 2 slots with other sample levels of the same weapon for clear visual preview
+    const extras = [2, 3, 4, 5].filter((lv) => lv !== nextLv).slice(0, 2);
+    for (const lv of extras) {
+      cards.push({
+        id: `preview_${weaponId}_${lv}`,
+        kind: 'weapon' as const,
+        weaponId,
+        title: name,
+        subtitle: `Relic · Rank ${lv}`,
+        description: describeWeaponUpgrade(weaponId, lv, false),
+        currentLevel: lv - 1,
+        nextLevel: lv,
+        isNew: false,
+        isEvolution: false,
+        synergyHint: `${name} V + ${blessings[blessingId][0]} → ${evoName}`,
+      });
+    }
+    w.upgradeChoices = cards;
     return this.getSnapshot();
   }
 }

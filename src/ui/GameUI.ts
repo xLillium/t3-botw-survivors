@@ -855,6 +855,7 @@ export class GameUI {
     const synergy = c.synergyHint
       ? `<span class="ws-card__synergy">${ICONS.spark}<span>${escapeHtml(c.synergyHint)}</span></span>`
       : '';
+    const descHtml = this.formatChoiceDescription(c.description);
     return `<button type="button" class="${classes.join(' ')}" data-choice-index="${index}" style="--i:${index}"
   aria-label="${escapeHtml(`${index + 1}: ${c.title}. ${choiceKindLabel(c)}. ${c.description}`)}">
   <span class="ws-card__corners" aria-hidden="true"></span>
@@ -865,10 +866,26 @@ export class GameUI {
     <span class="ws-card__kind">${choiceKindLabel(c)}</span>
     <span class="ws-card__title">${escapeHtml(c.title)}</span>
     ${track}
-    <span class="ws-card__desc">${escapeHtml(c.description)}</span>
+    <span class="ws-card__desc">${descHtml}</span>
     ${synergy}
   </span>
 </button>`;
+  }
+
+  private formatChoiceDescription(description: string): string {
+    const match = /^(NEW|EVOLVE):\s*([^-—]+?)\s*[-—]\s*(.+)$/.exec(description);
+    if (match) {
+      const [, prefix, ability, detail] = match;
+      const tone = prefix === 'EVOLVE' ? ' ws-card__tag--evo' : '';
+      return `<span class="ws-card__tag${tone}">${escapeHtml(prefix)}</span> <strong class="ws-card__ability">${escapeHtml(ability.trim())}</strong> — ${escapeHtml(detail)}`;
+    }
+    if (description.startsWith('NEW: ')) {
+      return `<span class="ws-card__tag">NEW</span> ${escapeHtml(description.slice(5))}`;
+    }
+    if (description.startsWith('EVOLVE: ')) {
+      return `<span class="ws-card__tag ws-card__tag--evo">EVOLVE</span> ${escapeHtml(description.slice(8))}`;
+    }
+    return escapeHtml(description);
   }
 
   private choose(index: number): void {

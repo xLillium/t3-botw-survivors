@@ -11,7 +11,7 @@ import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { GameplayEngine } from '../gameplay/GameplayEngine';
 import { MetaStore } from '../meta/MetaStore';
 import { ZERO_META_BONUSES, type MetaSnapshot, type MetaUpgradeId } from '../meta/types';
-import { getTerrainHeight, type InputIntent, type WorldSnapshot } from '../types/contracts';
+import { getTerrainHeight, type InputIntent, type WeaponId, type WorldSnapshot } from '../types/contracts';
 import { GameUI } from '../ui/GameUI';
 import { makeDepthUniforms } from '../vfx/DepthShared';
 import { VfxSystem } from '../vfx/VfxSystem';
@@ -33,6 +33,19 @@ declare global {
       setDepthPassEnabled: (enabled: boolean) => void;
       forceState: (state: 'title' | 'playing' | 'levelup' | 'boss' | 'victory' | 'gameover') => WorldSnapshot;
       forceVfxShowcase: (evolved?: boolean) => WorldSnapshot;
+      forceWeaponTest: (
+        weaponId: WeaponId,
+        level: number,
+        evolved?: boolean,
+        options?: {
+          enemyCount?: number;
+          withStalker?: boolean;
+          withElite?: boolean;
+          withPots?: boolean;
+          bannerText?: string;
+        },
+      ) => WorldSnapshot;
+      forceWeaponLevelUp: (weaponId: WeaponId, currentLevel: number, readyForEvolution?: boolean) => WorldSnapshot;
       stepManual: (dt: number, input?: Partial<InputIntent>) => WorldSnapshot;
       chooseUpgradeIndex: (index: number) => boolean;
       setManualMode: (enabled: boolean) => void;
@@ -542,6 +555,51 @@ export class Game {
       return this.snapshot;
     };
 
+    const applyWeaponTest = (
+      weaponId: WeaponId,
+      level: number,
+      evolved = false,
+      options?: {
+        enemyCount?: number;
+        withStalker?: boolean;
+        withElite?: boolean;
+        withPots?: boolean;
+        bannerText?: string;
+      },
+    ): WorldSnapshot => {
+      this.runActive = false;
+      this.ui.openModal(null);
+      this.ui.setRunReward(null);
+      this.vfx.reset();
+      this.postPipeline.reset();
+      this.heroAnimator.reset();
+      this.snapshot = this.engine.forceWeaponTest(weaponId, level, evolved, options);
+      this.world.syncObstacles(this.snapshot.obstacles);
+      this.smoothFacing = this.snapshot.player.facingAngle;
+      this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z, false);
+      for (let i = 0; i < 4; i++) {
+        this.wallElapsed += 1 / 60;
+        this.syncVisuals(1 / 60, this.snapshot);
+      }
+      this.ui.update(this.snapshot);
+      this.render();
+      return this.snapshot;
+    };
+
+    const applyWeaponLevelUp = (weaponId: WeaponId, currentLevel: number, readyForEvolution = false): WorldSnapshot => {
+      this.runActive = false;
+      this.ui.openModal(null);
+      this.ui.setRunReward(null);
+      this.snapshot = this.engine.forceWeaponLevelUp(weaponId, currentLevel, readyForEvolution);
+      this.world.syncObstacles(this.snapshot.obstacles);
+      this.smoothFacing = this.snapshot.player.facingAngle;
+      this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z, false);
+      this.syncVisuals(1 / 60, this.snapshot);
+      this.ui.update(this.snapshot);
+      this.render();
+      return this.snapshot;
+    };
+
     window.__WILDSONG_DEBUG__ = {
       getSnapshot: () => this.snapshot,
       setQuality: (quality) => this.setQuality(quality),
@@ -557,6 +615,8 @@ export class Game {
       },
       forceState: applyState,
       forceVfxShowcase: applyVfxShowcase,
+      forceWeaponTest: applyWeaponTest,
+      forceWeaponLevelUp: applyWeaponLevelUp,
       setManualMode: (enabled: boolean) => {
         this.manualMode = enabled;
       },

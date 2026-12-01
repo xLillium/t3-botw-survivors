@@ -6,3 +6,6 @@ artifacts/
 *.log
 .DS_Store
 .vercel
+# BotW reference screenshots are Nintendo's: local only, never committed
+art-reference/**/*.png
+art-reference/**/*.jpg

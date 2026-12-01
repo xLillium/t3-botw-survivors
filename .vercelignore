@@ -1,5 +1,7 @@
 node_modules
 artifacts
+art-reference
+docs
 dist
 tests
 scripts

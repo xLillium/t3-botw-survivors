@@ -1,0 +1,228 @@
+import { ARENA_RADIUS } from '../types/contracts.js';
+import type {
+  EnemySnapshot,
+  ObstacleDef,
+  PickupKind,
+  Vec2,
+  WeaponSlotState,
+  WorldSnapshot,
+} from '../types/contracts.js';
+import { SpatialHash } from './spatialHash.js';
+import { rank, weaponSlot } from './upgrades.js';
+
+export const TAU = Math.PI * 2;
+export const clamp = (n: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, n));
+export const distance = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.z - b.z);
+export const bearing = (a: Vec2, b: Vec2) => Math.atan2(b.x - a.x, b.z - a.z);
+
+export function slideActor(actor: Vec2, radius: number, obstacles: ObstacleDef[]) {
+  for (const obstacle of obstacles) {
+    const gap = radius + obstacle.radius;
+    const dx = actor.x - obstacle.x,
+      dz = actor.z - obstacle.z;
+    if (dx * dx + dz * dz >= gap * gap) continue;
+    const d = Math.hypot(dx, dz);
+    actor.x = obstacle.x + (d ? dx / d : 1) * gap;
+    actor.z = obstacle.z + (d ? dz / d : 0) * gap;
+  }
+  const r = Math.hypot(actor.x, actor.z),
+    limit = ARENA_RADIUS - radius;
+  if (r > limit) {
+    actor.x *= limit / r;
+    actor.z *= limit / r;
+  }
+}
+
+export function initialWorld(): WorldSnapshot {
+  return {
+    phase: 'title',
+    elapsed: 0,
+    waveNumber: 1,
+    waveLabel: 'Meadow Awakening',
+    endlessMode: false,
+    sunWarmth: 0,
+    hitstopTimer: 0,
+    cameraTrauma: 0,
+    arenaRadius: ARENA_RADIUS,
+    player: {
+      x: 0,
+      z: 0,
+      vx: 0,
+      vz: 0,
+      facingAngle: 0,
+      speed: 0,
+      hp: 100,
+      maxHp: 100,
+      stamina: 100,
+      maxStamina: 100,
+      isDashing: false,
+      dashProgress: 0,
+      invulnTimer: 0,
+      hurtTimer: 0,
+      level: 1,
+      xp: 0,
+      xpToNext: 6,
+      pickupRadius: 3.3,
+      kills: 0,
+      streak: 0,
+      animState: 'idle',
+      attackSequence: 0,
+      attackKind: 'slash_left',
+    },
+    weapons: [weaponSlot('gale_blade')],
+    blessings: [],
+    upgradeChoices: [],
+    enemies: [],
+    projectiles: [],
+    pickups: [],
+    shrines: [],
+    pots: [],
+    obstacles: [],
+    activeBoss: null,
+    events: [],
+    bannerText: null,
+    bannerTimer: 0,
+  };
+}
+
+export class Simulation {
+  world = initialWorld();
+  random: () => number;
+  nextId = 1;
+  grid = new SpatialHash<EnemySnapshot>();
+  attackTimer = 0;
+  killTimer = 0;
+  hitstopCooldown = 0;
+  chestDrafts = 0;
+  constructor(random: () => number) {
+    this.random = random;
+  }
+
+  drop(kind: PickupKind, position: Vec2, value: number) {
+    this.world.pickups.push({
+      id: this.nextId++,
+      kind,
+      x: position.x,
+      z: position.z,
+      value,
+      magnetized: false,
+      age: 0,
+    });
+  }
+
+  hurt(amount: number, source: Vec2) {
+    const w = this.world,
+      p = w.player;
+    if (p.invulnTimer > 0 || w.phase !== 'playing') return;
+    p.hp = Math.max(0, p.hp - amount);
+    p.hurtTimer = 0.25;
+    p.invulnTimer = 0.85;
+    const angle = bearing(source, p);
+    p.vx = 6 * Math.sin(angle);
+    p.vz = 6 * Math.cos(angle);
+    p.animState = 'hurt';
+    w.cameraTrauma = Math.max(0.58, w.cameraTrauma);
+    w.events.push({ type: 'player_hurt', x: p.x, z: p.z, damage: amount, hpRemaining: p.hp });
+    if (p.hp === 0) {
+      w.phase = 'gameover';
+      p.animState = 'defeat';
+      p.speed = p.vx = p.vz = 0;
+    }
+  }
+
+  hit(
+    enemy: EnemySnapshot,
+    base: number,
+    slot?: WeaponSlotState,
+    impulse = 0,
+    origin = this.world.player as Vec2,
+  ) {
+    const w = this.world;
+    if (enemy.hp <= 0 || w.phase !== 'playing') return;
+    const crit = !!slot && this.random() < 0.09;
+    const damage = Math.round(
+      base * (slot ? 1 + 0.14 * rank(w, 'hylian_whetstone') : 1) * (crit ? 1.8 : 1),
+    );
+    if (slot) {
+      slot.totalDamage += Math.min(damage, enemy.hp);
+      w.events.push({
+        type: 'enemy_hit',
+        enemyId: enemy.id,
+        enemyKind: enemy.kind,
+        x: enemy.x,
+        z: enemy.z,
+        damage,
+        crit,
+        weaponId: slot.id,
+      });
+    }
+    enemy.hp = Math.max(0, enemy.hp - damage);
+    enemy.hitFlash = 1;
+    const angle = bearing(origin, enemy);
+    enemy.vx += Math.sin(angle) * impulse * (enemy.isBoss ? 0.18 : 1);
+    enemy.vz += Math.cos(angle) * impulse * (enemy.isBoss ? 0.18 : 1);
+    if (w.activeBoss?.id === enemy.id) w.activeBoss.hp = enemy.hp;
+    w.cameraTrauma = Math.max(w.cameraTrauma, crit ? 0.28 : 0.09);
+    if (crit && this.hitstopCooldown <= 0) {
+      w.hitstopTimer = Math.max(w.hitstopTimer, 0.032);
+      this.hitstopCooldown = 0.24;
+    }
+    if (enemy.hp > 0) return;
+    w.player.kills++;
+    w.player.streak = this.killTimer > 0 ? w.player.streak + 1 : 1;
+    this.killTimer = 2;
+    w.events.push({
+      type: 'enemy_killed',
+      enemyId: enemy.id,
+      enemyKind: enemy.kind,
+      x: enemy.x,
+      z: enemy.z,
+      isElite: enemy.isElite,
+      isBoss: enemy.isBoss,
+    });
+    this.drop(
+      enemy.isBoss ? 'xp_large' : enemy.isElite || enemy.kind === 'lizal' ? 'xp_medium' : 'xp_small',
+      enemy,
+      enemy.isBoss ? 16 : enemy.isElite || enemy.kind === 'lizal' ? 4 : 2,
+    );
+    if (enemy.isBoss) {
+      this.drop('chest', enemy, 1);
+      w.events.push({ type: 'boss_defeated', kind: enemy.kind, x: enemy.x, z: enemy.z });
+      w.hitstopTimer = 0.11;
+      w.cameraTrauma = 0.9;
+      if (w.activeBoss?.id === enemy.id) w.activeBoss = null;
+      if (enemy.kind === 'warden' && !w.endlessMode) {
+        w.phase = 'victory';
+        w.player.animState = 'victory';
+      }
+    }
+  }
+
+  area(
+    center: Vec2,
+    radius: number,
+    damage: number,
+    slot?: WeaponSlotState,
+    impulse = 0,
+    accept: (point: Vec2, id: number, radius: number) => boolean = () => true,
+  ) {
+    for (const enemy of this.grid.nearby(center.x, center.z, radius + 2.5)) {
+      if (
+        enemy.hp > 0 &&
+        distance(center, enemy) <= radius + enemy.radius &&
+        accept(enemy, enemy.id, enemy.radius)
+      )
+        this.hit(enemy, damage, slot, impulse, center);
+    }
+    for (const pot of this.world.pots) {
+      if (pot.broken || distance(center, pot) > radius + 0.45 || !accept(pot, pot.id, 0.45)) continue;
+      pot.hp = Math.max(0, pot.hp - damage);
+      if (pot.hp) continue;
+      pot.broken = true;
+      this.world.events.push({ type: 'pot_broken', x: pot.x, z: pot.z });
+      const roll = this.random();
+      const kind = roll < 0.35 ? 'heart' : roll < 0.58 ? 'magnet' : 'xp_large';
+      this.drop(kind, pot, kind === 'heart' ? 28 : kind === 'magnet' ? 1 : 10);
+    }
+  }
+}

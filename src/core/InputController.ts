@@ -77,6 +77,10 @@ export class InputController {
     this.dashDown = false;
   };
 
+  private readonly onBlur = () => {
+    this.clearInputs();
+  };
+
   constructor(
     private readonly stick: HTMLElement,
     private readonly knob: HTMLElement,
@@ -84,6 +88,7 @@ export class InputController {
   ) {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
     this.stick.addEventListener('pointerdown', this.onStickDown);
     this.stick.addEventListener('pointermove', this.onStickMove);
     this.stick.addEventListener('pointerup', this.onStickUp);
@@ -110,9 +115,19 @@ export class InputController {
     return this.dashDown;
   }
 
+  clearInputs(): void {
+    this.keys.clear();
+    this.dashDown = false;
+    this.pointerState.active = false;
+    this.pointerState.id = null;
+    this.pointer.set(0, 0);
+    this.updateKnob();
+  }
+
   dispose(): void {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
     this.stick.removeEventListener('pointerdown', this.onStickDown);
     this.stick.removeEventListener('pointermove', this.onStickMove);
     this.stick.removeEventListener('pointerup', this.onStickUp);

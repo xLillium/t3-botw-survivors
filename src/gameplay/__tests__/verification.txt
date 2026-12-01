@@ -1,0 +1,155 @@
+$ npx tsc --noEmit
+src/character/HeroShowcase.ts(63,22): error TS6138: Property 'canvas' is declared but its value is never read.
+src/ui/GameUI.ts(150,11): error TS6133: 'muted' is declared but its value is never read.
+[exit 1]
+
+$ node --test --experimental-strip-types src/gameplay/__tests__/gameplay.test.ts
+TAP version 13
+# (node:327040) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: seeded runs reproduce drafts and event order, with frame-independent active simulation
+ok 1 - seeded runs reproduce drafts and event order, with frame-independent active simulation
+  ---
+  duration_ms: 38.3924
+  ...
+# Subtest: movement accelerates, coasts to rest, slides along ruins and stays inside the cliff
+ok 2 - movement accelerates, coasts to rest, slides along ruins and stays inside the cliff
+  ---
+  duration_ms: 1.4932
+  ...
+# Subtest: dash buffers short frames, spends 35 stamina, protects on contact, and regenerates at 26/s
+ok 3 - dash buffers short frames, spends 35 stamina, protects on contact, and regenerates at 26/s
+  ---
+  duration_ms: 2.3512
+  ...
+# Subtest: gale_blade base casts, hits, and records damage
+ok 4 - gale_blade base casts, hits, and records damage
+  ---
+  duration_ms: 1.9555
+  ...
+# Subtest: gale_blade evolution casts, hits, and records damage
+ok 5 - gale_blade evolution casts, hits, and records damage
+  ---
+  duration_ms: 1.4413
+  ...
+# Subtest: rune_boomerang base casts, hits, and records damage
+ok 6 - rune_boomerang base casts, hits, and records damage
+  ---
+  duration_ms: 1.5134
+  ...
+# Subtest: rune_boomerang evolution casts, hits, and records damage
+ok 7 - rune_boomerang evolution casts, hits, and records damage
+  ---
+  duration_ms: 1.8894
+  ...
+# Subtest: spirit_orbs base casts, hits, and records damage
+ok 8 - spirit_orbs base casts, hits, and records damage
+  ---
+  duration_ms: 1.4421
+  ...
+# Subtest: spirit_orbs evolution casts, hits, and records damage
+ok 9 - spirit_orbs evolution casts, hits, and records damage
+  ---
+  duration_ms: 2.8467
+  ...
+# Subtest: ember_bombs base casts, hits, and records damage
+ok 10 - ember_bombs base casts, hits, and records damage
+  ---
+  duration_ms: 1.9407
+  ...
+# Subtest: ember_bombs evolution casts, hits, and records damage
+ok 11 - ember_bombs evolution casts, hits, and records damage
+  ---
+  duration_ms: 1.3702
+  ...
+# Subtest: skyfall_arrows base casts, hits, and records damage
+ok 12 - skyfall_arrows base casts, hits, and records damage
+  ---
+  duration_ms: 1.0873
+  ...
+# Subtest: skyfall_arrows evolution casts, hits, and records damage
+ok 13 - skyfall_arrows evolution casts, hits, and records damage
+  ---
+  duration_ms: 1.5266
+  ...
+# Subtest: gale_pulse base casts, hits, and records damage
+ok 14 - gale_pulse base casts, hits, and records damage
+  ---
+  duration_ms: 1.9262
+  ...
+# Subtest: gale_pulse evolution casts, hits, and records damage
+ok 15 - gale_pulse evolution casts, hits, and records damage
+  ---
+  duration_ms: 1.251
+  ...
+# Subtest: blessings affect speed, stamina, health, pull range, damage, cooldown and area
+ok 16 - blessings affect speed, stamina, health, pull range, damage, cooldown and area
+  ---
+  duration_ms: 2.3232
+  ...
+# Subtest: kill drops XP, magnet collects distant shards in combos, level-ups preserve overflow
+ok 17 - kill drops XP, magnet collects distant shards in combos, level-ups preserve overflow
+  ---
+  duration_ms: 1.227
+  ...
+# Subtest: maxed inventory offers healing and a mismatched blessing cannot unlock evolution
+ok 18 - maxed inventory offers healing and a mismatched blessing cannot unlock evolution
+  ---
+  duration_ms: 0.3787
+  ...
+# Subtest: shrine requires continuous occupancy, purifies once, heals and awards a chest draft
+ok 19 - shrine requires continuous occupancy, purifies once, heals and awards a chest draft
+  ---
+  duration_ms: 2.9393
+  ...
+# Subtest: a weapon shatters pots exactly once and drops a reward
+ok 20 - a weapon shatters pots exactly once and drops a reward
+  ---
+  duration_ms: 0.4348
+  ...
+# Subtest: pulse intercepts enemy orbs before they can hit the player
+ok 21 - pulse intercepts enemy orbs before they can hit the player
+  ---
+  duration_ms: 0.5945
+  ...
+# Subtest: wave milestones spawn both stalkers and the Warden, defeating it unlocks endless waves
+ok 22 - wave milestones spawn both stalkers and the Warden, defeating it unlocks endless waves
+  ---
+  duration_ms: 1.4776
+  ...
+# Subtest: lizal telegraphs before its special attack
+ok 23 - lizal telegraphs before its special attack
+  ---
+  duration_ms: 6.8954
+  ...
+# Subtest: stalker telegraphs before its special attack
+ok 24 - stalker telegraphs before its special attack
+  ---
+  duration_ms: 7.257
+  ...
+# Subtest: warden telegraphs before its special attack
+ok 25 - warden telegraphs before its special attack
+  ---
+  duration_ms: 8.2502
+  ...
+# Subtest: pause, lethal damage, restart, and visual presets respect phase and seed
+ok 26 - pause, lethal damage, restart, and visual presets respect phase and seed
+  ---
+  duration_ms: 3.4632
+  ...
+# Subtest: a public-API-only run can clear three shrines, draft a build and defeat the scheduled Warden
+ok 27 - a public-API-only run can clear three shrines, draft a build and defeat the scheduled Warden
+  ---
+  duration_ms: 542.2674
+  ...
+1..27
+# tests 27
+# suites 0
+# pass 27
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 925.0167
+[exit 0]
+

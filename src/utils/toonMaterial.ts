@@ -111,13 +111,14 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
  */
 export function createOutlineMesh(
   geometry: THREE.BufferGeometry,
-  thickness = 0.022,
-  color: THREE.ColorRepresentation = '#241c18',
+  thickness = 0.016,
+  color: THREE.ColorRepresentation = '#2A1D16',
 ): THREE.Mesh {
   const mat = new THREE.MeshBasicMaterial({
     color,
     side: THREE.BackSide,
   });
+  mat.customProgramCacheKey = () => `botw_outline_${thickness.toFixed(4)}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uOutlineThickness = { value: thickness };
     shader.vertexShader =
@@ -126,7 +127,7 @@ export function createOutlineMesh(
       '#include <begin_vertex>',
       `
       #include <begin_vertex>
-      transformed += normalize(objectNormal) * uOutlineThickness;
+      transformed += normalize(normal) * uOutlineThickness;
       `,
     );
   };

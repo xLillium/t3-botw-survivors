@@ -1,75 +1,151 @@
 import * as THREE from 'three';
+import { SoundEngine } from '../audio/SoundEngine';
+import { AelionAnimator } from '../character/AelionAnimator';
+import { AelionRig } from '../character/AelionRig';
+import { HeroCameraRig } from '../core/CameraRig';
 import { InputController } from '../core/InputController';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
-import { Pickup } from '../entities/Pickup';
-import { Player, type ArenaBounds } from '../entities/Player';
-import { AudioSystem } from '../systems/AudioSystem';
-import { CameraRig } from '../systems/CameraRig';
-import { CollisionSystem } from '../systems/CollisionSystem';
-import { DebugTools, type DebugTuning } from '../systems/DebugTools';
-import { Hud } from '../systems/Hud';
-import { createSeededRandom } from '../utils/random';
+import { GameplayEngine } from '../gameplay/GameplayEngine';
+import { getTerrainHeight, type InputIntent, type WorldSnapshot } from '../types/contracts';
+import { GameUI } from '../ui/GameUI';
+import { VfxSystem } from '../vfx/VfxSystem';
+import { BotwWorld } from '../world/BotwWorld';
+import { EnemyVisualPool } from '../world/EnemyVisualPool';
+import { PickupVisualPool } from '../world/PickupVisualPool';
 
-const ARENA: ArenaBounds = {
-  halfWidth: 11,
-  halfDepth: 7,
-};
+export interface GameOptions {
+  renderer?: THREE.WebGLRenderer;
+  onOpenHeroShowcase?: () => void;
+}
+
+declare global {
+  interface Window {
+    __WILDSONG_DEBUG__?: {
+      getSnapshot: () => WorldSnapshot;
+      forceState: (state: 'title' | 'playing' | 'levelup' | 'boss' | 'victory' | 'gameover') => WorldSnapshot;
+      stepManual: (dt: number, input?: Partial<InputIntent>) => WorldSnapshot;
+      chooseUpgradeIndex: (index: number) => boolean;
+      setManualMode: (enabled: boolean) => void;
+    };
+  }
+}
+
+function shortestAngleLerp(current: number, target: number, alpha: number): number {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * alpha;
+}
 
 export class Game {
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly ownsRenderer: boolean;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(48, 1, 0.1, 80);
+  private readonly camera = new THREE.PerspectiveCamera(42, 1, 0.2, 260);
+  private explicitSeed: number | null = null;
+
+  private readonly engine = new GameplayEngine(0x57494c44);
+  private readonly world: BotwWorld;
+  private readonly enemyPool: EnemyVisualPool;
+  private readonly pickupPool: PickupVisualPool;
+  private readonly vfx: VfxSystem;
+  private readonly heroRig = new AelionRig();
+  private readonly heroAnimator: AelionAnimator;
+  private readonly cameraRig: HeroCameraRig;
+  private readonly sound = new SoundEngine();
+  private readonly ui: GameUI;
   private readonly input: InputController;
-  private readonly player = new Player();
-  private readonly pickups: Pickup[] = [];
-  private readonly collision = new CollisionSystem();
-  private readonly audio = new AudioSystem();
-  private readonly hud = new Hud();
-  private readonly cameraRig = new CameraRig(this.camera);
+
   private readonly loop = new Loop(
     (delta, elapsed) => this.update(delta, elapsed),
     () => this.render(),
   );
 
-  private readonly tuning: DebugTuning = {
-    speed: 5.8,
-    dashMultiplier: 1.75,
-    acceleration: 13,
-    cameraLag: 0.16,
-    exposure: 1.05,
-    maxDpr: 2,
-  };
+  private readonly moveVec = new THREE.Vector2();
+  private readonly inputIntent: InputIntent = { moveX: 0, moveZ: 0, dashPressed: false };
 
-  private readonly debugTools: DebugTools;
   private frame = 0;
-  private score = 0;
-  private elapsed = 0;
-  private complete = false;
-  // Route ALL gameplay randomness through this.rng (never Math.random) so the
-  // seed() test hook keeps screenshot baselines and bot playtests deterministic.
-  private rng = createSeededRandom(1);
+  private wallElapsed = 0;
+  private smoothFacing = 0;
+  private snapshot: WorldSnapshot;
   private pausedForScreenshot = false;
   private reducedMotion = false;
+  private manualMode = false;
+  private maxDpr = 2;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
-    this.renderer = createRenderer(canvas);
-    this.renderer.toneMappingExposure = this.tuning.exposure;
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    options: GameOptions = {},
+  ) {
+    this.ownsRenderer = !options.renderer;
+    this.renderer = options.renderer ?? createRenderer(canvas);
+    this.renderer.toneMappingExposure = 1.06;
 
     const stick = this.getElement('#touch-stick');
     const knob = this.getElement('#touch-knob');
     const dashButton = this.getElement('#dash-button');
     this.input = new InputController(stick, knob, dashButton);
 
-    this.debugTools = new DebugTools(this.tuning, () => {
-      this.renderer.toneMappingExposure = this.tuning.exposure;
-      resizeRenderer(this.renderer, this.camera, this.tuning.maxDpr);
-    });
+    // Build sunlit BotW plateau world, pooled enemies, pickups, VFX, and Hero Aelion
+    this.world = new BotwWorld(this.scene);
+    this.enemyPool = new EnemyVisualPool(this.scene);
+    this.pickupPool = new PickupVisualPool(this.scene);
+    this.vfx = new VfxSystem(this.scene);
 
-    this.createScene();
-    this.hud.setTarget(this.pickups.length);
-    this.cameraRig.snapTo(this.player.group.position);
-    resizeRenderer(this.renderer, this.camera, this.tuning.maxDpr);
+    this.heroAnimator = new AelionAnimator(this.heroRig);
+    this.scene.add(this.heroRig.root);
+    this.scene.add(this.heroAnimator.bladeTrail.mesh);
+
+    this.cameraRig = new HeroCameraRig(this.camera);
+
+    const uiRoot = this.getElement('#ui-root');
+    this.ui = new GameUI(uiRoot, {
+      onStartRun: () => {
+        this.sound.unlock();
+        this.startNewRun();
+      },
+      onRestartRun: () => {
+        this.sound.unlock();
+        this.startNewRun();
+      },
+      onChooseUpgrade: (choiceId) => {
+        this.sound.unlock();
+        this.engine.chooseUpgrade(choiceId);
+        this.snapshot = this.engine.getSnapshot();
+        this.ui.update(this.snapshot);
+      },
+      onTogglePause: () => {
+        this.sound.unlock();
+        const isPaused = this.snapshot.phase === 'paused';
+        this.engine.setPaused(!isPaused);
+        this.snapshot = this.engine.getSnapshot();
+        this.ui.update(this.snapshot);
+      },
+      onContinueEndless: () => {
+        this.sound.unlock();
+        this.engine.continueEndless();
+        this.snapshot = this.engine.getSnapshot();
+        this.ui.update(this.snapshot);
+      },
+      onToggleMute: () => {
+        this.sound.unlock();
+        const nextMuted = !this.sound.isMuted();
+        this.sound.setMuted(nextMuted);
+        return nextMuted;
+      },
+      onOpenHeroShowcase: options.onOpenHeroShowcase,
+      onUiSound: (kind) => this.sound.playUi(kind),
+    });
+    this.ui.setMuted(this.sound.isMuted());
+
+    // Initial title-screen snapshot with Aelion standing heroically on the sunlit Sun Dial plaza!
+    this.snapshot = this.engine.getSnapshot();
+    this.world.syncObstacles(this.snapshot.obstacles);
+    this.syncVisuals(1 / 60, this.snapshot);
+    this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z);
+
+    resizeRenderer(this.renderer, this.camera, this.maxDpr);
     this.installTestHooks();
     this.publishDiagnostics();
   }
@@ -81,249 +157,225 @@ export class Game {
   dispose(): void {
     this.loop.stop();
     this.input.dispose();
-    this.audio.dispose();
-    this.debugTools.dispose();
-    for (const pickup of this.pickups) pickup.dispose();
-    this.player.dispose();
-    this.renderer.dispose();
+    this.ui.dispose();
+    this.sound.dispose();
+    this.heroAnimator.dispose();
+    this.heroRig.dispose();
+    this.vfx.dispose();
+    this.pickupPool.dispose();
+    this.enemyPool.dispose();
+    this.world.dispose();
+    if (this.ownsRenderer) this.renderer.dispose();
     window.__THREE_GAME_DIAGNOSTICS__ = undefined;
     window.__THREE_GAME_TEST_HOOKS__ = undefined;
+    window.__WILDSONG_DEBUG__ = undefined;
   }
 
-  private update(delta: number, elapsed: number): void {
+  private startNewRun(): void {
+    this.input.clearInputs();
+    if (this.explicitSeed === null) {
+      this.engine.reset((Date.now() ^ Math.floor(performance.now() * 1000)) >>> 0);
+    } else {
+      this.engine.reset(this.explicitSeed);
+    }
+    this.engine.startRun();
+    this.vfx.reset();
+    this.heroAnimator.reset();
+    this.snapshot = this.engine.getSnapshot();
+    this.world.syncObstacles(this.snapshot.obstacles);
+    this.smoothFacing = this.snapshot.player.facingAngle;
+    this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z);
+    this.ui.update(this.snapshot);
+  }
+
+  private update(delta: number, _elapsed: number): void {
     this.frame += 1;
-    if (this.pausedForScreenshot) {
+    if (this.pausedForScreenshot || this.manualMode) {
       this.publishDiagnostics();
       return;
     }
-    if (!this.complete) this.elapsed += delta;
 
-    resizeRenderer(this.renderer, this.camera, this.tuning.maxDpr);
-    // Reduced motion freezes ambient animation time so screenshots are stable.
-    const animDelta = this.reducedMotion ? 0 : delta;
-    const animElapsed = this.reducedMotion ? 0 : elapsed;
-    this.player.update(delta, animElapsed, this.input, this.tuning, ARENA);
+    resizeRenderer(this.renderer, this.camera, this.maxDpr);
+    this.wallElapsed += delta;
 
-    for (const pickup of this.pickups) {
-      pickup.update(animDelta, animElapsed);
-    }
+    this.input.readMovement(this.moveVec);
+    this.inputIntent.moveX = this.moveVec.x;
+    this.inputIntent.moveZ = this.moveVec.y;
+    this.inputIntent.dashPressed = this.input.isDashHeld();
 
-    const collected = this.collision.collectPickups(this.player.group.position, this.pickups, 0.55);
-    for (const pickup of collected) {
-      this.score += 1;
-      this.audio.pickup(pickup.index);
-      this.hud.flashPickup();
-    }
-
-    if (this.score >= this.pickups.length) {
-      this.complete = true;
-    }
-
-    this.cameraRig.update(delta, this.player.group.position, this.tuning.cameraLag);
-    this.hud.update(this.score, this.pickups.length, this.elapsed, this.complete);
+    this.snapshot = this.engine.step(delta, this.inputIntent);
+    this.syncVisuals(delta, this.snapshot);
+    this.sound.processEvents(this.snapshot.events);
+    this.sound.update(delta, this.snapshot);
+    this.ui.update(this.snapshot);
     this.publishDiagnostics();
+  }
+
+  private syncVisuals(dt: number, snap: WorldSnapshot): void {
+    const animDt = this.reducedMotion ? 0 : dt;
+    const animElapsed = this.reducedMotion ? 0 : this.wallElapsed;
+
+    // Trigger hero level-up flourish on level_up / evolution events!
+    for (const ev of snap.events) {
+      if (ev.type === 'level_up' || ev.type === 'evolution_unlocked') {
+        this.heroAnimator.triggerLevelUp();
+      }
+    }
+
+    // Position & orient Aelion cleanly on the rolling terrain
+    const p = snap.player;
+    const groundY = getTerrainHeight(p.x, p.z);
+    this.heroRig.root.position.set(p.x, groundY, p.z);
+    const turnAlpha = 1 - Math.exp(-16 * Math.max(0.001, dt));
+    this.smoothFacing = shortestAngleLerp(this.smoothFacing, p.facingAngle, turnAlpha);
+    this.heroRig.root.rotation.y = this.smoothFacing;
+
+    // Update Aelion's articulated skeleton, secondary cloth/ponytail/compass springs & blade trail
+    this.heroAnimator.update(animDt || 1 / 60, animElapsed, {
+      speed: snap.phase === 'title' ? 0 : p.speed,
+      maxSpeed: 6.2,
+      facingAngle: this.smoothFacing,
+      isDashing: p.isDashing,
+      dashProgress: p.dashProgress,
+      hurtTimer: p.hurtTimer,
+      animState: snap.phase === 'gameover' ? 'defeat' : snap.phase === 'victory' ? 'victory' : p.animState,
+      attackSequence: p.attackSequence,
+      attackKind: p.attackKind,
+      reducedMotion: this.reducedMotion,
+    });
+
+    // Update sunlit BotW plateau, grass, shrines, enemies, pickups, VFX, and camera
+    this.world.update(animDt, animElapsed, snap, this.reducedMotion);
+    this.enemyPool.update(animDt, animElapsed, snap.enemies);
+    this.pickupPool.update(animDt, animElapsed, snap.pickups);
+    // Advance VFX lifetimes with real dt even during reducedMotion so transient effects expire cleanly
+    this.vfx.update(dt, animElapsed, snap, this.reducedMotion);
+
+    this.cameraRig.update(
+      dt,
+      animElapsed,
+      p.x,
+      p.z,
+      p.vx,
+      p.vz,
+      p.isDashing,
+      snap.phase === 'title',
+      snap.activeBoss !== null,
+      snap.phase === 'playing' ? snap.cameraTrauma : 0,
+      this.reducedMotion,
+    );
   }
 
   private render(): void {
     this.renderer.render(this.scene, this.camera);
   }
 
-  private createScene(): void {
-    this.scene.background = new THREE.Color('#151713');
-    this.scene.fog = new THREE.Fog('#151713', 20, 44);
-
-    const hemisphere = new THREE.HemisphereLight('#f6f1df', '#2b322d', 1.7);
-    this.scene.add(hemisphere);
-
-    const sun = new THREE.DirectionalLight('#fff1bf', 2.6);
-    sun.position.set(-5, 9, 6);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 0.5;
-    sun.shadow.camera.far = 30;
-    sun.shadow.camera.left = -14;
-    sun.shadow.camera.right = 14;
-    sun.shadow.camera.top = 12;
-    sun.shadow.camera.bottom = -12;
-    this.scene.add(sun);
-
-    this.scene.add(this.createArena());
-    this.scene.add(this.player.group);
-    this.createPickups();
-  }
-
-  private createArena(): THREE.Group {
-    const arena = new THREE.Group();
-    const floorTexture = this.createFloorTexture();
-    floorTexture.wrapS = THREE.RepeatWrapping;
-    floorTexture.wrapT = THREE.RepeatWrapping;
-    floorTexture.repeat.set(ARENA.halfWidth / 2, ARENA.halfDepth / 2);
-
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(ARENA.halfWidth * 2, ARENA.halfDepth * 2, 1, 1),
-      new THREE.MeshStandardMaterial({
-        color: '#2a2c25',
-        map: floorTexture,
-        roughness: 0.72,
-        metalness: 0.02,
-      }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    arena.add(floor);
-
-    const railMaterial = new THREE.MeshStandardMaterial({
-      color: '#d94f35',
-      roughness: 0.52,
-      metalness: 0.08,
-    });
-    const longRailGeometry = new THREE.BoxGeometry(ARENA.halfWidth * 2 + 1, 0.55, 0.42);
-    const shortRailGeometry = new THREE.BoxGeometry(0.42, 0.55, ARENA.halfDepth * 2 + 1);
-    const rails = [
-      new THREE.Mesh(longRailGeometry, railMaterial),
-      new THREE.Mesh(longRailGeometry, railMaterial),
-      new THREE.Mesh(shortRailGeometry, railMaterial),
-      new THREE.Mesh(shortRailGeometry, railMaterial),
-    ];
-    rails[0].position.set(0, 0.28, -ARENA.halfDepth - 0.24);
-    rails[1].position.set(0, 0.28, ARENA.halfDepth + 0.24);
-    rails[2].position.set(-ARENA.halfWidth - 0.24, 0.28, 0);
-    rails[3].position.set(ARENA.halfWidth + 0.24, 0.28, 0);
-    for (const rail of rails) {
-      rail.castShadow = true;
-      rail.receiveShadow = true;
-      arena.add(rail);
-    }
-
-    const markerMaterial = new THREE.MeshBasicMaterial({ color: '#f5ba49' });
-    const markerGeometry = new THREE.RingGeometry(0.68, 0.72, 48);
-    const centerMarker = new THREE.Mesh(markerGeometry, markerMaterial);
-    centerMarker.rotation.x = -Math.PI / 2;
-    centerMarker.position.y = 0.018;
-    arena.add(centerMarker);
-
-    return arena;
-  }
-
-  private createPickups(): void {
-    const positions = [
-      [-8, -4],
-      [-3, -5],
-      [3, -4.8],
-      [8, -3],
-      [-7.5, 3.5],
-      [-1.5, 4.7],
-      [4.5, 3.8],
-      [8.2, 1.4],
-    ];
-
-    positions.forEach(([x, z], index) => {
-      const pickup = new Pickup(index, new THREE.Vector3(x, 0.8, z));
-      this.pickups.push(pickup);
-      this.scene.add(pickup.group);
-    });
-  }
-
-  private createFloorTexture(): THREE.CanvasTexture {
-    const size = 256;
-    const textureCanvas = document.createElement('canvas');
-    textureCanvas.width = size;
-    textureCanvas.height = size;
-    const context = textureCanvas.getContext('2d');
-    if (!context) throw new Error('Could not create floor texture context.');
-
-    context.fillStyle = '#282a24';
-    context.fillRect(0, 0, size, size);
-    context.strokeStyle = 'rgba(246, 241, 223, 0.08)';
-    context.lineWidth = 1;
-    for (let i = 0; i <= size; i += 32) {
-      context.beginPath();
-      context.moveTo(i, 0);
-      context.lineTo(i, size);
-      context.moveTo(0, i);
-      context.lineTo(size, i);
-      context.stroke();
-    }
-    context.strokeStyle = 'rgba(245, 186, 73, 0.24)';
-    context.lineWidth = 2;
-    context.strokeRect(8, 8, size - 16, size - 16);
-
-    const texture = new THREE.CanvasTexture(textureCanvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    return texture;
-  }
-
   private installTestHooks(): void {
-    // Deterministic hooks consumed by tests/visual-regression.template.ts and
-    // bot playtests. Keep these real when evolving the game: silent no-op hooks
-    // produce flaky screenshot baselines.
-    window.__THREE_GAME_TEST_HOOKS__ = {
-      seed: (value: number) => {
-        this.rng = createSeededRandom(value);
+    const applyState = (
+      state: 'title' | 'playing' | 'levelup' | 'boss' | 'victory' | 'gameover',
+    ): WorldSnapshot => {
+      this.vfx.reset();
+      this.heroAnimator.reset();
+      this.snapshot = this.engine.forceTestState(state);
+      this.world.syncObstacles(this.snapshot.obstacles);
+      this.smoothFacing = this.snapshot.player.facingAngle;
+      this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z);
+      // Warm visual sync so camera, hero rig, and world settle cleanly
+      for (let i = 0; i < 4; i++) {
+        this.wallElapsed += 1 / 60;
+        this.syncVisuals(1 / 60, this.snapshot);
+      }
+      this.ui.update(this.snapshot);
+      this.render();
+      this.publishDiagnostics();
+      return this.snapshot;
+    };
+
+    window.__WILDSONG_DEBUG__ = {
+      getSnapshot: () => this.snapshot,
+      forceState: applyState,
+      setManualMode: (enabled: boolean) => {
+        this.manualMode = enabled;
       },
-      setState: (name: string) => {
-        if (name !== 'active-play' && name !== 'complete') throw new Error(`Unknown test state: ${name}`);
-        this.resetRun();
-        if (name === 'complete') this.completeRun();
+      chooseUpgradeIndex: (index: number) => {
+        const choice = this.snapshot.upgradeChoices[index];
+        if (!choice) return false;
+        const ok = this.engine.chooseUpgrade(choice.id);
+        this.snapshot = this.engine.getSnapshot();
+        this.ui.update(this.snapshot);
+        return ok;
+      },
+      stepManual: (dt: number, input?: Partial<InputIntent>) => {
+        this.manualMode = true;
+        resizeRenderer(this.renderer, this.camera, this.maxDpr);
+        this.wallElapsed += dt;
+        const merged: InputIntent = {
+          moveX: input?.moveX ?? 0,
+          moveZ: input?.moveZ ?? 0,
+          dashPressed: input?.dashPressed ?? false,
+        };
+        this.snapshot = this.engine.step(dt, merged);
+        this.syncVisuals(dt, this.snapshot);
+        this.ui.update(this.snapshot);
         this.render();
         this.publishDiagnostics();
-        return { state: name };
+        return this.snapshot;
+      },
+    };
+
+    window.__THREE_GAME_TEST_HOOKS__ = {
+      seed: (value: number) => {
+        this.explicitSeed = value;
+        this.engine.reset(value);
+        this.snapshot = this.engine.getSnapshot();
+        this.world.syncObstacles(this.snapshot.obstacles);
+      },
+      setState: (name: string) => {
+        if (name === 'active-play' || name === 'playing') {
+          applyState('playing');
+          return { state: name };
+        }
+        if (name === 'complete' || name === 'victory') {
+          applyState('victory');
+          return { state: name };
+        }
+        if (name === 'title' || name === 'levelup' || name === 'boss' || name === 'gameover') {
+          applyState(name);
+          return { state: name };
+        }
+        throw new Error(`Unknown test state: ${name}`);
       },
       setPausedForScreenshot: (paused: boolean) => {
         this.pausedForScreenshot = paused;
       },
       setReducedMotion: (enabled: boolean) => {
         this.reducedMotion = enabled;
-        if (enabled) {
-          this.player.stabilizeVisuals();
-          for (const pickup of this.pickups) pickup.stabilizeVisuals();
-        }
+        this.syncVisuals(1 / 60, this.snapshot);
         this.render();
         this.publishDiagnostics();
       },
       hideDebugUi: (hidden: boolean) => {
-        this.debugTools.setHidden(hidden);
+        this.ui.setHidden(hidden);
       },
     };
   }
 
-  private resetRun(): void {
-    this.score = 0;
-    this.elapsed = 0;
-    this.complete = false;
-    this.player.reset();
-    for (const pickup of this.pickups) {
-      pickup.reset(this.rng() * Math.PI * 2);
-    }
-    this.cameraRig.snapTo(this.player.group.position);
-    this.hud.setTarget(this.pickups.length);
-    this.hud.update(this.score, this.pickups.length, this.elapsed, this.complete);
-  }
-
-  private completeRun(): void {
-    for (const pickup of this.pickups) {
-      if (pickup.active) pickup.collect();
-    }
-    this.score = this.pickups.length;
-    this.complete = true;
-    this.hud.update(this.score, this.pickups.length, this.elapsed, this.complete);
-  }
-
   private publishDiagnostics(): void {
     const info = this.renderer.info;
+    const p = this.snapshot.player;
     window.__THREE_GAME_DIAGNOSTICS__ = {
       frame: this.frame,
-      elapsed: this.elapsed,
-      score: this.score,
-      targetScore: this.pickups.length,
-      complete: this.complete,
+      elapsed: this.snapshot.elapsed,
+      score: p.kills,
+      targetScore: 100,
+      complete: this.snapshot.phase === 'victory',
       player: {
         position: {
-          x: this.player.group.position.x,
-          y: this.player.group.position.y,
-          z: this.player.group.position.z,
+          x: p.x,
+          y: getTerrainHeight(p.x, p.z),
+          z: p.z,
         },
-        speed: this.player.velocity.length(),
+        speed: p.speed,
       },
       renderer: {
         calls: info.render.calls,
@@ -336,7 +388,7 @@ export class Game {
         clientHeight: this.canvas.clientHeight,
         width: this.canvas.width,
         height: this.canvas.height,
-        dpr: Math.min(window.devicePixelRatio || 1, this.tuning.maxDpr),
+        dpr: Math.min(window.devicePixelRatio || 1, this.maxDpr),
       },
     };
   }

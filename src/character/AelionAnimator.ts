@@ -1,0 +1,1435 @@
+import * as THREE from 'three';
+import type { HeroAnimState } from '../types/contracts';
+import type { AelionRig } from './AelionRig';
+import type { HeroExpression } from './HeroTextures';
+
+export interface HeroMotionInput {
+  speed: number; // world units/sec (0 = idle, ~3 = walk, ~7+ = run)
+  maxSpeed: number;
+  facingAngle: number; // radians
+  isDashing: boolean;
+  dashProgress: number; // 0..1
+  hurtTimer: number;
+  animState: HeroAnimState;
+  attackSequence: number;
+  attackKind: 'slash_left' | 'slash_right' | 'spin_attack' | 'cast';
+  /** Optional explicit preview clip override (used in Hero Studio Showcase!) */
+  forcedClip?: ShowcaseClipId | null;
+  forcedClipTime?: number;
+  reducedMotion?: boolean;
+}
+
+export type ShowcaseClipId =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'sprint_turn'
+  | 'dash'
+  | 'slash_left'
+  | 'slash_right'
+  | 'spin_attack'
+  | 'cast'
+  | 'hurt'
+  | 'levelup'
+  | 'victory'
+  | 'defeat';
+
+interface Vec3Triple {
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface HeroPose {
+  scale: Vec3Triple;
+  pelvisPos: Vec3Triple;
+  pelvisRot: Vec3Triple;
+  spineLower: Vec3Triple;
+  spineUpper: Vec3Triple;
+  neck: Vec3Triple;
+  head: Vec3Triple;
+  upperArmL: Vec3Triple;
+  forearmL: Vec3Triple;
+  handL: Vec3Triple;
+  upperArmR: Vec3Triple;
+  forearmR: Vec3Triple;
+  handR: Vec3Triple;
+  hipL: Vec3Triple;
+  shinL: Vec3Triple;
+  footL: Vec3Triple;
+  hipR: Vec3Triple;
+  shinR: Vec3Triple;
+  footR: Vec3Triple;
+}
+
+function zero3(): Vec3Triple {
+  return { x: 0, y: 0, z: 0 };
+}
+
+function createEmptyPose(): HeroPose {
+  return {
+    scale: { x: 1, y: 1, z: 1 },
+    pelvisPos: { x: 0, y: 0.92, z: 0 },
+    pelvisRot: zero3(),
+    spineLower: zero3(),
+    spineUpper: zero3(),
+    neck: zero3(),
+    head: zero3(),
+    upperArmL: zero3(),
+    forearmL: zero3(),
+    handL: zero3(),
+    upperArmR: zero3(),
+    forearmR: zero3(),
+    handR: zero3(),
+    hipL: zero3(),
+    shinL: zero3(),
+    footL: zero3(),
+    hipR: zero3(),
+    shinR: zero3(),
+    footR: zero3(),
+  };
+}
+
+function resetPose(p: HeroPose): void {
+  p.scale.x = 1;
+  p.scale.y = 1;
+  p.scale.z = 1;
+  p.pelvisPos.x = 0;
+  p.pelvisPos.y = 0.92;
+  p.pelvisPos.z = 0;
+  for (const k of [
+    'pelvisRot',
+    'spineLower',
+    'spineUpper',
+    'neck',
+    'head',
+    'upperArmL',
+    'forearmL',
+    'handL',
+    'upperArmR',
+    'forearmR',
+    'handR',
+    'hipL',
+    'shinL',
+    'footL',
+    'hipR',
+    'shinR',
+    'footR',
+  ] as const) {
+    p[k].x = 0;
+    p[k].y = 0;
+    p[k].z = 0;
+  }
+}
+
+function lerp3(out: Vec3Triple, target: Vec3Triple, alpha: number): void {
+  out.x += (target.x - out.x) * alpha;
+  out.y += (target.y - out.y) * alpha;
+  out.z += (target.z - out.z) * alpha;
+}
+
+function easeOutCubic(t: number): number {
+  const u = 1 - Math.min(1, Math.max(0, t));
+  return 1 - u * u * u;
+}
+
+function easeInOutQuad(t: number): number {
+  const c = Math.min(1, Math.max(0, t));
+  return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+function angleDiff(a: number, b: number): number {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/**
+ * Dynamic world-space blade smear ribbon attached to Aelion's Runic Wind-Blade.
+ * Uses smooth Catmull-Rom curve subdivision so slashes paint a silky, painterly
+ * Zelda wind-crescent arc with ZERO blocky polygon facets!
+ */
+class BladeTrailRibbon {
+  readonly mesh: THREE.Mesh;
+  private readonly rawSamples = 8;
+  private readonly renderSamples = 28;
+  private readonly tipHistory: THREE.Vector3[] = [];
+  private readonly baseHistory: THREE.Vector3[] = [];
+  private readonly positions: Float32Array;
+  private readonly alphas: Float32Array;
+  private readonly geometry: THREE.BufferGeometry;
+  private readonly material: THREE.ShaderMaterial;
+  private activeStrength = 0;
+
+  constructor() {
+    for (let i = 0; i < this.rawSamples; i++) {
+      this.tipHistory.push(new THREE.Vector3());
+      this.baseHistory.push(new THREE.Vector3());
+    }
+    this.positions = new Float32Array(this.renderSamples * 2 * 3);
+    this.alphas = new Float32Array(this.renderSamples * 2);
+    const indices: number[] = [];
+    for (let i = 0; i < this.renderSamples - 1; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+
+    this.geometry = new THREE.BufferGeometry();
+    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+    this.geometry.setAttribute('aAlpha', new THREE.BufferAttribute(this.alphas, 1));
+    this.geometry.setIndex(indices);
+
+    this.material = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uColorOuter: { value: new THREE.Color('#E8FFFD') },
+        uColorInner: { value: new THREE.Color('#2CDCC9') },
+        uOpacity: { value: 0 },
+      },
+      vertexShader: `
+        attribute float aAlpha;
+        varying float vAlpha;
+        varying float vEdge;
+        void main() {
+          vAlpha = aAlpha;
+          vEdge = mod(float(gl_VertexID), 2.0);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColorOuter;
+        uniform vec3 uColorInner;
+        uniform float uOpacity;
+        varying float vAlpha;
+        varying float vEdge;
+        void main() {
+          vec3 col = mix(uColorInner, uColorOuter, smoothstep(0.25, 0.92, vEdge));
+          float alpha = vAlpha * uOpacity * smoothstep(0.0, 0.65, vEdge);
+          if (alpha < 0.01) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+    this.mesh = new THREE.Mesh(this.geometry, this.material);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 6;
+  }
+
+  reset(tip: THREE.Vector3, base: THREE.Vector3): void {
+    for (let i = 0; i < this.rawSamples; i++) {
+      this.tipHistory[i].copy(tip);
+      this.baseHistory[i].copy(base);
+    }
+    this.activeStrength = 0;
+    this.material.uniforms.uOpacity.value = 0;
+  }
+
+  sample(tip: THREE.Vector3, base: THREE.Vector3, emitting: boolean, dt: number): void {
+    for (let i = this.rawSamples - 1; i > 0; i--) {
+      this.tipHistory[i].copy(this.tipHistory[i - 1]);
+      this.baseHistory[i].copy(this.baseHistory[i - 1]);
+    }
+    this.tipHistory[0].copy(tip);
+    this.baseHistory[0].copy(base);
+
+    const target = emitting ? 0.84 : 0;
+    const rate = emitting ? 28 : 16;
+    this.activeStrength += (target - this.activeStrength) * (1 - Math.exp(-rate * dt));
+    this.material.uniforms.uOpacity.value = this.activeStrength;
+
+    if (this.activeStrength < 0.005) return;
+
+    const tipCurve = new THREE.CatmullRomCurve3(this.tipHistory, false, 'centripetal', 0.5);
+    const baseCurve = new THREE.CatmullRomCurve3(this.baseHistory, false, 'centripetal', 0.5);
+
+    for (let i = 0; i < this.renderSamples; i++) {
+      const u = i / (this.renderSamples - 1);
+      const fade = Math.pow(1 - u, 1.85);
+      const b = baseCurve.getPoint(u);
+      const tp = tipCurve.getPoint(u);
+      // Taper inner edge slightly toward tip at tail end so smear ends in a sharp crescent!
+      b.lerp(tp, 0.28 + u * 0.52);
+
+      const idx = i * 6;
+      this.positions[idx + 0] = b.x;
+      this.positions[idx + 1] = b.y;
+      this.positions[idx + 2] = b.z;
+      this.positions[idx + 3] = tp.x;
+      this.positions[idx + 4] = tp.y;
+      this.positions[idx + 5] = tp.z;
+
+      this.alphas[i * 2] = fade * 0.25;
+      this.alphas[i * 2 + 1] = fade;
+    }
+
+    (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.geometry.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  dispose(): void {
+    this.geometry.dispose();
+    this.material.dispose();
+  }
+}
+
+export class AelionAnimator {
+  readonly bladeTrail = new BladeTrailRibbon();
+
+  private readonly currentPose = createEmptyPose();
+  private readonly targetPose = createEmptyPose();
+
+  private gaitPhase = 0;
+  private idleTime = 0;
+  private smoothSpeed = 0;
+  private prevFacing = 0;
+  private smoothTurnRate = 0;
+
+  // One-shot action layer state
+  private lastAttackSeq = -1;
+  private activeAction: 'none' | 'slash_left' | 'slash_right' | 'spin_attack' | 'cast' | 'levelup' = 'none';
+  private actionTime = 0;
+  private actionDuration = 0.45;
+
+  // Blinking & gaze soul state
+  private blinkTimer = 2.4;
+  private blinkProgress = 0;
+  private doubleBlinkQueued = false;
+  private gazeX = 0;
+  private gazeY = 0;
+
+  // Secondary physics springs (6-node chains driving silky continuous ribbons!)
+  private scarfAnglesA = [0, 0, 0, 0, 0, 0];
+  private scarfPitchA = [0, 0, 0, 0, 0, 0];
+  private scarfAnglesB = [0, 0, 0, 0, 0, 0];
+  private scarfPitchB = [0, 0, 0, 0, 0, 0];
+  private ponyPitch = [0, 0, 0];
+  private ponyYaw = [0, 0, 0];
+  private compassRoll = 0;
+  private compassPitch = 0;
+  private compassRollVel = 0;
+  private compassPitchVel = 0;
+  private prevPelvisY = 0.92;
+
+  private readonly tmpTip = new THREE.Vector3();
+  private readonly tmpBase = new THREE.Vector3();
+  private trailInitialized = false;
+
+  constructor(private readonly rig: AelionRig) {
+    // Initialize pose cleanly at standing idle
+    this.evaluateIdle(this.currentPose, 0);
+    this.applyPoseToBones(this.currentPose);
+  }
+
+  reset(): void {
+    this.gaitPhase = 0;
+    this.idleTime = 0;
+    this.smoothSpeed = 0;
+    this.smoothTurnRate = 0;
+    this.lastAttackSeq = -1;
+    this.activeAction = 'none';
+    this.actionTime = 0;
+    this.trailInitialized = false;
+    this.rig.setSwordDrawn(true);
+    this.rig.setEmissiveOverlay(0x000000, 0);
+  }
+
+  triggerLevelUp(): void {
+    this.activeAction = 'levelup';
+    this.actionTime = 0;
+    this.actionDuration = 0.85;
+  }
+
+  update(dt: number, elapsed: number, input: HeroMotionInput): void {
+    const safeDt = clamp(dt, 0.0001, 0.05);
+    if (input.reducedMotion) {
+      this.evaluateIdle(this.targetPose, 0.4);
+      this.applyPoseToBones(this.targetPose);
+      this.rig.updateScarfRibbons();
+      this.rig.faceCanvas.redraw('cheerful', 0, 0, 0);
+      this.rig.bones.swordTipMarker.getWorldPosition(this.tmpTip);
+      this.rig.bones.swordBaseMarker.getWorldPosition(this.tmpBase);
+      this.bladeTrail.reset(this.tmpTip, this.tmpBase);
+      return;
+    }
+
+    // Track turning rate for athletic banking & scarf whip!
+    const dAngle = angleDiff(input.facingAngle, this.prevFacing);
+    this.prevFacing = input.facingAngle;
+    const rawTurnRate = clamp(dAngle / safeDt, -10, 10);
+    this.smoothTurnRate += (rawTurnRate - this.smoothTurnRate) * (1 - Math.exp(-10 * safeDt));
+
+    // Handle explicit showcase clip override vs live gameplay state
+    let expression: HeroExpression = 'cheerful';
+    let bladeGlow = 0;
+    let trailEmitting = false;
+    let compassBoost = 0;
+    let blendRate = 14;
+    let spinWhip = 0;
+
+    resetPose(this.targetPose);
+
+    if (input.forcedClip) {
+      const t = input.forcedClipTime ?? elapsed;
+      const res = this.evaluateShowcaseClip(input.forcedClip, t, safeDt);
+      expression = res.expression;
+      bladeGlow = res.bladeGlow;
+      trailEmitting = res.trailEmitting;
+      compassBoost = res.compassBoost;
+      blendRate = res.blendRate;
+      spinWhip = res.spinWhip;
+    } else {
+      // Live Gameplay Animation State Machine
+      const normSpeed = clamp(input.speed / Math.max(1, input.maxSpeed), 0, 1.45);
+      this.smoothSpeed += (normSpeed - this.smoothSpeed) * (1 - Math.exp(-12 * safeDt));
+
+      // Detect new weapon cast / attack trigger
+      if (input.attackSequence !== this.lastAttackSeq && input.attackSequence > 0) {
+        this.lastAttackSeq = input.attackSequence;
+        if (this.activeAction !== 'levelup') {
+          this.activeAction = input.attackKind;
+          this.actionTime = 0;
+          this.actionDuration =
+            input.attackKind === 'spin_attack'
+              ? 0.56
+              : input.attackKind === 'cast'
+                ? 0.42
+                : 0.38;
+        }
+      }
+
+      if (this.activeAction !== 'none') {
+        this.actionTime += safeDt;
+        if (this.actionTime >= this.actionDuration) {
+          this.activeAction = 'none';
+        }
+      }
+
+      // Base full-body state selection
+      if (input.animState === 'defeat') {
+        this.rig.setSwordDrawn(true);
+        this.evaluateDefeat(this.targetPose, elapsed);
+        expression = 'exhausted';
+        blendRate = 7;
+      } else if (input.animState === 'victory') {
+        this.rig.setSwordDrawn(true);
+        this.evaluateVictory(this.targetPose, elapsed);
+        expression = 'triumphant';
+        compassBoost = 0.7;
+        blendRate = 9;
+      } else if (input.isDashing) {
+        this.rig.setSwordDrawn(true);
+        this.evaluateDash(this.targetPose, input.dashProgress);
+        expression = 'fierce';
+        bladeGlow = 0.55;
+        trailEmitting = true;
+        blendRate = 24;
+      } else if (input.hurtTimer > 0.08) {
+        this.rig.setSwordDrawn(true);
+        const hurtT = clamp(1 - input.hurtTimer / 0.35, 0, 1);
+        this.evaluateHurt(this.targetPose, hurtT);
+        expression = 'wince';
+        blendRate = 24;
+      } else {
+        // Locomotion base (Idle <-> Walk <-> Run)
+        this.rig.setSwordDrawn(true);
+        if (this.smoothSpeed < 0.08) {
+          this.idleTime += safeDt;
+          this.evaluateIdle(this.targetPose, this.idleTime);
+          expression = 'cheerful';
+          blendRate = 10;
+        } else {
+          const strideRate = 5.4 + this.smoothSpeed * 5.8;
+          this.gaitPhase += safeDt * strideRate;
+          const runWeight = clamp((this.smoothSpeed - 0.15) / 0.65, 0, 1);
+          this.evaluateLocomotion(this.targetPose, this.gaitPhase, runWeight, this.smoothTurnRate);
+          expression = runWeight > 0.5 ? 'determined' : 'cheerful';
+          blendRate = 15;
+        }
+
+        // Layer active combat/celebration action cleanly over locomotion!
+        if (this.activeAction !== 'none') {
+          const u = clamp(this.actionTime / this.actionDuration, 0, 1);
+          if (this.activeAction === 'slash_left') {
+            this.layerSlash(this.targetPose, u, 1, this.smoothSpeed > 0.12);
+            expression = u > 0.18 && u < 0.72 ? 'fierce' : 'determined';
+            bladeGlow = Math.sin(u * Math.PI) * 0.95;
+            trailEmitting = u > 0.18 && u < 0.68;
+            blendRate = 26;
+          } else if (this.activeAction === 'slash_right') {
+            this.layerSlash(this.targetPose, u, -1, this.smoothSpeed > 0.12);
+            expression = u > 0.18 && u < 0.72 ? 'fierce' : 'determined';
+            bladeGlow = Math.sin(u * Math.PI) * 0.95;
+            trailEmitting = u > 0.18 && u < 0.68;
+            blendRate = 26;
+          } else if (this.activeAction === 'spin_attack') {
+            this.evaluateSpinAttack(this.targetPose, u);
+            expression = 'fierce';
+            bladeGlow = Math.sin(u * Math.PI) * 1.15;
+            trailEmitting = u > 0.14 && u < 0.84;
+            spinWhip = u > 0.14 && u < 0.8 ? 1.0 : 0;
+            blendRate = 28;
+          } else if (this.activeAction === 'cast') {
+            this.layerCast(this.targetPose, u);
+            expression = 'determined';
+            compassBoost = Math.sin(u * Math.PI) * 1.6;
+            blendRate = 20;
+          } else if (this.activeAction === 'levelup') {
+            this.evaluateLevelUp(this.targetPose, u);
+            expression = 'triumphant';
+            bladeGlow = Math.sin(u * Math.PI) * 0.9;
+            compassBoost = Math.sin(u * Math.PI) * 1.8;
+            blendRate = 18;
+          }
+        }
+      }
+    }
+
+    // Smoothly damp current pose toward target pose (zero mechanical snapping!)
+    const alpha = 1 - Math.exp(-blendRate * safeDt);
+    lerp3(this.currentPose.scale, this.targetPose.scale, alpha);
+    lerp3(this.currentPose.pelvisPos, this.targetPose.pelvisPos, alpha);
+    lerp3(this.currentPose.pelvisRot, this.targetPose.pelvisRot, alpha);
+    lerp3(this.currentPose.spineLower, this.targetPose.spineLower, alpha);
+    lerp3(this.currentPose.spineUpper, this.targetPose.spineUpper, alpha);
+    lerp3(this.currentPose.neck, this.targetPose.neck, alpha);
+    lerp3(this.currentPose.head, this.targetPose.head, alpha);
+    lerp3(this.currentPose.upperArmL, this.targetPose.upperArmL, alpha);
+    lerp3(this.currentPose.forearmL, this.targetPose.forearmL, alpha);
+    lerp3(this.currentPose.handL, this.targetPose.handL, alpha);
+    lerp3(this.currentPose.upperArmR, this.targetPose.upperArmR, alpha);
+    lerp3(this.currentPose.forearmR, this.targetPose.forearmR, alpha);
+    lerp3(this.currentPose.handR, this.targetPose.handR, alpha);
+    lerp3(this.currentPose.hipL, this.targetPose.hipL, alpha);
+    lerp3(this.currentPose.shinL, this.targetPose.shinL, alpha);
+    lerp3(this.currentPose.footL, this.targetPose.footL, alpha);
+    lerp3(this.currentPose.hipR, this.targetPose.hipR, alpha);
+    lerp3(this.currentPose.shinR, this.targetPose.shinR, alpha);
+    lerp3(this.currentPose.footR, this.targetPose.footR, alpha);
+
+    this.applyPoseToBones(this.currentPose);
+
+    // Update living secondary physics (scarf ribbons, ponytail, ahoge, ears, tunic flaps, hip compass!)
+    const effectiveSpeed = input.forcedClip
+      ? input.forcedClip === 'run' || input.forcedClip === 'sprint_turn'
+        ? 1.05
+        : input.forcedClip === 'dash'
+          ? 1.65
+          : input.forcedClip === 'walk'
+            ? 0.45
+            : 0.05
+      : this.smoothSpeed;
+
+    const effectiveTurn =
+      input.forcedClip === 'sprint_turn'
+        ? Math.sin((input.forcedClipTime ?? elapsed) * 2.2) * 3.8
+        : this.smoothTurnRate;
+
+    this.updateSecondaryPhysics(safeDt, elapsed, effectiveSpeed, effectiveTurn, spinWhip);
+
+    // Update glowing relic materials & hurt flash
+    this.rig.bladeGlowMat.opacity = clamp(bladeGlow * 0.62, 0, 0.72);
+    this.rig.bladeMat.emissiveIntensity = 0.25 + bladeGlow * 0.9;
+    this.rig.compassCoreMat.emissiveIntensity = 0.85 + Math.sin(elapsed * 3.2) * 0.18 + compassBoost;
+
+    if (input.hurtTimer > 0) {
+      const pulse = Math.sin(elapsed * 36) * 0.5 + 0.5;
+      this.rig.setEmissiveOverlay(0xff4433, clamp(input.hurtTimer * 1.4 * pulse, 0, 0.55));
+    } else if (this.activeAction === 'levelup') {
+      this.rig.setEmissiveOverlay(0xffe07d, 0.22);
+    } else {
+      this.rig.setEmissiveOverlay(0x000000, 0);
+    }
+
+    // Update expressive blinking & subtle gaze tracking
+    this.updateFaceExpression(safeDt, elapsed, expression, effectiveTurn);
+
+    // Update world-space continuous scarf ribbons + blade smear trail
+    this.rig.updateScarfRibbons();
+    this.rig.bones.swordTipMarker.getWorldPosition(this.tmpTip);
+    this.rig.bones.swordBaseMarker.getWorldPosition(this.tmpBase);
+    if (!this.trailInitialized) {
+      this.bladeTrail.reset(this.tmpTip, this.tmpBase);
+      this.trailInitialized = true;
+    } else {
+      this.bladeTrail.sample(this.tmpTip, this.tmpBase, trailEmitting, safeDt);
+    }
+  }
+
+  private evaluateShowcaseClip(
+    clip: ShowcaseClipId,
+    t: number,
+    dt: number,
+  ): {
+    expression: HeroExpression;
+    bladeGlow: number;
+    trailEmitting: boolean;
+    compassBoost: number;
+    blendRate: number;
+    spinWhip: number;
+  } {
+    this.rig.setSwordDrawn(clip !== 'idle' || Math.floor(t / 4) % 2 === 1);
+    switch (clip) {
+      case 'idle':
+        this.rig.setSwordDrawn(true);
+        this.evaluateIdle(this.targetPose, t);
+        return { expression: 'cheerful', bladeGlow: 0, trailEmitting: false, compassBoost: 0.1, blendRate: 12, spinWhip: 0 };
+      case 'walk':
+        this.rig.setSwordDrawn(true);
+        this.evaluateLocomotion(this.targetPose, t * 6.4, 0.22, 0);
+        return { expression: 'cheerful', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 14, spinWhip: 0 };
+      case 'run':
+        this.rig.setSwordDrawn(true);
+        this.evaluateLocomotion(this.targetPose, t * 11.2, 1.0, 0);
+        return { expression: 'determined', bladeGlow: 0.1, trailEmitting: false, compassBoost: 0, blendRate: 16, spinWhip: 0 };
+      case 'sprint_turn': {
+        this.rig.setSwordDrawn(true);
+        const turn = Math.sin(t * 2.4) * 3.8;
+        this.evaluateLocomotion(this.targetPose, t * 11.6, 1.05, turn);
+        return { expression: 'determined', bladeGlow: 0.12, trailEmitting: false, compassBoost: 0, blendRate: 16, spinWhip: 0 };
+      }
+      case 'dash': {
+        this.rig.setSwordDrawn(true);
+        const u = (t % 1.05) / 0.72;
+        if (u <= 1) {
+          this.evaluateDash(this.targetPose, u);
+          return { expression: 'fierce', bladeGlow: 0.65, trailEmitting: true, compassBoost: 0.3, blendRate: 26, spinWhip: 0 };
+        }
+        this.evaluateLocomotion(this.targetPose, t * 11, 0.85, 0);
+        return { expression: 'determined', bladeGlow: 0.1, trailEmitting: false, compassBoost: 0, blendRate: 14, spinWhip: 0 };
+      }
+      case 'slash_left': {
+        this.rig.setSwordDrawn(true);
+        this.evaluateIdle(this.targetPose, t);
+        const cycle = (t % 0.68) / 0.56;
+        const u = clamp(cycle, 0, 1);
+        if (cycle < 1) {
+          this.layerSlash(this.targetPose, u, 1, false);
+          return {
+            expression: u > 0.18 && u < 0.72 ? 'fierce' : 'determined',
+            bladeGlow: Math.sin(u * Math.PI) * 1.0,
+            trailEmitting: u > 0.18 && u < 0.7,
+            compassBoost: 0.2,
+            blendRate: 26,
+            spinWhip: 0,
+          };
+        }
+        return { expression: 'determined', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 12, spinWhip: 0 };
+      }
+      case 'slash_right': {
+        this.rig.setSwordDrawn(true);
+        this.evaluateIdle(this.targetPose, t);
+        const cycle = (t % 0.68) / 0.56;
+        const u = clamp(cycle, 0, 1);
+        if (cycle < 1) {
+          this.layerSlash(this.targetPose, u, -1, false);
+          return {
+            expression: u > 0.18 && u < 0.72 ? 'fierce' : 'determined',
+            bladeGlow: Math.sin(u * Math.PI) * 1.0,
+            trailEmitting: u > 0.18 && u < 0.7,
+            compassBoost: 0.2,
+            blendRate: 26,
+            spinWhip: 0,
+          };
+        }
+        return { expression: 'determined', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 12, spinWhip: 0 };
+      }
+      case 'spin_attack': {
+        this.rig.setSwordDrawn(true);
+        const cycle = (t % 0.92) / 0.80;
+        if (cycle < 1) {
+          this.evaluateSpinAttack(this.targetPose, cycle);
+          return {
+            expression: 'fierce',
+            bladeGlow: Math.sin(cycle * Math.PI) * 1.2,
+            trailEmitting: cycle > 0.15 && cycle < 0.85,
+            compassBoost: 0.8,
+            blendRate: 28,
+            spinWhip: cycle > 0.16 && cycle < 0.78 ? 1.0 : 0,
+          };
+        }
+        this.evaluateIdle(this.targetPose, t);
+        return { expression: 'determined', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 12, spinWhip: 0 };
+      }
+      case 'cast': {
+        this.rig.setSwordDrawn(true);
+        this.evaluateIdle(this.targetPose, t);
+        const cycle = (t % 1.15) / 0.72;
+        if (cycle < 1) {
+          this.layerCast(this.targetPose, cycle);
+          return {
+            expression: 'determined',
+            bladeGlow: 0.2,
+            trailEmitting: false,
+            compassBoost: Math.sin(cycle * Math.PI) * 2.0,
+            blendRate: 20,
+            spinWhip: 0,
+          };
+        }
+        return { expression: 'cheerful', bladeGlow: 0, trailEmitting: false, compassBoost: 0.3, blendRate: 12, spinWhip: 0 };
+      }
+      case 'hurt': {
+        this.rig.setSwordDrawn(true);
+        const u = clamp((t % 0.9) / 0.55, 0, 1);
+        this.evaluateHurt(this.targetPose, u);
+        return { expression: 'wince', bladeGlow: 0, trailEmitting: false, compassBoost: 0, blendRate: 24, spinWhip: 0 };
+      }
+      case 'levelup': {
+        this.rig.setSwordDrawn(true);
+        const u = clamp((t % 1.35) / 1.05, 0, 1);
+        this.evaluateLevelUp(this.targetPose, u);
+        return {
+          expression: 'triumphant',
+          bladeGlow: Math.sin(u * Math.PI) * 1.1,
+          trailEmitting: u > 0.15 && u < 0.65,
+          compassBoost: 1.8,
+          blendRate: 18,
+          spinWhip: 0,
+        };
+      }
+      case 'victory':
+        this.rig.setSwordDrawn(true);
+        this.evaluateVictory(this.targetPose, t);
+        return { expression: 'triumphant', bladeGlow: 0.35, trailEmitting: false, compassBoost: 0.9, blendRate: 10, spinWhip: 0 };
+      case 'defeat':
+        this.rig.setSwordDrawn(true);
+        this.evaluateDefeat(this.targetPose, t);
+        return { expression: 'exhausted', bladeGlow: 0, trailEmitting: false, compassBoost: -0.5, blendRate: 8, spinWhip: 0 };
+    }
+    void dt;
+  }
+
+  // ==================== HEROIC ORGANIC MOTION EVALUATORS ====================
+
+  private evaluateIdle(p: HeroPose, t: number): void {
+    // Warm rhythmic breathing + subtle relaxed contrapposto weight shift (NEVER statue-stiff!)
+    const breath = Math.sin(t * 2.15);
+    const sway = Math.sin(t * 0.95);
+    const glance = Math.sin(t * 0.55) * 0.22 + Math.sin(t * 1.15) * 0.06;
+
+    // Gentle periodic fidget: every ~5.5s, Aelion glances proudly down at his compass or takes a deep heroic breath!
+    const fidgetCycle = t % 6.2;
+    const fidgetWeight =
+      fidgetCycle > 3.2 && fidgetCycle < 5.0
+        ? Math.sin(((fidgetCycle - 3.2) / 1.8) * Math.PI)
+        : 0;
+
+    // Subtle heroic contrapposto stance: right foot slightly forward, weight softly resting on left hip
+    p.pelvisPos.x = 0.028 + sway * 0.018;
+    p.pelvisPos.y = 0.912 + breath * 0.010;
+    p.pelvisRot.y = -0.14 + sway * 0.05;
+    p.pelvisRot.z = -0.045 - sway * 0.025;
+
+    // S-curve spine balance + chest breathing
+    p.spineLower.x = 0.04 + breath * 0.018;
+    p.spineLower.z = 0.025 + sway * 0.015;
+    p.spineUpper.x = -0.03 + breath * 0.026;
+    p.spineUpper.y = 0.12 - sway * 0.04;
+    p.spineUpper.z = 0.02;
+
+    // Curious attentive head scanning the sunlit plateau
+    p.neck.x = -0.02 - breath * 0.015;
+    p.head.y = glance + fidgetWeight * 0.32;
+    p.head.x = 0.03 + Math.sin(t * 0.72) * 0.045 + fidgetWeight * 0.14;
+    p.head.z = Math.sin(t * 0.6) * 0.04 - fidgetWeight * 0.06;
+
+    // Left arm relaxed, gently resting near hip compass (fidget lifts hand slightly to check compass!)
+    p.upperArmL.x = 0.08 + breath * 0.03 - fidgetWeight * 0.28;
+    p.upperArmL.z = 0.20 + breath * 0.025 - fidgetWeight * 0.12;
+    p.forearmL.x = -0.34 - breath * 0.04 - fidgetWeight * 0.55;
+    p.forearmL.y = 0.14 + fidgetWeight * 0.35;
+    p.handL.z = -0.08;
+
+    // Right arm holds Runic Wind-Blade at a relaxed, grounded heroic down-rear angle (NEVER horizontal flagpole!)
+    p.upperArmR.x = 0.24 - breath * 0.03;
+    p.upperArmR.z = -0.22 - breath * 0.025;
+    p.upperArmR.y = -0.18;
+    p.forearmR.x = -0.32 + breath * 0.03;
+    p.forearmR.y = -0.12;
+    p.handR.x = 0.72; // angles blade tip cleanly downward & slightly behind hip like Link!
+    p.handR.z = -0.18;
+
+    // Planted natural adventurer stance (slight knee softness so he looks ready to leap!)
+    p.hipL.x = -0.06;
+    p.hipL.z = 0.07;
+    p.hipL.y = 0.12;
+    p.shinL.x = 0.12;
+    p.footL.x = -0.06;
+
+    p.hipR.x = 0.09;
+    p.hipR.z = -0.07;
+    p.hipR.y = -0.14;
+    p.shinR.x = 0.11;
+    p.footR.x = -0.20;
+  }
+
+  private evaluateLocomotion(
+    p: HeroPose,
+    phase: number,
+    runWeight: number, // 0 = brisk walk, 1 = athletic BotW hero sprint!
+    turnRate: number,
+  ): void {
+    // Asymmetric warped gait phase: quicker forward leg snap, strong grounded push-back!
+    const pL = phase + 0.22 * Math.sin(phase);
+    const pR = phase + Math.PI + 0.22 * Math.sin(phase + Math.PI);
+
+    const sL = Math.sin(pL);
+    const cL = Math.cos(pL);
+    const sR = Math.sin(pR);
+    const cR = Math.cos(pR);
+
+    // Double-frequency vertical bounce: dips at contact absorption, lifts smoothly on push-off
+    const bounceWave = Math.cos(phase * 2 - 0.35);
+    const drop = 0.025 + runWeight * 0.055;
+    const bounceAmp = 0.035 + runWeight * 0.065;
+
+    // Athletic forward sprint lean & banking into turns
+    const bank = clamp(-turnRate * 0.085, -0.30, 0.30);
+    const forwardLean = 0.12 + runWeight * 0.26;
+
+    // Subtle squash & stretch synced to stride impact/push-off!
+    p.scale.y = 1 + bounceWave * (0.018 + runWeight * 0.028);
+    p.scale.x = 1 - bounceWave * (0.010 + runWeight * 0.016);
+    p.scale.z = p.scale.x;
+
+    // Pelvis bounce, lateral weight shift toward planted foot, hip twist, and turn bank
+    p.pelvisPos.y = 0.92 - drop + bounceWave * bounceAmp;
+    p.pelvisPos.x = Math.sin(phase) * (0.025 + runWeight * 0.02);
+    p.pelvisRot.x = forwardLean * 0.45;
+    p.pelvisRot.y = Math.sin(phase) * (0.14 + runWeight * 0.14);
+    p.pelvisRot.z = Math.sin(phase) * (0.05 + runWeight * 0.04) + bank * 0.55;
+
+    // Spine counter-rotation & dynamic S-curve forward drive
+    p.spineLower.x = forwardLean * 0.48 + Math.cos(phase * 2) * 0.03;
+    p.spineLower.y = -p.pelvisRot.y * 0.65;
+    p.spineLower.z = bank * 0.45;
+
+    p.spineUpper.x = forwardLean * 0.35;
+    p.spineUpper.y = -p.pelvisRot.y * 0.85;
+    p.spineUpper.z = bank * 0.35;
+
+    // Head stays level & looks eagerly forward into the turn!
+    p.neck.x = -forwardLean * 0.55;
+    p.head.x = -forwardLean * 0.32 + Math.cos(phase * 2) * 0.025;
+    p.head.y = clamp(turnRate * 0.12, -0.35, 0.35);
+    p.head.z = -bank * 0.42;
+
+    // Legs: High athletic knee drive on forward swing, strong extension on push-off, natural foot roll
+    const strideAmp = 0.50 + runWeight * 0.42;
+    const kneeFlexBase = 0.14 + runWeight * 0.24;
+
+    // Left leg
+    p.hipL.x = -sL * strideAmp - runWeight * 0.08;
+    p.hipL.z = 0.04;
+    // Knee bends deeply when passing/lifting (cL > 0) and softens on landing!
+    const liftL = Math.max(0, cL);
+    const landL = Math.max(0, -sL) * 0.22;
+    p.shinL.x = kneeFlexBase + liftL * (0.72 + runWeight * 0.58) + landL;
+    // Foot rolls: dorsiflexes on heel strike, points gracefully during toe-off!
+    p.footL.x = clamp(-p.hipL.x * 0.35 - liftL * 0.35 + Math.max(0, sL) * 0.42, -0.45, 0.58);
+
+    // Right leg
+    p.hipR.x = -sR * strideAmp - runWeight * 0.08;
+    p.hipR.z = -0.04;
+    const liftR = Math.max(0, cR);
+    const landR = Math.max(0, -sR) * 0.22;
+    p.shinR.x = kneeFlexBase + liftR * (0.72 + runWeight * 0.58) + landR;
+    p.footR.x = clamp(-p.hipR.x * 0.35 - liftR * 0.35 + Math.max(0, sR) * 0.42, -0.45, 0.58);
+
+    // Arms: Asymmetric pumping left arm + ergonomic swept-back blade carry on right arm (pure BotW Link run!)
+    const armAmp = 0.52 + runWeight * 0.45;
+    p.upperArmL.x = sL * armAmp + 0.08;
+    p.upperArmL.z = 0.16 + runWeight * 0.14;
+    // Elbow tightens on forward swing, opens slightly on back swing!
+    p.forearmL.x = -(0.52 + runWeight * 0.58 + Math.max(0, -sL) * 0.38);
+    p.forearmL.y = 0.18;
+
+    // Right sword arm trails the Runic Wind-Blade heroically back & outward behind his hip (pure BotW sprint!)
+    p.upperArmR.x = sR * (armAmp * 0.45) + 0.42 + runWeight * 0.28;
+    p.upperArmR.z = -(0.32 + runWeight * 0.22);
+    p.upperArmR.y = -0.28;
+    p.forearmR.x = -(0.26 + runWeight * 0.22 + Math.max(0, -sR) * 0.16);
+    p.forearmR.y = -0.22;
+    p.handR.x = 0.85 + runWeight * 0.25; // sweeps blade tip gracefully back-and-down, zero thigh clip!
+    p.handR.z = -0.16;
+  }
+
+  private evaluateDash(p: HeroPose, uRaw: number): void {
+    // Sleek BotW Wind-Step Aero-Lunge Dash! Low horizontal surge cutting the wind,
+    // sword swept dramatically behind him, left hand slicing forward, scarf streaming!
+    const u = clamp(uRaw, 0, 1);
+
+    if (u < 0.14) {
+      // Crisp athletic launch crouch
+      const a = easeOutCubic(u / 0.14);
+      p.scale.y = 1 - a * 0.13;
+      p.scale.x = 1 + a * 0.09;
+      p.scale.z = 1 + a * 0.09;
+      p.pelvisPos.y = 0.92 - a * 0.22;
+      p.pelvisRot.x = a * 0.48;
+      p.spineUpper.x = a * 0.32;
+      p.head.x = -a * 0.42;
+      p.hipL.x = -a * 0.82;
+      p.shinL.x = a * 1.15;
+      p.hipR.x = a * 0.58;
+      p.shinR.x = a * 0.48;
+      p.upperArmR.x = 0.72 * a;
+      p.upperArmR.z = -0.45 * a;
+      p.handR.x = 0.85;
+      p.upperArmL.x = -0.55 * a;
+      p.forearmL.x = -0.8 * a;
+      return;
+    }
+
+    if (u < 0.80) {
+      // High-speed ergonomic wind-glide surge (hover-skimming slightly above meadow!)
+      const m = (u - 0.14) / 0.66;
+      const arch = Math.sin(m * Math.PI);
+      p.scale.z = 1 + arch * 0.15;
+      p.scale.y = 1 - arch * 0.07;
+      p.scale.x = 1 - arch * 0.05;
+
+      p.pelvisPos.y = 0.78 + arch * 0.24;
+      p.pelvisRot.x = 0.76 + arch * 0.12;
+      p.pelvisRot.y = -0.26;
+      p.spineLower.x = 0.24;
+      p.spineUpper.x = 0.22;
+      p.spineUpper.y = 0.32;
+      // Head stays laser-focused forward!
+      p.neck.x = -0.52;
+      p.head.x = -0.48;
+      p.head.y = -0.06;
+
+      // Dynamic flying-knee lead leg & trailing aerodynamic back leg!
+      p.hipL.x = -1.05;
+      p.shinL.x = 1.38;
+      p.footL.x = 0.35;
+
+      p.hipR.x = 0.72;
+      p.shinR.x = 0.55;
+      p.footR.x = 0.48;
+
+      // Left arm reaches forward cutting the air; right arm sweeps Runic Wind-Blade dramatically behind!
+      p.upperArmL.x = -1.12;
+      p.upperArmL.z = 0.28;
+      p.forearmL.x = -0.52;
+
+      p.upperArmR.x = 0.96;
+      p.upperArmR.z = -0.58;
+      p.upperArmR.y = -0.25;
+      p.forearmR.x = -0.18;
+      p.handR.x = 0.82;
+      return;
+    }
+
+    // Springy heroic slide-plant recovery
+    const r = (u - 0.80) / 0.20;
+    const bounce = Math.sin(r * Math.PI);
+    const inv = 1 - easeInOutQuad(r);
+    p.scale.y = 1 - bounce * 0.11;
+    p.scale.x = 1 + bounce * 0.07;
+    p.scale.z = 1 + bounce * 0.07;
+    p.pelvisPos.y = 0.92 - inv * 0.16;
+    p.pelvisRot.x = inv * 0.42;
+    p.spineUpper.x = inv * 0.24;
+    p.head.x = -inv * 0.35;
+    p.hipL.x = -0.58 * inv;
+    p.shinL.x = 0.88 * inv;
+    p.hipR.x = 0.42 * inv;
+    p.shinR.x = 0.52 * inv;
+    p.upperArmL.z = 0.38;
+    p.upperArmR.z = -0.42;
+    p.upperArmR.x = 0.35;
+    p.forearmR.x = -0.35;
+    p.handR.x = 0.75;
+  }
+
+  /**
+   * 5-beat sword cleave layered cleanly onto upper body (and athletic lunge stance when stationary!).
+   * dir = +1: Forehand right-to-left diagonal cleave
+   * dir = -1: Reverse backhand left-to-right rising cleave
+   */
+  private layerSlash(p: HeroPose, uRaw: number, dir: 1 | -1, isMoving: boolean): void {
+    const u = clamp(uRaw, 0, 1);
+
+    // 5-beat timing curve:
+    // 0.00..0.22: Wind-up anticipation (coil shoulder & torso back)
+    // 0.22..0.52: Explosive strike sweep (fast whip!)
+    // 0.52..0.78: Follow-through hold & slight overshoot settle
+    // 0.78..1.00: Athletic recovery back to base
+    let swing = 0; // -1 coiled -> +1 full follow-through
+    let weight = 1;
+    if (u < 0.22) {
+      swing = -easeOutCubic(u / 0.22);
+    } else if (u < 0.52) {
+      const s = (u - 0.22) / 0.30;
+      swing = -1 + easeOutCubic(s) * 2.12; // slight 12% overshoot!
+    } else if (u < 0.78) {
+      const f = (u - 0.52) / 0.26;
+      swing = 1.12 - f * 0.14;
+    } else {
+      const r = (u - 0.78) / 0.22;
+      swing = 0.98 * (1 - easeInOutQuad(r));
+      weight = 1 - easeInOutQuad(r);
+    }
+
+    // Torso whip & heroic forward commitment
+    p.spineLower.y += dir * swing * 0.38;
+    p.spineUpper.y += dir * swing * 0.62;
+    p.spineUpper.x += weight * 0.16 + Math.max(0, swing) * 0.10;
+    p.spineUpper.z += -dir * swing * 0.10;
+
+    // Head stays locked onto target ahead while body twists!
+    p.head.y = -dir * swing * 0.52;
+    p.head.x = -0.06;
+
+    // Right sword arm — sweeping huge, unmistakable diagonal crescent arc!
+    if (dir > 0) {
+      // Forehand: coils high-right, cleaves fiercely across front to low-left
+      p.upperArmR.x = -0.95 - swing * 0.55;
+      p.upperArmR.y = -0.75 + swing * 1.45;
+      p.upperArmR.z = -0.68 + Math.max(0, swing) * 0.95;
+      p.forearmR.x = -0.58 + Math.abs(swing) * 0.32;
+      p.forearmR.y = -0.2 + swing * 0.4;
+      p.handR.x = 0.15 + swing * 0.32;
+      p.handR.z = -0.25 + swing * 0.45;
+    } else {
+      // Backhand rising cleave: coils low-left across chest, whips out high-right!
+      p.upperArmR.x = -0.75 - swing * 0.55;
+      p.upperArmR.y = 0.75 - swing * 1.55;
+      p.upperArmR.z = 0.35 - swing * 1.05;
+      p.forearmR.x = -0.62 + Math.max(0, swing) * 0.44;
+      p.forearmR.y = 0.25 - swing * 0.55;
+      p.handR.x = 0.25 - swing * 0.18;
+      p.handR.z = 0.35 - swing * 0.55;
+    }
+
+    // Left counter-balance arm sweeps gracefully opposite the sword!
+    p.upperArmL.x = 0.15 + dir * swing * 0.55;
+    p.upperArmL.z = 0.36 + weight * 0.35;
+    p.forearmL.x = -0.68;
+
+    // Subtle squash-stretch pop at impact beat!
+    if (u > 0.28 && u < 0.50) {
+      const pop = Math.sin(((u - 0.28) / 0.22) * Math.PI);
+      p.scale.y *= 1 - pop * 0.05;
+      p.scale.x *= 1 + pop * 0.04;
+      p.scale.z *= 1 + pop * 0.04;
+    }
+
+    // When stationary, plant legs in a grounded heroic fencing lunge!
+    if (!isMoving) {
+      p.pelvisPos.y = 0.91 - weight * 0.08;
+      p.pelvisPos.z = weight * 0.12 * Math.max(0, swing);
+      p.pelvisRot.y = dir * swing * 0.24;
+      p.hipL.x = -0.34 * weight;
+      p.shinL.x = 0.44 * weight;
+      p.footL.x = -0.10 * weight;
+      p.hipR.x = 0.28 * weight;
+      p.shinR.x = 0.22 * weight;
+      p.footR.x = -0.35 * weight;
+    }
+  }
+
+  private evaluateSpinAttack(p: HeroPose, uRaw: number): void {
+    // Classic Zelda Charged Hurricane Spin Slash!
+    const u = clamp(uRaw, 0, 1);
+
+    if (u < 0.18) {
+      // Deep heroic anticipation coil!
+      const a = easeOutCubic(u / 0.18);
+      p.scale.y = 1 - a * 0.10;
+      p.scale.x = 1 + a * 0.07;
+      p.scale.z = 1 + a * 0.07;
+      p.pelvisPos.y = 0.92 - a * 0.16;
+      p.pelvisRot.y = -a * 0.65;
+      p.spineUpper.y = -a * 0.72;
+      p.spineUpper.x = a * 0.26;
+      p.upperArmR.x = -0.85 * a;
+      p.upperArmR.z = -0.95 * a;
+      p.forearmR.x = -0.45 * a;
+      p.upperArmL.x = -0.45 * a;
+      p.upperArmL.z = 0.55 * a;
+      p.hipL.x = -0.45 * a;
+      p.shinL.x = 0.75 * a;
+      p.hipR.x = 0.35 * a;
+      p.shinR.x = 0.62 * a;
+      return;
+    }
+
+    if (u < 0.80) {
+      // Blazing 360-degree horizontal blade pirouette!
+      const s = (u - 0.18) / 0.62;
+      const spinAngle = -0.65 + easeOutCubic(s) * (Math.PI * 2 + 0.85);
+      const lift = Math.sin(s * Math.PI);
+
+      p.pelvisPos.y = 0.82 + lift * 0.14;
+      p.pelvisRot.y = spinAngle;
+      p.pelvisRot.x = 0.16;
+      p.spineUpper.x = 0.22;
+      p.spineUpper.y = 0.25;
+      p.head.y = 0.2;
+
+      // Sword arm extended straight out horizontally — sweeping a massive glowing turquoise ring!
+      p.upperArmR.x = -0.15;
+      p.upperArmR.z = -1.48;
+      p.upperArmR.y = 0.2;
+      p.forearmR.x = -0.10;
+      p.handR.z = -0.25;
+
+      // Left arm extended opposite for graceful aerodynamic balance
+      p.upperArmL.x = 0.12;
+      p.upperArmL.z = 1.25;
+      p.forearmL.x = -0.25;
+
+      // Agile sweeping legs
+      p.hipL.x = -0.35;
+      p.hipL.z = 0.25;
+      p.shinL.x = 0.58;
+      p.hipR.x = 0.28;
+      p.hipR.z = -0.22;
+      p.shinR.x = 0.45;
+      return;
+    }
+
+    // Crisp wide-stance hero settle with subtle bounce
+    const r = (u - 0.80) / 0.20;
+    const inv = 1 - easeInOutQuad(r);
+    p.pelvisPos.y = 0.92 - inv * 0.12;
+    p.pelvisRot.y = inv * 0.20;
+    p.spineUpper.x = inv * 0.18;
+    p.upperArmR.z = -0.24 - inv * 0.95;
+    p.upperArmR.x = 0.16 - inv * 0.4;
+    p.forearmR.x = -0.45;
+    p.upperArmL.z = 0.2 + inv * 0.7;
+    p.hipL.x = -0.25 * inv;
+    p.shinL.x = 0.45 * inv;
+    p.hipR.x = 0.2 * inv;
+    p.shinR.x = 0.35 * inv;
+  }
+
+  private layerCast(p: HeroPose, uRaw: number): void {
+    // Channels Ancient Relic magic with left hand raised & glowing hip compass flaring!
+    const u = clamp(uRaw, 0, 1);
+    const arc = Math.sin(u * Math.PI);
+
+    p.spineUpper.x -= arc * 0.16;
+    p.spineUpper.y -= arc * 0.22;
+    p.head.x -= arc * 0.14;
+
+    // Left hand sweeps gracefully up & forward releasing ancient cyan rune energy
+    p.upperArmL.x = -arc * 1.95;
+    p.upperArmL.z = 0.22 + arc * 0.42;
+    p.forearmL.x = -0.28 - (1 - arc) * 0.4;
+    p.handL.x = -arc * 0.45;
+
+    // Right blade dips heroically into guard
+    p.upperArmR.x = 0.28 + arc * 0.25;
+    p.upperArmR.z = -0.35 - arc * 0.2;
+    p.forearmR.x = -0.55;
+  }
+
+  private evaluateHurt(p: HeroPose, uRaw: number): void {
+    const u = clamp(uRaw, 0, 1);
+    const recoil = Math.sin(Math.min(1, u * 1.25) * Math.PI);
+    p.scale.y = 1 - recoil * 0.08;
+    p.scale.x = 1 + recoil * 0.06;
+    p.scale.z = 1 + recoil * 0.06;
+
+    p.pelvisPos.y = 0.91 - recoil * 0.10;
+    p.pelvisPos.z = -recoil * 0.16;
+    p.pelvisRot.x = -recoil * 0.26;
+    p.spineLower.x = -recoil * 0.22;
+    p.spineUpper.x = -recoil * 0.24;
+    p.spineUpper.y = recoil * 0.25;
+    p.head.x = -recoil * 0.22;
+    p.head.z = recoil * 0.18;
+
+    // Left arm snaps up defensively across chest
+    p.upperArmL.x = -recoil * 1.15;
+    p.upperArmL.z = 0.15;
+    p.forearmL.x = -recoil * 1.35;
+    p.forearmL.y = recoil * 0.65;
+
+    // Right arm thrown outward slightly
+    p.upperArmR.x = recoil * 0.45;
+    p.upperArmR.z = -0.55 - recoil * 0.45;
+    p.forearmR.x = -0.35;
+
+    // Staggered feet
+    p.hipL.x = -0.25 * recoil;
+    p.shinL.x = 0.42 * recoil;
+    p.hipR.x = 0.32 * recoil;
+    p.shinR.x = 0.35 * recoil;
+  }
+
+  private evaluateLevelUp(p: HeroPose, uRaw: number): void {
+    // Joyful Zelda Relic-Raise Flourish with energetic celebratory hop!
+    const u = clamp(uRaw, 0, 1);
+    const hop = u < 0.65 ? Math.sin((u / 0.65) * Math.PI) : 0;
+    const raise = Math.sin(Math.min(1, u * 1.15) * Math.PI);
+
+    p.scale.y = 1 + hop * 0.09 - (u > 0.65 ? Math.sin(((u - 0.65) / 0.35) * Math.PI) * 0.08 : 0);
+    p.scale.x = 1 / Math.sqrt(p.scale.y);
+    p.scale.z = p.scale.x;
+
+    p.pelvisPos.y = 0.92 + hop * 0.32;
+    p.pelvisRot.y = Math.sin(u * Math.PI) * 0.25;
+    p.spineUpper.x = -raise * 0.18;
+    p.head.x = -raise * 0.22;
+
+    // Right arm hoists glowing Runic Wind-Blade high into the sunlit sky!
+    p.upperArmR.x = -raise * 2.85;
+    p.upperArmR.z = -0.22 - raise * 0.12;
+    p.forearmR.x = -0.18;
+    p.handR.x = -0.15;
+
+    // Left arm pumps outward enthusiastically
+    p.upperArmL.x = -raise * 0.75;
+    p.upperArmL.z = 0.45 + raise * 0.45;
+    p.forearmL.x = -0.85 * raise;
+
+    // Joyful mid-air bent knee tuck!
+    p.hipL.x = -hop * 0.62;
+    p.shinL.x = hop * 0.95;
+    p.hipR.x = hop * 0.25;
+    p.shinR.x = hop * 0.45;
+  }
+
+  private evaluateVictory(p: HeroPose, t: number): void {
+    // Heartfelt joyful heroic victory pose: slight rhythmic triumphant bounce, sword held high, warm smile!
+    const beat = Math.sin(t * 3.4);
+    const slow = Math.sin(t * 1.3);
+
+    p.pelvisPos.y = 0.92 + Math.abs(beat) * 0.055;
+    p.pelvisRot.y = -0.18 + slow * 0.12;
+    p.spineUpper.x = -0.10 - Math.abs(beat) * 0.05;
+    p.spineUpper.y = 0.16;
+    p.head.x = -0.12 + slow * 0.06;
+    p.head.y = slow * 0.18;
+    p.head.z = Math.sin(t * 1.7) * 0.07;
+
+    // Right arm proudly raises blade diagonally skyward with energetic wrist flourish
+    p.upperArmR.x = -2.45 + beat * 0.18;
+    p.upperArmR.z = -0.35;
+    p.forearmR.x = -0.25 + beat * 0.12;
+    p.handR.x = -0.15;
+
+    // Left hand rests proudly on hip!
+    p.upperArmL.x = 0.15;
+    p.upperArmL.z = 0.62;
+    p.forearmL.x = -1.25;
+    p.forearmL.y = 0.55;
+
+    // Confident heroic wide stance
+    p.hipL.x = -0.12;
+    p.hipL.z = 0.12;
+    p.shinL.x = 0.18;
+    p.hipR.x = 0.10;
+    p.hipR.z = -0.12;
+    p.shinR.x = 0.16;
+  }
+
+  private evaluateDefeat(p: HeroPose, t: number): void {
+    // Respectful heroic kneel on one knee, leaning on planted Runic Wind-Blade, steady weary breathing
+    const breath = Math.sin(t * 2.4);
+
+    p.pelvisPos.y = 0.54 + breath * 0.012;
+    p.pelvisRot.x = 0.24;
+    p.pelvisRot.y = 0.12;
+    p.spineLower.x = 0.20 + breath * 0.03;
+    p.spineUpper.x = 0.18 + breath * 0.04;
+    p.head.x = 0.20 + breath * 0.03;
+    p.head.z = 0.08;
+
+    // Right hand leans forward planting sword tip near ground
+    p.upperArmR.x = -0.52;
+    p.upperArmR.z = -0.22;
+    p.forearmR.x = -0.38;
+    p.handR.x = 0.85;
+
+    // Left forearm rests wearily on bent left knee
+    p.upperArmL.x = -0.78;
+    p.upperArmL.z = 0.12;
+    p.forearmL.x = -0.85;
+
+    // Left foot planted forward, right knee resting near meadow floor!
+    p.hipL.x = -1.18;
+    p.shinL.x = 1.32;
+    p.footL.x = -0.14;
+
+    p.hipR.x = 0.25;
+    p.shinR.x = 1.48;
+    p.footR.x = 0.45;
+  }
+
+  // ==================== LIVING SECONDARY SPRING DYNAMICS ====================
+
+  private updateSecondaryPhysics(
+    dt: number,
+    elapsed: number,
+    speedNorm: number,
+    turnRate: number,
+    spinWhip: number,
+  ): void {
+    const b = this.rig.bones;
+    const pelvisVelY = (this.currentPose.pelvisPos.y - this.prevPelvisY) / Math.max(0.004, dt);
+    this.prevPelvisY = this.currentPose.pelvisPos.y;
+
+    // 1. Twin Terracotta Wind-Scarf Tails (smooth aerodynamic breeze + velocity lift + turn/spin whip!)
+    const windBase = 0.38 + speedNorm * 0.9 + spinWhip * 0.95;
+    const smoothK = 1 - Math.exp(-11 * dt);
+    for (let i = 0; i < b.scarfTailA.length; i++) {
+      const lag = i * 0.58;
+      const flutter = Math.sin(elapsed * (5.2 + speedNorm * 4.5) - lag) * (0.14 + i * 0.042);
+      const flutterB = Math.sin(elapsed * (5.8 + speedNorm * 4.8) - lag + 1.1) * (0.16 + i * 0.046);
+
+      const hangPitchA = -0.30 + Math.min(0.45, windBase * 0.34) - i * (0.065 - Math.min(0.062, speedNorm * 0.055));
+      const targetPitchA = hangPitchA + flutter * 0.62 - clamp(pelvisVelY * 0.07, -0.24, 0.24);
+      const targetYawA =
+        -0.10 +
+        Math.cos(elapsed * 3.1 - lag) * (0.12 + i * 0.03) -
+        clamp(turnRate * 0.07, -0.35, 0.35) +
+        spinWhip * (0.34 + i * 0.05);
+
+      const targetPitchB = hangPitchA - 0.10 + flutterB * 0.68 - clamp(pelvisVelY * 0.08, -0.24, 0.24);
+      const targetYawB =
+        0.16 +
+        Math.sin(elapsed * 3.6 - lag + 0.8) * (0.14 + i * 0.032) -
+        clamp(turnRate * 0.08, -0.38, 0.38) +
+        spinWhip * (0.38 + i * 0.05);
+
+      this.scarfPitchA[i] += (targetPitchA - this.scarfPitchA[i]) * smoothK;
+      this.scarfAnglesA[i] += (targetYawA - this.scarfAnglesA[i]) * smoothK;
+      this.scarfPitchB[i] += (targetPitchB - this.scarfPitchB[i]) * smoothK;
+      this.scarfAnglesB[i] += (targetYawB - this.scarfAnglesB[i]) * smoothK;
+
+      b.scarfTailA[i].rotation.set(this.scarfPitchA[i], this.scarfAnglesA[i], flutter * 0.3);
+      b.scarfTailB[i].rotation.set(this.scarfPitchB[i], this.scarfAnglesB[i], -flutterB * 0.3);
+    }
+
+    // 2. Bouncing Tied Ponytail + Jaunty Ahoge + Expressive Ears!
+    const ponyK = 1 - Math.exp(-13 * dt);
+    for (let i = 0; i < 3; i++) {
+      const targetP =
+        0.18 +
+        speedNorm * 0.32 +
+        Math.sin(elapsed * (6 + speedNorm * 5) - i * 0.7) * (0.08 + speedNorm * 0.08) -
+        clamp(pelvisVelY * 0.12, -0.35, 0.35);
+      const targetY = -clamp(turnRate * 0.09, -0.38, 0.38) + spinWhip * 0.45;
+      this.ponyPitch[i] += (targetP - this.ponyPitch[i]) * ponyK;
+      this.ponyYaw[i] += (targetY - this.ponyYaw[i]) * ponyK;
+      b.ponytail[i].rotation.set(this.ponyPitch[i], this.ponyYaw[i], 0);
+    }
+
+    b.ahoge.rotation.z = Math.sin(elapsed * 4.4) * 0.10 - clamp(pelvisVelY * 0.08, -0.22, 0.22);
+    b.ahoge.rotation.x = speedNorm * 0.18;
+
+    const earPerk = Math.sin(elapsed * 2.2) * 0.04 + (speedNorm > 0.5 ? -0.08 : 0.03);
+    b.earL.rotation.z = earPerk;
+    b.earR.rotation.z = -earPerk;
+
+    // 3. Tunic Skirt Flaps (lift organically with thigh clearance + flare out during spin & dash!)
+    const maxLegForward = Math.max(0, -this.currentPose.hipL.x, -this.currentPose.hipR.x);
+    const maxLegBack = Math.max(0, this.currentPose.hipL.x, this.currentPose.hipR.x);
+    const windFlutter = Math.sin(elapsed * (6.2 + speedNorm * 4)) * (0.035 + speedNorm * 0.04);
+    const spinFlare = spinWhip * 0.58;
+
+    b.tunicFlapFront.rotation.x = -(0.06 + maxLegForward * 0.58 + spinFlare * 0.7 + windFlutter * 0.5);
+    b.tunicFlapBack.rotation.x = -(0.08 + maxLegBack * 0.52 + speedNorm * 0.28 + spinFlare + windFlutter);
+    b.tunicFlapL.rotation.x = -(0.08 + Math.max(0, -this.currentPose.hipL.x) * 0.32 + spinFlare + windFlutter * 0.6);
+    b.tunicFlapR.rotation.x = -(0.08 + Math.max(0, -this.currentPose.hipR.x) * 0.32 + spinFlare - windFlutter * 0.6);
+
+    // 4. Left Hip Glowing Relic Compass (real damped 2-axis pendulum!)
+    const targetCompassRoll = 0.08 + speedNorm * 0.22 + spinWhip * 0.65 - clamp(turnRate * 0.05, -0.25, 0.25);
+    const targetCompassPitch = -speedNorm * 0.34 - clamp(pelvisVelY * 0.08, -0.3, 0.3);
+    const kSpring = 42;
+    const damping = 7.5;
+    this.compassRollVel += ((targetCompassRoll - this.compassRoll) * kSpring - this.compassRollVel * damping) * dt;
+    this.compassPitchVel += ((targetCompassPitch - this.compassPitch) * kSpring - this.compassPitchVel * damping) * dt;
+    this.compassRoll += this.compassRollVel * dt;
+    this.compassPitch += this.compassPitchVel * dt;
+    b.compassPivot.rotation.set(this.compassPitch, 0, this.compassRoll);
+  }
+
+  private updateFaceExpression(
+    dt: number,
+    elapsed: number,
+    expression: HeroExpression,
+    turnRate: number,
+  ): void {
+    // Natural organic blinking (every 2.4..4.8 seconds, with occasional charming double-blink!)
+    this.blinkTimer -= dt;
+    if (this.blinkTimer <= 0 && this.blinkProgress <= 0) {
+      this.blinkProgress = 0.001;
+    }
+
+    let blinkAmount = 0;
+    if (this.blinkProgress > 0) {
+      this.blinkProgress += dt / 0.16; // crisp 160ms natural blink
+      if (this.blinkProgress >= 1) {
+        this.blinkProgress = 0;
+        if (this.doubleBlinkQueued) {
+          this.doubleBlinkQueued = false;
+          this.blinkTimer = 0.12;
+        } else {
+          const pseudo = Math.abs(Math.sin(elapsed * 12.9898) * 43758.5453) % 1;
+          this.doubleBlinkQueued = pseudo > 0.78;
+          this.blinkTimer = 2.4 + pseudo * 2.5;
+        }
+      } else {
+        blinkAmount = Math.sin(this.blinkProgress * Math.PI);
+      }
+    }
+
+    // Subtle lively gaze tracking into turns / around meadow
+    const targetGazeX = clamp(turnRate * 0.25 + Math.sin(elapsed * 0.85) * 0.22, -0.75, 0.75);
+    const targetGazeY = Math.sin(elapsed * 0.6) * 0.12;
+    this.gazeX += (targetGazeX - this.gazeX) * (1 - Math.exp(-8 * dt));
+    this.gazeY += (targetGazeY - this.gazeY) * (1 - Math.exp(-8 * dt));
+
+    this.rig.faceCanvas.redraw(expression, blinkAmount, this.gazeX, this.gazeY);
+  }
+
+  private applyPoseToBones(p: HeroPose): void {
+    const b = this.rig.bones;
+    b.bodyScale.scale.set(p.scale.x, p.scale.y, p.scale.z);
+    b.pelvis.position.set(p.pelvisPos.x, p.pelvisPos.y, p.pelvisPos.z);
+    b.pelvis.rotation.set(p.pelvisRot.x, p.pelvisRot.y, p.pelvisRot.z);
+    b.spineLower.rotation.set(p.spineLower.x, p.spineLower.y, p.spineLower.z);
+    b.spineUpper.rotation.set(p.spineUpper.x, p.spineUpper.y, p.spineUpper.z);
+    b.neck.rotation.set(p.neck.x, p.neck.y, p.neck.z);
+    b.head.rotation.set(p.head.x, p.head.y, p.head.z);
+
+    b.upperArmL.rotation.set(p.upperArmL.x, p.upperArmL.y, p.upperArmL.z);
+    b.forearmL.rotation.set(p.forearmL.x, p.forearmL.y, p.forearmL.z);
+    b.handL.rotation.set(p.handL.x, p.handL.y, p.handL.z);
+
+    b.upperArmR.rotation.set(p.upperArmR.x, p.upperArmR.y, p.upperArmR.z);
+    b.forearmR.rotation.set(p.forearmR.x, p.forearmR.y, p.forearmR.z);
+    b.handR.rotation.set(p.handR.x, p.handR.y, p.handR.z);
+
+    b.hipL.rotation.set(p.hipL.x, p.hipL.y, p.hipL.z);
+    b.shinL.rotation.set(p.shinL.x, p.shinL.y, p.shinL.z);
+    b.footL.rotation.set(p.footL.x, p.footL.y, p.footL.z);
+
+    b.hipR.rotation.set(p.hipR.x, p.hipR.y, p.hipR.z);
+    b.shinR.rotation.set(p.shinR.x, p.shinR.y, p.shinR.z);
+    b.footR.rotation.set(p.footR.x, p.footR.y, p.footR.z);
+  }
+
+  dispose(): void {
+    this.bladeTrail.dispose();
+  }
+}

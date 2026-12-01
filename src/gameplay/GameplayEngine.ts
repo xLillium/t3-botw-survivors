@@ -1,0 +1,360 @@
+import type { InputIntent, WorldSnapshot, GameplayEvent } from '../types/contracts.js';
+import { createSeededRandom } from '../utils/random.js';
+import { applyUpgrade, draft, rank, weaponSlot } from './upgrades.js';
+import { clamp, distance, Simulation, slideActor, TAU } from './simulation.js';
+import { Arsenal } from './weapons.js';
+import { Waves } from './waves.js';
+
+const FIXED_DT = 1 / 60;
+type TestState = 'title' | 'playing' | 'levelup' | 'boss' | 'victory' | 'gameover';
+
+export class GameplayEngine {
+  private seed: number;
+  private sim: Simulation;
+  private waves = new Waves();
+  private arsenal = new Arsenal();
+  private accumulator = 0;
+  private dashQueued = false;
+  private dashHeld = false;
+  private dashLeft = 0;
+  private dashAngle = 0;
+  private comboTimer = 0;
+  private combo = 0;
+  private pendingEvents: GameplayEvent[] = [];
+
+  constructor(seed = 0x57494c44) {
+    this.seed = seed;
+    this.sim = new Simulation(createSeededRandom(seed));
+    this.layout();
+  }
+  reset(seed = this.seed): void {
+    this.seed = seed;
+    this.sim = new Simulation(createSeededRandom(seed));
+    this.waves = new Waves();
+    this.arsenal = new Arsenal();
+    this.accumulator = this.dashLeft = this.combo = this.comboTimer = this.dashAngle = 0;
+    this.dashHeld = this.dashQueued = false;
+    this.pendingEvents = [];
+    this.layout();
+  }
+  private layout() {
+    const s = this.sim,
+      w = s.world;
+    for (const [i, angle] of [(-3 * Math.PI) / 4, (3 * Math.PI) / 4, 0].entries()) {
+      w.shrines.push({
+        id: 'shrine-' + (i + 1),
+        x: 22 * Math.sin(angle),
+        z: 22 * Math.cos(angle),
+        radius: 3,
+        progress: 0,
+        cooldown: 0,
+        status: i === 0 ? 'active' : 'dormant',
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      const angle = ((i + 0.25 + s.random() * 0.4) * TAU) / 10,
+        r = i % 2 ? 31 + s.random() * 6 : 13 + s.random() * 3;
+      w.obstacles.push({
+        id: 'ruin-' + i,
+        x: r * Math.sin(angle),
+        z: r * Math.cos(angle),
+        radius: 0.85 + s.random() * 0.6,
+        kind: i % 3 === 0 ? 'ruin_arch' : 'pillar',
+      });
+    }
+    while (w.pots.length < 14) {
+      const angle = s.random() * TAU,
+        r = 11 + s.random() * 27;
+      const at = { x: r * Math.sin(angle), z: r * Math.cos(angle) };
+      if (
+        w.obstacles.some((o) => distance(o, at) < o.radius + 1) ||
+        w.shrines.some((o) => distance(o, at) < o.radius + 1) ||
+        w.pots.some((o) => distance(o, at) < 1.5)
+      )
+        continue;
+      w.pots.push({ id: s.nextId++, ...at, hp: 15, broken: false });
+    }
+  }
+  startRun(): void {
+    this.reset();
+    this.sim.world.phase = 'playing';
+    this.waves.open(this.sim);
+  }
+  setPaused(paused: boolean): void {
+    const w = this.sim.world;
+    if (paused && w.phase === 'playing') {
+      w.phase = 'paused';
+      this.accumulator = 0;
+      this.dashQueued = false;
+    } else if (!paused && w.phase === 'paused') w.phase = 'playing';
+  }
+  continueEndless(): void {
+    const w = this.sim.world;
+    if (w.phase !== 'victory') return;
+    w.endlessMode = true;
+    w.phase = 'playing';
+    w.waveLabel = 'Endless Wilds';
+    w.waveNumber = 5;
+    w.player.animState = 'idle';
+    w.player.invulnTimer = 1;
+    this.accumulator = 0;
+  }
+  chooseUpgrade(choiceId: string): boolean {
+    const w = this.sim.world;
+    const choice = w.upgradeChoices.find((c) => c.id === choiceId);
+    if (w.phase !== 'levelup' || !choice) return false;
+    w.events = [];
+    applyUpgrade(w, choice);
+    this.pendingEvents.push(...w.events);
+    w.upgradeChoices = [];
+    w.phase = 'playing';
+    w.player.animState = 'idle';
+    return true;
+  }
+  step(dt: number, input: InputIntent): WorldSnapshot {
+    const w = this.sim.world;
+    w.events = this.pendingEvents;
+    this.pendingEvents = [];
+    if (w.phase === 'playing') {
+      this.accumulator += Number.isFinite(dt) ? clamp(dt, 0, 0.25) : 0;
+      if (input.dashPressed && !this.dashHeld) this.dashQueued = true;
+      this.dashHeld = input.dashPressed;
+      while (this.accumulator + 1e-10 >= FIXED_DT && w.phase === 'playing') {
+        this.accumulator = Math.max(0, this.accumulator - FIXED_DT);
+        this.tick(input);
+      }
+    }
+    if (w.phase !== 'playing') {
+      this.accumulator = 0;
+      this.dashQueued = false;
+      w.cameraTrauma = 0;
+    }
+    return this.getSnapshot();
+  }
+  private move(input: InputIntent, dt: number) {
+    const s = this.sim,
+      w = s.world,
+      p = w.player;
+    const mx = Number.isFinite(input.moveX) ? input.moveX : 0,
+      mz = Number.isFinite(input.moveZ) ? input.moveZ : 0;
+    const magnitude = Math.hypot(mx, mz),
+      divisor = Math.max(1, magnitude);
+    const feather = rank(w, 'swiftleaf_feather');
+    p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+    p.hurtTimer = Math.max(0, p.hurtTimer - dt);
+    if (this.dashQueued && this.dashLeft <= 0 && p.stamina >= 35) {
+      this.dashLeft = 0.24;
+      this.dashAngle = magnitude > 0.05 ? Math.atan2(mx, mz) : p.facingAngle;
+      p.stamina -= 35;
+      p.invulnTimer = Math.max(0.24, p.invulnTimer);
+      w.events.push({ type: 'player_dash', x: p.x, z: p.z, angle: this.dashAngle });
+    }
+    this.dashQueued = false;
+    if (this.dashLeft > 0) {
+      p.facingAngle = this.dashAngle;
+      const dashSpeed = (18 + feather) * Math.min(1, this.dashLeft / dt);
+      p.vx = Math.sin(this.dashAngle) * dashSpeed;
+      p.vz = Math.cos(this.dashAngle) * dashSpeed;
+      this.dashLeft = Math.max(0, this.dashLeft - dt);
+      p.isDashing = true;
+      p.dashProgress = 1 - this.dashLeft / 0.24;
+    } else {
+      p.isDashing = false;
+      p.dashProgress = 0;
+      p.stamina = Math.min(p.maxStamina, p.stamina + 26 * (1 + 0.1 * feather) * dt);
+      const speed = 5.8 * (1 + 0.085 * feather);
+      const blend = 1 - Math.exp(-(p.hurtTimer > 0 ? 6 : magnitude > 0.02 ? 17 : 22) * dt);
+      p.vx += ((mx / divisor) * speed - p.vx) * blend;
+      p.vz += ((mz / divisor) * speed - p.vz) * blend;
+      if (magnitude > 0.05) p.facingAngle = Math.atan2(mx, mz);
+    }
+    const beforeX = p.x,
+      beforeZ = p.z;
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+    slideActor(p, 0.43, w.obstacles);
+    p.vx = (p.x - beforeX) / dt;
+    p.vz = (p.z - beforeZ) / dt;
+    p.speed = Math.hypot(p.vx, p.vz);
+  }
+  private shrine(dt: number) {
+    const s = this.sim,
+      w = s.world,
+      p = w.player;
+    const shrine = w.shrines.find((o) => o.status === 'active' || o.status === 'charging');
+    if (!shrine) return;
+    if (distance(shrine, p) > shrine.radius) {
+      shrine.progress = 0;
+      shrine.status = 'active';
+      return;
+    }
+    shrine.status = 'charging';
+    shrine.progress = Math.min(1, shrine.progress + dt / 3.5);
+    if (shrine.progress < 1 - 1e-9) return;
+    shrine.progress = 1;
+    shrine.status = 'completed';
+    const next = w.shrines.find((o) => o.status === 'dormant');
+    if (next) next.status = 'active';
+    w.events.push(
+      { type: 'shrine_activated', shrineId: shrine.id, x: shrine.x, z: shrine.z },
+      { type: 'explosion', kind: 'shrine', x: shrine.x, z: shrine.z, radius: 10, evolved: false },
+    );
+    s.area(shrine, 10, 110, undefined, 16);
+    p.hp = Math.min(p.maxHp, p.hp + 35);
+    s.drop('chest', shrine, 1);
+    w.cameraTrauma = 0.75;
+    w.bannerText = 'Shrine purified!';
+    w.bannerTimer = 2.5;
+  }
+  private collect(dt: number) {
+    const s = this.sim,
+      w = s.world,
+      p = w.player;
+    w.pickups = w.pickups.filter((item) => {
+      item.age += dt;
+      let d = distance(p, item);
+      if (d < p.pickupRadius && item.age > 0.15) item.magnetized = true;
+      if (!item.magnetized) return true;
+      if (d > 0.58) {
+        const f = Math.min(1, (dt * (8 + Math.min(28, d * 2.7))) / d);
+        item.x += (p.x - item.x) * f;
+        item.z += (p.z - item.z) * f;
+        d = distance(p, item);
+      }
+      if (d > 0.58) return true;
+      this.combo = this.comboTimer > 0 ? this.combo + 1 : 0;
+      this.comboTimer = 0.8;
+      w.events.push({
+        type: 'pickup_collected',
+        kind: item.kind,
+        x: item.x,
+        z: item.z,
+        value: item.value,
+        comboIndex: this.combo,
+      });
+      if (item.kind === 'heart') p.hp = Math.min(p.maxHp, p.hp + item.value);
+      else if (item.kind === 'chest') s.chestDrafts++;
+      else if (item.kind === 'magnet') {
+        for (const shard of w.pickups) if (shard.kind.startsWith('xp_')) shard.magnetized = true;
+      } else p.xp += item.value;
+      return false;
+    });
+    if (p.xp >= p.xpToNext) {
+      p.xp -= p.xpToNext;
+      p.level++;
+      p.xpToNext = Math.floor(6 + p.level * 2.7);
+      this.openDraft();
+    } else if (s.chestDrafts > 0) {
+      s.chestDrafts--;
+      this.openDraft();
+    }
+  }
+  private openDraft() {
+    const w = this.sim.world,
+      p = w.player;
+    w.phase = 'levelup';
+    p.animState = 'levelup';
+    w.upgradeChoices = draft(w, this.sim.random);
+    w.events.push({ type: 'level_up', level: p.level, x: p.x, z: p.z });
+  }
+  private tick(input: InputIntent) {
+    const s = this.sim,
+      w = s.world,
+      p = w.player,
+      dt = FIXED_DT;
+    w.cameraTrauma = Math.max(0, w.cameraTrauma - 1.6 * dt);
+    if (w.hitstopTimer > 0) {
+      w.hitstopTimer = Math.max(0, w.hitstopTimer - dt);
+      return;
+    }
+    w.elapsed += dt;
+    w.bannerTimer = Math.max(0, w.bannerTimer - dt);
+    if (!w.bannerTimer) w.bannerText = null;
+    s.hitstopCooldown = Math.max(0, s.hitstopCooldown - dt);
+    s.attackTimer = Math.max(0, s.attackTimer - dt);
+    s.killTimer = Math.max(0, s.killTimer - dt);
+    if (!s.killTimer) p.streak = 0;
+    this.comboTimer = Math.max(0, this.comboTimer - dt);
+    this.move(input, dt);
+    this.waves.tick(s, dt);
+    if (w.phase === 'playing') this.arsenal.tick(s, dt);
+    if (w.phase === 'playing') this.waves.enemyShots(s, dt);
+    if (w.phase === 'playing') this.shrine(dt);
+    this.waves.reap(s);
+    if (w.phase === 'playing') this.collect(dt);
+    if (w.phase === 'playing')
+      p.animState = p.isDashing
+        ? 'dash'
+        : p.hurtTimer > 0
+          ? 'hurt'
+          : s.attackTimer > 0
+            ? p.attackKind
+            : p.speed > 3.1
+              ? 'run'
+              : p.speed > 0.18
+                ? 'walk'
+                : 'idle';
+    else if (w.phase === 'victory') p.animState = 'victory';
+  }
+  getSnapshot(): WorldSnapshot {
+    const w = this.sim.world;
+    return {
+      ...w,
+      player: { ...w.player },
+      activeBoss: w.activeBoss ? { ...w.activeBoss } : null,
+      weapons: w.weapons.map((o) => ({ ...o })),
+      blessings: w.blessings.map((o) => ({ ...o })),
+      upgradeChoices: w.upgradeChoices.map((o) => ({ ...o })),
+      enemies: w.enemies.map((o) => ({ ...o })),
+      projectiles: w.projectiles.map((o) => ({ ...o })),
+      pickups: w.pickups.map((o) => ({ ...o })),
+      shrines: w.shrines.map((o) => ({ ...o })),
+      pots: w.pots.map((o) => ({ ...o })),
+      obstacles: w.obstacles.map((o) => ({ ...o })),
+      events: w.events.map((o) => ({ ...o })),
+    };
+  }
+  forceTestState(state: TestState): WorldSnapshot {
+    if (state === 'title') {
+      this.reset();
+      return this.getSnapshot();
+    }
+    this.startRun();
+    const s = this.sim,
+      w = s.world,
+      p = w.player;
+    if (state === 'levelup') {
+      p.level = 2;
+      p.xpToNext = 11;
+      this.openDraft();
+    }
+    if (state === 'boss' || state === 'victory') {
+      w.elapsed = 270;
+      w.waveLabel = 'The Ancient Warden';
+      w.waveNumber = 4;
+      w.sunWarmth = 1;
+      p.level = 18;
+      p.kills = 212;
+      w.weapons = [
+        weaponSlot('gale_blade', 5),
+        weaponSlot('spirit_orbs', 4),
+        weaponSlot('skyfall_arrows', 3),
+      ];
+      w.weapons[0].evolved = true;
+      w.blessings = [{ id: 'hylian_whetstone', name: 'Hylian Whetstone', level: 2, maxLevel: 5 }];
+      this.waves.presetBoss(s);
+      if (state === 'victory') {
+        const boss = w.enemies[w.enemies.length - 1];
+        s.hit(boss, boss.hp);
+        this.waves.reap(s);
+      }
+    }
+    if (state === 'gameover') {
+      w.elapsed = 83;
+      p.kills = 38;
+      p.level = 4;
+      s.hurt(p.maxHp, p);
+    }
+    return this.getSnapshot();
+  }
+}

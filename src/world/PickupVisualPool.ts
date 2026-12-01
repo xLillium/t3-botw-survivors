@@ -1,0 +1,560 @@
+import * as THREE from 'three';
+import { getTerrainHeight, type PickupKind, type PickupSnapshot } from '../types/contracts';
+import { createBotwToonMaterial } from '../utils/toonMaterial';
+
+interface MagnetVisualSlot {
+  group: THREE.Group;
+  core: THREE.Mesh;
+  outerRing: THREE.Mesh;
+  innerRing: THREE.Mesh;
+}
+
+interface ChestVisualSlot {
+  group: THREE.Group;
+  lidGroup: THREE.Group;
+  lockGem: THREE.Mesh;
+  raysMesh: THREE.Mesh;
+  raysMat: THREE.ShaderMaterial;
+}
+
+const MAX_XP_SMALL = 380;
+const MAX_XP_MEDIUM = 180;
+const MAX_XP_LARGE = 90;
+const MAX_HEARTS = 48;
+const MAX_GROUND_HALOS = 460;
+
+export class PickupVisualPool {
+  public readonly root = new THREE.Group();
+
+  private readonly ownedGeometries: THREE.BufferGeometry[] = [];
+  private readonly ownedMaterials: THREE.Material[] = [];
+  private readonly ownedTextures: THREE.Texture[] = [];
+
+  // Instanced faceted Rupee / Spirit Shard meshes
+  private readonly xpSmallMesh: THREE.InstancedMesh;
+  private readonly xpMediumMesh: THREE.InstancedMesh;
+  private readonly xpLargeMesh: THREE.InstancedMesh;
+
+  // Instanced faceted Crimson Heart Crystal + Golden Filigree Collar
+  private readonly heartRubyMesh: THREE.InstancedMesh;
+  private readonly heartGoldMesh: THREE.InstancedMesh;
+
+  // Instanced jewel ground glow discs
+  private readonly groundHaloMesh: THREE.InstancedMesh;
+
+  // Pooled multi-part Ancient Magnet Orbs & Relic Chests
+  private readonly magnetCoreGeo: THREE.BufferGeometry;
+  private readonly magnetOuterRingGeo: THREE.BufferGeometry;
+  private readonly magnetInnerRingGeo: THREE.BufferGeometry;
+  private readonly magnetCoreMat: THREE.MeshToonMaterial;
+  private readonly goldMat: THREE.MeshToonMaterial;
+  private readonly stoneChestMat: THREE.MeshToonMaterial;
+  private readonly chestBoxGeo: THREE.BufferGeometry;
+  private readonly chestLidGeo: THREE.BufferGeometry;
+  private readonly chestBandGeo: THREE.BufferGeometry;
+  private readonly chestGemGeo: THREE.BufferGeometry;
+  private readonly chestRaysGeo: THREE.BufferGeometry;
+
+  private readonly magnetPool: MagnetVisualSlot[] = [];
+  private readonly chestPool: ChestVisualSlot[] = [];
+
+  // Scratch math objects
+  private readonly dummyObj = new THREE.Object3D();
+  private readonly tmpColor = new THREE.Color();
+
+  private readonly haloPalette: Record<PickupKind, THREE.Color> = {
+    xp_small: new THREE.Color('#34f57a'),
+    xp_medium: new THREE.Color('#3db4ff'),
+    xp_large: new THREE.Color('#ffd042'),
+    heart: new THREE.Color('#ff4268'),
+    magnet: new THREE.Color('#42f5e6'),
+    chest: new THREE.Color('#ffe066'),
+  };
+
+  constructor(private readonly scene: THREE.Scene) {
+    this.root.name = 'PickupVisualPool';
+    this.scene.add(this.root);
+
+    // 1. Faceted Hylian Rupee / Spirit Shard Geometry
+    const rupeeGeo = this.trackGeo(this.createFacetedRupeeGeometry());
+
+    const xpSmallMat = this.trackMat(
+      createBotwToonMaterial({
+        color: '#26e66b',
+        emissive: '#0e8537',
+        emissiveIntensity: 0.78,
+        rimColor: '#caffda',
+        rimStrength: 0.62,
+        rimPower: 2.0,
+      }),
+    );
+    const xpMediumMat = this.trackMat(
+      createBotwToonMaterial({
+        color: '#2aa6ff',
+        emissive: '#0d4e9c',
+        emissiveIntensity: 0.85,
+        rimColor: '#d4f2ff',
+        rimStrength: 0.65,
+        rimPower: 2.0,
+      }),
+    );
+    const xpLargeMat = this.trackMat(
+      createBotwToonMaterial({
+        color: '#ffc838',
+        emissive: '#a86805',
+        emissiveIntensity: 0.95,
+        rimColor: '#fff8cc',
+        rimStrength: 0.72,
+        rimPower: 1.9,
+      }),
+    );
+
+    this.xpSmallMesh = new THREE.InstancedMesh(rupeeGeo, xpSmallMat, MAX_XP_SMALL);
+    this.xpMediumMesh = new THREE.InstancedMesh(rupeeGeo, xpMediumMat, MAX_XP_MEDIUM);
+    this.xpLargeMesh = new THREE.InstancedMesh(rupeeGeo, xpLargeMat, MAX_XP_LARGE);
+
+    for (const m of [this.xpSmallMesh, this.xpMediumMesh, this.xpLargeMesh]) {
+      m.castShadow = true;
+      m.frustumCulled = false;
+      this.root.add(m);
+    }
+    this.hideAllInstances(this.xpSmallMesh, MAX_XP_SMALL);
+    this.hideAllInstances(this.xpMediumMesh, MAX_XP_MEDIUM);
+    this.hideAllInstances(this.xpLargeMesh, MAX_XP_LARGE);
+
+    // 2. Faceted Crimson Heart Crystal + Golden Hylian Crown Collar
+    const heartGeo = this.trackGeo(this.createFacetedHeartGeometry());
+    const heartCollarGeo = this.trackGeo(new THREE.TorusGeometry(0.18, 0.042, 6, 16));
+    heartCollarGeo.rotateX(Math.PI * 0.5);
+    heartCollarGeo.translate(0, -0.22, 0);
+
+    const heartMat = this.trackMat(
+      createBotwToonMaterial({
+        color: '#ff2e55',
+        emissive: '#990d2c',
+        emissiveIntensity: 0.85,
+        rimColor: '#ffd4de',
+        rimStrength: 0.65,
+        rimPower: 2.0,
+      }),
+    );
+    this.goldMat = this.trackMat(
+      createBotwToonMaterial({
+        color: '#f0bd48',
+        emissive: '#78500a',
+        emissiveIntensity: 0.42,
+        rimColor: '#fff8d4',
+        rimStrength: 0.55,
+        rimPower: 2.1,
+      }),
+    );
+
+    this.heartRubyMesh = new THREE.InstancedMesh(heartGeo, heartMat, MAX_HEARTS);
+    this.heartGoldMesh = new THREE.InstancedMesh(heartCollarGeo, this.goldMat, MAX_HEARTS);
+    this.heartRubyMesh.castShadow = true;
+    this.heartRubyMesh.frustumCulled = false;
+    this.heartGoldMesh.frustumCulled = false;
+    this.hideAllInstances(this.heartRubyMesh, MAX_HEARTS);
+    this.hideAllInstances(this.heartGoldMesh, MAX_HEARTS);
+    this.root.add(this.heartRubyMesh, this.heartGoldMesh);
+
+    // 3. Soft Jewel Ground Glow Halos (1 single draw call across all pickups)
+    const haloGeo = this.trackGeo(new THREE.PlaneGeometry(1.0, 1.0));
+    haloGeo.rotateX(-Math.PI * 0.5);
+    const haloTex = this.trackTex(this.createRadialGlowTexture());
+    const haloMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#ffffff',
+        map: haloTex,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.groundHaloMesh = new THREE.InstancedMesh(haloGeo, haloMat, MAX_GROUND_HALOS);
+    this.groundHaloMesh.frustumCulled = false;
+    this.groundHaloMesh.renderOrder = 2;
+    this.hideAllInstances(this.groundHaloMesh, MAX_GROUND_HALOS);
+    this.root.add(this.groundHaloMesh);
+
+    // 4. Ancient Magnet Orb & Ornate Relic Chest Shared Geometries
+    this.magnetCoreGeo = this.trackGeo(new THREE.IcosahedronGeometry(0.24, 1));
+    this.magnetOuterRingGeo = this.trackGeo(new THREE.TorusGeometry(0.42, 0.048, 8, 24));
+    this.magnetInnerRingGeo = this.trackGeo(new THREE.TorusGeometry(0.32, 0.038, 8, 20));
+    this.magnetCoreMat = this.trackMat(
+      createBotwToonMaterial({
+        color: '#3df5e5',
+        emissive: '#1de0cf',
+        emissiveIntensity: 1.65,
+        rimColor: '#ffffff',
+        rimStrength: 0.55,
+      }),
+    );
+
+    this.stoneChestMat = this.trackMat(
+      createBotwToonMaterial({
+        color: '#524e48',
+        rimColor: '#ffe7b0',
+        rimStrength: 0.35,
+      }),
+    );
+    this.chestBoxGeo = this.trackGeo(new THREE.BoxGeometry(1.12, 0.58, 0.78));
+    this.chestLidGeo = this.trackGeo(
+      new THREE.CylinderGeometry(0.39, 0.39, 1.12, 12, 1, false, 0, Math.PI),
+    );
+    this.chestLidGeo.rotateZ(Math.PI * 0.5);
+    this.chestBandGeo = this.trackGeo(new THREE.BoxGeometry(0.14, 0.62, 0.82));
+    this.chestGemGeo = this.trackGeo(new THREE.OctahedronGeometry(0.14, 0));
+    this.chestRaysGeo = this.trackGeo(new THREE.CylinderGeometry(1.18, 0.42, 4.2, 20, 1, true));
+    this.chestRaysGeo.translate(0, 2.1, 0);
+
+    for (let i = 0; i < 6; i++) this.allocateMagnetSlot();
+    for (let i = 0; i < 6; i++) this.allocateChestSlot();
+  }
+
+  public update(_dt: number, elapsed: number, pickups: PickupSnapshot[]): void {
+    let smallIdx = 0;
+    let medIdx = 0;
+    let largeIdx = 0;
+    let heartIdx = 0;
+    let magnetIdx = 0;
+    let chestIdx = 0;
+    let haloIdx = 0;
+
+    for (let i = 0; i < pickups.length; i++) {
+      const p = pickups[i];
+      const groundY = getTerrainHeight(p.x, p.z);
+      const phase = p.id * 1.37 + elapsed * 3.2;
+      const spawnPop = Math.min(1, p.age * 5.5);
+      const magBoost = p.magnetized ? 1.18 : 1.0;
+
+      // Ground jewel glow pool
+      if (haloIdx < MAX_GROUND_HALOS) {
+        const haloScale =
+          p.kind === 'chest'
+            ? 2.6
+            : p.kind === 'xp_large' || p.kind === 'magnet'
+              ? 1.45
+              : p.kind === 'heart'
+                ? 1.35
+                : 0.95;
+        this.dummyObj.position.set(p.x, groundY + 0.03, p.z);
+        this.dummyObj.rotation.set(0, 0, 0);
+        this.dummyObj.scale.setScalar(haloScale * spawnPop);
+        this.dummyObj.updateMatrix();
+        this.groundHaloMesh.setMatrixAt(haloIdx, this.dummyObj.matrix);
+        this.tmpColor.copy(this.haloPalette[p.kind]);
+        this.groundHaloMesh.setColorAt(haloIdx, this.tmpColor);
+        haloIdx++;
+      }
+
+      if (p.kind === 'xp_small' || p.kind === 'xp_medium' || p.kind === 'xp_large') {
+        const hoverY =
+          groundY + 0.48 + Math.sin(phase) * 0.10 + (p.magnetized ? 0.18 : 0);
+        const spin = elapsed * (p.magnetized ? 7.5 : 2.6) + p.id * 0.9;
+        const tilt = p.magnetized ? 0.28 : 0.12;
+        const baseScale =
+          p.kind === 'xp_small' ? 0.88 : p.kind === 'xp_medium' ? 1.12 : 1.38;
+
+        this.dummyObj.position.set(p.x, hoverY, p.z);
+        this.dummyObj.rotation.set(tilt, spin, 0);
+        this.dummyObj.scale.setScalar(baseScale * spawnPop * magBoost);
+        this.dummyObj.updateMatrix();
+
+        if (p.kind === 'xp_small' && smallIdx < MAX_XP_SMALL) {
+          this.xpSmallMesh.setMatrixAt(smallIdx++, this.dummyObj.matrix);
+        } else if (p.kind === 'xp_medium' && medIdx < MAX_XP_MEDIUM) {
+          this.xpMediumMesh.setMatrixAt(medIdx++, this.dummyObj.matrix);
+        } else if (p.kind === 'xp_large' && largeIdx < MAX_XP_LARGE) {
+          this.xpLargeMesh.setMatrixAt(largeIdx++, this.dummyObj.matrix);
+        }
+      } else if (p.kind === 'heart') {
+        if (heartIdx < MAX_HEARTS) {
+          const pulse = 1.0 + Math.sin(elapsed * 5.2 + p.id) * 0.07;
+          const hoverY = groundY + 0.62 + Math.sin(phase) * 0.12;
+          const spin = elapsed * 2.1 + p.id;
+
+          this.dummyObj.position.set(p.x, hoverY, p.z);
+          this.dummyObj.rotation.set(0, spin, 0);
+          this.dummyObj.scale.setScalar(1.05 * pulse * spawnPop);
+          this.dummyObj.updateMatrix();
+          this.heartRubyMesh.setMatrixAt(heartIdx, this.dummyObj.matrix);
+          this.heartGoldMesh.setMatrixAt(heartIdx, this.dummyObj.matrix);
+          heartIdx++;
+        }
+      } else if (p.kind === 'magnet') {
+        const slot =
+          magnetIdx < this.magnetPool.length
+            ? this.magnetPool[magnetIdx]
+            : this.allocateMagnetSlot();
+        magnetIdx++;
+
+        slot.group.visible = true;
+        slot.group.position.set(p.x, groundY + 0.72 + Math.sin(phase) * 0.14, p.z);
+        slot.group.scale.setScalar(spawnPop);
+        slot.core.scale.setScalar(1.0 + Math.sin(elapsed * 6.5 + p.id) * 0.12);
+        slot.outerRing.rotation.set(elapsed * 2.4, elapsed * 1.7, 0);
+        slot.innerRing.rotation.set(-elapsed * 1.9, 0, elapsed * 2.8);
+      } else if (p.kind === 'chest') {
+        const slot =
+          chestIdx < this.chestPool.length
+            ? this.chestPool[chestIdx]
+            : this.allocateChestSlot();
+        chestIdx++;
+
+        slot.group.visible = true;
+        slot.group.position.set(p.x, groundY, p.z);
+        slot.group.rotation.y = Math.sin(elapsed * 0.6 + p.id) * 0.08;
+        slot.group.scale.setScalar(spawnPop);
+        slot.lockGem.rotation.y = elapsed * 2.5;
+        slot.raysMat.uniforms.uTime.value = elapsed;
+      }
+    }
+
+    // Submit only active instances to the GPU (zero wasted shadow/main draw triangles!)
+    this.xpSmallMesh.count = smallIdx;
+    this.xpMediumMesh.count = medIdx;
+    this.xpLargeMesh.count = largeIdx;
+    this.heartRubyMesh.count = heartIdx;
+    this.heartGoldMesh.count = heartIdx;
+    this.groundHaloMesh.count = haloIdx;
+
+    if (smallIdx > 0) this.xpSmallMesh.instanceMatrix.needsUpdate = true;
+    if (medIdx > 0) this.xpMediumMesh.instanceMatrix.needsUpdate = true;
+    if (largeIdx > 0) this.xpLargeMesh.instanceMatrix.needsUpdate = true;
+    if (heartIdx > 0) {
+      this.heartRubyMesh.instanceMatrix.needsUpdate = true;
+      this.heartGoldMesh.instanceMatrix.needsUpdate = true;
+    }
+    if (haloIdx > 0) {
+      this.groundHaloMesh.instanceMatrix.needsUpdate = true;
+      if (this.groundHaloMesh.instanceColor) this.groundHaloMesh.instanceColor.needsUpdate = true;
+    }
+
+    for (let i = magnetIdx; i < this.magnetPool.length; i++) {
+      this.magnetPool[i].group.visible = false;
+    }
+    for (let i = chestIdx; i < this.chestPool.length; i++) {
+      this.chestPool[i].group.visible = false;
+    }
+  }
+
+  public dispose(): void {
+    this.scene.remove(this.root);
+    this.xpSmallMesh.dispose();
+    this.xpMediumMesh.dispose();
+    this.xpLargeMesh.dispose();
+    this.heartRubyMesh.dispose();
+    this.heartGoldMesh.dispose();
+    this.groundHaloMesh.dispose();
+    for (const g of this.ownedGeometries) g.dispose();
+    for (const m of this.ownedMaterials) m.dispose();
+    for (const t of this.ownedTextures) t.dispose();
+    this.ownedGeometries.length = 0;
+    this.ownedMaterials.length = 0;
+    this.ownedTextures.length = 0;
+    this.magnetPool.length = 0;
+    this.chestPool.length = 0;
+  }
+
+  // ============================================================================
+  // Geometry & Pool Helpers
+  // ============================================================================
+
+  private trackGeo<T extends THREE.BufferGeometry>(geo: T): T {
+    this.ownedGeometries.push(geo);
+    return geo;
+  }
+
+  private trackMat<T extends THREE.Material>(mat: T): T {
+    this.ownedMaterials.push(mat);
+    return mat;
+  }
+
+  private trackTex<T extends THREE.Texture>(tex: T): T {
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private hideAllInstances(mesh: THREE.InstancedMesh, count: number): void {
+    this.dummyObj.position.set(0, -30, 0);
+    this.dummyObj.scale.set(0, 0, 0);
+    this.dummyObj.updateMatrix();
+    for (let i = 0; i < count; i++) {
+      mesh.setMatrixAt(i, this.dummyObj.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private createFacetedRupeeGeometry(): THREE.BufferGeometry {
+    // Classic elongated Hylian hexagonal Rupee crystal with crisp jewel bevels
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 0.30);
+    shape.lineTo(0.17, 0.15);
+    shape.lineTo(0.17, -0.15);
+    shape.lineTo(0, -0.30);
+    shape.lineTo(-0.17, -0.15);
+    shape.lineTo(-0.17, 0.15);
+    shape.closePath();
+
+    const extruded = new THREE.ExtrudeGeometry(shape, {
+      depth: 0.055,
+      bevelEnabled: true,
+      bevelThickness: 0.065,
+      bevelSize: 0.055,
+      bevelSegments: 1,
+    });
+    extruded.center();
+    const faceted = extruded.toNonIndexed();
+    extruded.dispose();
+    faceted.computeVertexNormals();
+    return faceted;
+  }
+
+  private createFacetedHeartGeometry(): THREE.BufferGeometry {
+    const s = new THREE.Shape();
+    s.moveTo(0, -0.26);
+    s.bezierCurveTo(0.32, -0.02, 0.36, 0.24, 0.17, 0.30);
+    s.bezierCurveTo(0.06, 0.33, 0, 0.22, 0, 0.16);
+    s.bezierCurveTo(0, 0.22, -0.06, 0.33, -0.17, 0.30);
+    s.bezierCurveTo(-0.36, 0.24, -0.32, -0.02, 0, -0.26);
+
+    const extruded = new THREE.ExtrudeGeometry(s, {
+      depth: 0.07,
+      bevelEnabled: true,
+      bevelThickness: 0.065,
+      bevelSize: 0.045,
+      bevelSegments: 1,
+    });
+    extruded.center();
+    const faceted = extruded.toNonIndexed();
+    extruded.dispose();
+    faceted.computeVertexNormals();
+    return faceted;
+  }
+
+  private createRadialGlowTexture(): THREE.CanvasTexture {
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to create 2D context for pickup radial glow texture.');
+    }
+
+    const c = size * 0.5;
+    const grad = ctx.createRadialGradient(c, c, 2, c, c, c);
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
+    grad.addColorStop(0.42, 'rgba(255, 255, 255, 0.42)');
+    grad.addColorStop(0.82, 'rgba(255, 255, 255, 0.08)');
+    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private allocateMagnetSlot(): MagnetVisualSlot {
+    const group = new THREE.Group();
+    group.visible = false;
+
+    const core = new THREE.Mesh(this.magnetCoreGeo, this.magnetCoreMat);
+    const outerRing = new THREE.Mesh(this.magnetOuterRingGeo, this.goldMat);
+    const innerRing = new THREE.Mesh(this.magnetInnerRingGeo, this.goldMat);
+
+    group.add(core, outerRing, innerRing);
+    this.root.add(group);
+
+    const slot = { group, core, outerRing, innerRing };
+    this.magnetPool.push(slot);
+    return slot;
+  }
+
+  private allocateChestSlot(): ChestVisualSlot {
+    const group = new THREE.Group();
+    group.visible = false;
+
+    // Stone base chest box
+    const baseBox = new THREE.Mesh(this.chestBoxGeo, this.stoneChestMat);
+    baseBox.position.y = 0.29;
+    baseBox.castShadow = true;
+    baseBox.receiveShadow = true;
+    group.add(baseBox);
+
+    // Vaulted arched lid
+    const lidGroup = new THREE.Group();
+    lidGroup.position.y = 0.58;
+    const lid = new THREE.Mesh(this.chestLidGeo, this.stoneChestMat);
+    lid.castShadow = true;
+    lidGroup.add(lid);
+    group.add(lidGroup);
+
+    // Burnished gold strapping bands
+    for (const xOff of [-0.36, 0.36]) {
+      const band = new THREE.Mesh(this.chestBandGeo, this.goldMat);
+      band.position.set(xOff, 0.31, 0);
+      group.add(band);
+    }
+
+    // Glowing Sheikah turquoise lock gem on front & back
+    const lockGem = new THREE.Mesh(this.chestGemGeo, this.magnetCoreMat);
+    lockGem.position.set(0, 0.52, 0.42);
+    group.add(lockGem);
+
+    // Gentle ascending golden-turquoise light rays
+    const raysMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+          uTime: { value: 0 },
+        },
+        vertexShader: /* glsl */ `
+          varying vec2 vUv;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          void main() {
+            vUv = uv;
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vNormalV = normalize(normalMatrix * normal + vec3(1e-5));
+            vViewDir = normalize(-mvPos.xyz + vec3(1e-5));
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          varying vec2 vUv;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          uniform float uTime;
+          void main() {
+            float softSide = pow(max(0.0001, abs(dot(normalize(vNormalV + vec3(1e-5)), normalize(vViewDir + vec3(1e-5))))), 1.35);
+            float vFade = smoothstep(0.0, 0.18, vUv.y) * pow(max(0.0001, 1.0 - vUv.y), 1.6);
+            float rays = 0.55 + 0.45 * sin(vUv.x * 50.265 + uTime * 2.2);
+            vec3 gold = vec3(1.0, 0.86, 0.38);
+            vec3 cyan = vec3(0.32, 0.96, 0.88);
+            vec3 col = mix(gold, cyan, vUv.y * 0.65);
+            float alpha = softSide * vFade * rays * 0.48;
+            gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+          }
+        `,
+      }),
+    );
+
+    const raysMesh = new THREE.Mesh(this.chestRaysGeo, raysMat);
+    raysMesh.position.y = 0.35;
+    raysMesh.renderOrder = 4;
+    group.add(raysMesh);
+
+    this.root.add(group);
+    const slot = { group, lidGroup, lockGem, raysMesh, raysMat };
+    this.chestPool.push(slot);
+    return slot;
+  }
+}

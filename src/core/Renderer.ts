@@ -26,12 +26,15 @@ export function resizeRenderer(
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   const bufferWidth = Math.floor(width * dpr);
   const bufferHeight = Math.floor(height * dpr);
+  const aspect = width / height;
   const needsResize = canvas.width !== bufferWidth || canvas.height !== bufferHeight;
 
   if (needsResize) {
     renderer.setPixelRatio(dpr);
     renderer.setSize(width, height, false);
-    camera.aspect = width / height;
+  }
+  if (needsResize || Math.abs(camera.aspect - aspect) > 1e-4) {
+    camera.aspect = aspect;
     camera.updateProjectionMatrix();
   }
 

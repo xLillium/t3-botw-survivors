@@ -1,0 +1,446 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { register } from 'node:module';
+import type { GameplayEvent, InputIntent, WeaponId, EnemyKind } from '../../types/contracts.js';
+
+// Node 22 strips types but does not map TypeScript's ESM .js specifiers back to
+// source files. Keep this resolver local to the source-mode test process.
+register(
+  'data:text/javascript,' +
+    encodeURIComponent(`
+  export function resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('.') && specifier.endsWith('.js') && context.parentURL?.includes('/src/gameplay/'))
+      return nextResolve(specifier.slice(0,-3)+'.ts',context);
+    return nextResolve(specifier, context);
+  }`),
+);
+const { GameplayEngine } = await import('../GameplayEngine.js');
+const { weaponSlot, weaponIds, blessingIds, relics, draft } = await import('../upgrades.js');
+type Engine = InstanceType<typeof GameplayEngine>;
+const idle: InputIntent = { moveX: 0, moveZ: 0, dashPressed: false };
+const east: InputIntent = { ...idle, moveX: 1 };
+const frame = 1 / 60;
+
+function fixture(seed = 17) {
+  const engine = new GameplayEngine(seed);
+  engine.startRun();
+  const world = engine['sim'].world;
+  world.enemies = [];
+  world.weapons = [];
+  world.pots = [];
+  world.obstacles = [];
+  engine['waves']['spawnIn'] = 1000;
+  return { engine, world, sim: engine['sim'] };
+}
+function run(engine: Engine, seconds: number, input = idle) {
+  const events: GameplayEvent[] = [];
+  for (let i = 0; i < Math.round(seconds / frame); i++) events.push(...engine.step(frame, input).events);
+  return events;
+}
+function spawn(engine: Engine, kind: EnemyKind, range: number) {
+  return engine['waves'].spawn(engine['sim'], kind, range, 0);
+}
+
+test('seeded runs reproduce drafts and event order, with frame-independent active simulation', () => {
+  function replay(batch: number, allowDrafts = true) {
+    const e = new GameplayEngine(12);
+    e.startRun();
+    // Drafts intentionally suspend the clock mid-frame until input arrives.
+    if (!allowDrafts) e['sim'].world.player.xpToNext = 1000;
+    const events: GameplayEvent[] = [];
+    for (let i = 0; i < 240; i += batch) {
+      const w = e.step(frame * batch, {
+        moveX: i < 120 ? 1 : 0,
+        moveZ: i >= 120 ? 1 : 0,
+        dashPressed: i >= 120 && i < 122,
+      });
+      events.push(...w.events);
+      if (w.phase === 'levelup') e.chooseUpgrade(w.upgradeChoices[0].id);
+    }
+    const w = e.getSnapshot();
+    w.events = [];
+    return { w, events };
+  }
+  assert.deepEqual(replay(1), replay(1));
+  assert.deepEqual(replay(1, false), replay(2, false));
+  const e = new GameplayEngine(12);
+  const layout = e.getSnapshot();
+  assert.equal(layout.phase, 'title');
+  assert.equal(layout.shrines.length, 3);
+  assert.equal(layout.pots.length, 14);
+  assert.equal(layout.obstacles.length, 10);
+  assert.ok(
+    [...layout.obstacles, ...layout.pots].every(
+      (o) => Math.hypot(o.x, o.z) - ('radius' in o ? o.radius : 0.45) > 10,
+    ),
+  );
+  e.reset(13);
+  assert.notDeepEqual(layout.pots, e.getSnapshot().pots);
+  e.reset(12);
+  assert.deepEqual(e.getSnapshot(), layout);
+  e.startRun();
+  assert.ok(e.getSnapshot().enemies.length >= 6);
+  e.getSnapshot().player.hp = 0;
+  assert.equal(e.getSnapshot().player.hp, 100);
+});
+
+test('movement accelerates, coasts to rest, slides along ruins and stays inside the cliff', () => {
+  const { engine, world } = fixture();
+  const first = engine.step(frame, east).player.speed;
+  run(engine, 0.3, east);
+  assert.ok(world.player.speed > first && world.player.speed > 5);
+  run(engine, 0.5);
+  assert.ok(world.player.speed < 0.01);
+  world.player.x = 0;
+  world.player.z = 0.65;
+  world.obstacles = [{ id: 'pillar', kind: 'pillar', x: 2, z: 0, radius: 1 }];
+  for (let i = 0; i < 70; i++) {
+    engine.step(frame, east);
+    assert.ok(Math.hypot(world.player.x - 2, world.player.z) >= 1.43 - 1e-8);
+  }
+  assert.ok(world.player.x > 3 && world.player.z > 0.65);
+  world.player.x = 45;
+  run(engine, 1, east);
+  assert.ok(Math.hypot(world.player.x, world.player.z) <= world.arenaRadius - 0.43 + 1e-8);
+});
+
+test('dash buffers short frames, spends 35 stamina, protects on contact, and regenerates at 26/s', () => {
+  const { engine, world } = fixture();
+  spawn(engine, 'chuchu', 0.3);
+  assert.equal(engine.step(frame / 2, { ...east, dashPressed: true }).events.length, 0);
+  const tick = engine.step(frame / 2, east);
+  assert.ok(tick.events.some((e) => e.type === 'player_dash'));
+  assert.equal(tick.player.stamina, 65);
+  assert.equal(tick.player.hp, 100);
+  assert.ok(tick.player.invulnTimer > 0);
+  run(engine, 14 * frame, east);
+  assert.ok(world.player.x > 4);
+  run(engine, 0.5);
+  assert.equal(world.player.isDashing, false);
+  assert.ok(Math.abs(world.player.stamina - 78) < 1e-8);
+  const held = run(engine, 2, { ...east, dashPressed: true });
+  assert.equal(held.filter((e) => e.type === 'player_dash').length, 1);
+});
+
+for (const id of weaponIds) {
+  for (const evolved of [false, true])
+    test(id + (evolved ? ' evolution' : ' base') + ' casts, hits, and records damage', () => {
+      const { engine, world, sim } = fixture();
+      const slot = weaponSlot(id, evolved ? 5 : 1);
+      world.weapons = [slot];
+      if (evolved) {
+        const blessingId = relics[id][2];
+        world.blessings.push({ id: blessingId, name: blessingId, level: 1, maxLevel: 5 });
+        engine['openDraft']();
+        const offer = world.upgradeChoices.find((c) => c.kind === 'evolution');
+        assert.ok(offer);
+        assert.ok(engine.chooseUpgrade(offer.id));
+        assert.ok(engine.getSnapshot().events.some((e) => e.type === 'evolution_unlocked'));
+      }
+      const enemy = spawn(engine, 'chuchu', 3.2);
+      enemy.hp = enemy.maxHp = 10000;
+      const shots = new Set<string>(),
+        events: GameplayEvent[] = [];
+      for (let i = 0; i < 110; i++) {
+        const w = engine.step(frame, idle);
+        events.push(...w.events);
+        for (const shot of w.projectiles)
+          if (!shot.fromEnemy) {
+            assert.equal(shot.evolved, evolved);
+            shots.add(shot.kind);
+          }
+      }
+      const kinds: Record<WeaponId, string> = {
+        gale_blade: evolved ? 'tempest_wave' : 'gale_slash',
+        rune_boomerang: evolved ? 'chakram' : 'boomerang',
+        spirit_orbs: 'spirit_orb',
+        ember_bombs: evolved ? 'meteor_bomb' : 'ember_bomb',
+        skyfall_arrows: 'skyfall_arrow',
+        gale_pulse: 'gale_pulse',
+      };
+      assert.ok(shots.has(kinds[id]));
+      assert.ok(
+        events.some((e) => e.type === 'weapon_cast' && e.weaponId === id && e.evolved === evolved),
+      );
+      assert.ok(events.some((e) => e.type === 'enemy_hit' && e.weaponId === id));
+      assert.ok(slot.totalDamage > 0);
+      assert.equal(slot.totalDamage, enemy.maxHp - enemy.hp);
+      if (id === 'gale_blade')
+        assert.equal(sim.world.player.attackKind, evolved ? 'spin_attack' : 'slash_right');
+      if (id === 'ember_bombs')
+        assert.ok(events.some((e) => e.type === 'explosion' && e.kind === 'ember'));
+      if (id === 'skyfall_arrows') assert.ok(events.some((e) => e.type === 'skyfall_strike'));
+      if (evolved) assert.equal(events.filter((e) => e.type === 'evolution_unlocked').length, 1);
+    });
+}
+
+test('blessings affect speed, stamina, health, pull range, damage, cooldown and area', () => {
+  function stats(upgraded: boolean) {
+    const { engine, world } = fixture();
+    world.weapons = [weaponSlot('gale_blade')];
+    if (upgraded)
+      for (const id of blessingIds) {
+        world.phase = 'levelup';
+        world.upgradeChoices = [
+          {
+            id,
+            kind: 'blessing',
+            blessingId: id,
+            title: id,
+            subtitle: '',
+            description: '',
+            currentLevel: 0,
+            nextLevel: 1,
+            isNew: true,
+            isEvolution: false,
+          },
+        ];
+        assert.ok(engine.chooseUpgrade(id));
+      }
+    world.player.stamina = 50;
+    const e = spawn(engine, 'chuchu', 2);
+    e.hp = 1000;
+    const snapshot = engine.step(frame, east);
+    const cast = snapshot.events.find((e) => e.type === 'weapon_cast');
+    assert.ok(cast?.type === 'weapon_cast');
+    return {
+      p: snapshot.player,
+      damage: snapshot.weapons[0].totalDamage,
+      reach: cast.radius,
+      recasts: run(engine, 0.89, east).filter((e) => e.type === 'weapon_cast').length,
+    };
+  }
+  const a = stats(false),
+    b = stats(true);
+  for (const key of ['speed', 'stamina', 'maxHp', 'hp', 'pickupRadius'] as const)
+    assert.ok(b.p[key] > a.p[key]);
+  assert.ok(b.damage > a.damage && b.reach > a.reach && b.recasts > a.recasts);
+});
+
+test('kill drops XP, magnet collects distant shards in combos, level-ups preserve overflow', () => {
+  const { engine, world, sim } = fixture();
+  world.weapons = [weaponSlot('gale_blade')];
+  const enemy = spawn(engine, 'chuchu', 1);
+  enemy.hp = 1;
+  let events = run(engine, 0.6);
+  assert.ok(events.some((e) => e.type === 'enemy_killed'));
+  assert.equal(world.player.kills, 1);
+  assert.equal(world.player.xp, 2);
+  sim.drop('magnet', world.player, 1);
+  sim.drop('xp_large', { x: 18, z: 0 }, 22);
+  sim.drop('xp_medium', { x: 18, z: 0.1 }, 4);
+  events = run(engine, 3);
+  assert.ok(events.some((e) => e.type === 'pickup_collected' && e.comboIndex > 0));
+  assert.equal(world.phase, 'levelup');
+  assert.equal(world.upgradeChoices.length, 3);
+  assert.equal(engine.chooseUpgrade('bogus'), false);
+  const elapsed = world.elapsed;
+  engine.step(0.2, east);
+  assert.equal(world.elapsed, elapsed);
+  assert.equal(engine.chooseUpgrade(world.upgradeChoices[0].id), true);
+  assert.ok(world.player.xp >= world.player.xpToNext);
+  engine.step(frame, idle);
+  assert.equal(world.player.level, 3);
+});
+
+test('maxed inventory offers healing and a mismatched blessing cannot unlock evolution', () => {
+  const { engine, world, sim } = fixture();
+  world.weapons = [weaponSlot('gale_blade', 5)];
+  world.blessings = [{ id: 'chrono_amber', name: 'Chrono Amber', level: 5, maxLevel: 5 }];
+  assert.ok(!draft(world, sim.random).some((c) => c.isEvolution));
+  world.weapons = weaponIds.map((id) => ({ ...weaponSlot(id, 5), evolved: true }));
+  world.blessings = blessingIds.map((id) => ({ id, name: id, level: 5, maxLevel: 5 }));
+  world.player.hp = 20;
+  engine['openDraft']();
+  assert.deepEqual(
+    world.upgradeChoices.map((c) => c.id),
+    ['heal'],
+  );
+  assert.ok(engine.chooseUpgrade('heal'));
+  assert.equal(world.player.hp, 70);
+});
+
+test('shrine requires continuous occupancy, purifies once, heals and awards a chest draft', () => {
+  const { engine, world } = fixture();
+  const shrine = world.shrines[0],
+    p = world.player;
+  p.hp = 40;
+  p.x = shrine.x;
+  p.z = shrine.z;
+  run(engine, 1);
+  assert.ok(shrine.progress > 0.27 && shrine.progress < 0.3);
+  p.x += 5;
+  engine.step(frame, idle);
+  assert.equal(shrine.progress, 0);
+  p.x = shrine.x;
+  run(engine, 3.45);
+  assert.equal(shrine.status, 'charging');
+  const foe = spawn(engine, 'chuchu', 6);
+  const events = run(engine, 0.1);
+  assert.equal(shrine.status, 'completed');
+  assert.equal(world.shrines[1].status, 'active');
+  assert.equal(events.filter((e) => e.type === 'shrine_activated').length, 1);
+  assert.ok(events.some((e) => e.type === 'explosion' && e.kind === 'shrine'));
+  assert.equal(foe.hp, 0);
+  assert.equal(p.hp, 75);
+  assert.ok(world.pickups.some((o) => o.kind === 'chest'));
+  run(engine, 0.3);
+  assert.equal(world.phase, 'levelup');
+  assert.equal(p.level, 1);
+});
+
+test('a weapon shatters pots exactly once and drops a reward', () => {
+  const { engine, world, sim } = fixture();
+  world.weapons = [weaponSlot('gale_blade')];
+  world.pots = [{ id: sim.nextId++, x: 0, z: 2, hp: 15, broken: false }];
+  const events = run(engine, 0.1);
+  assert.equal(events.filter((e) => e.type === 'pot_broken').length, 1);
+  assert.equal(world.pots[0].broken, true);
+  assert.equal(world.pickups.length, 1);
+  assert.ok(['heart', 'magnet', 'xp_large'].includes(world.pickups[0].kind));
+});
+
+test('pulse intercepts enemy orbs before they can hit the player', () => {
+  const { engine, world, sim } = fixture();
+  world.weapons = [weaponSlot('gale_pulse')];
+  world.projectiles.push({
+    id: sim.nextId++,
+    kind: 'enemy_orb',
+    x: 0,
+    y: 1,
+    z: 2,
+    vx: 0,
+    vy: 0,
+    vz: -4,
+    angle: 0,
+    radius: 0.4,
+    age: 0,
+    duration: 4,
+    evolved: false,
+    fromEnemy: true,
+  });
+  run(engine, 0.6);
+  assert.ok(!world.projectiles.some((o) => o.fromEnemy));
+  assert.equal(world.player.hp, 100);
+});
+
+test('wave milestones spawn both stalkers and the Warden, defeating it unlocks endless waves', () => {
+  const { engine, world } = fixture();
+  for (const [t, kind] of [
+    [105, 'stalker'],
+    [210, 'stalker'],
+    [270, 'warden'],
+  ] as const) {
+    world.elapsed = t - frame / 2;
+    const w = engine.step(frame, idle);
+    assert.ok(w.events.some((e) => e.type === 'boss_spawned' && e.kind === kind));
+    assert.equal(w.activeBoss?.kind, kind);
+  }
+  assert.equal(world.sunWarmth, 1);
+  const boss = world.enemies.find((e) => e.kind === 'warden')!;
+  world.weapons = [weaponSlot('gale_blade', 5)];
+  boss.x = 0;
+  boss.z = 1;
+  boss.hp = 1;
+  const events = run(engine, 0.1);
+  assert.ok(events.some((e) => e.type === 'boss_defeated' && e.kind === 'warden'));
+  assert.equal(world.phase, 'victory');
+  assert.equal(world.player.animState, 'victory');
+  assert.ok(world.hitstopTimer > 0);
+  engine.continueEndless();
+  run(engine, 0.25);
+  assert.equal(world.endlessMode, true);
+  assert.equal(world.phase, 'playing');
+  world.elapsed += 46;
+  const more = engine.step(frame, idle);
+  assert.ok(more.events.some((e) => e.type === 'boss_spawned' && e.kind === 'warden'));
+});
+
+for (const kind of ['lizal', 'stalker', 'warden'] as const)
+  test(kind + ' telegraphs before its special attack', () => {
+    const { engine, world } = fixture();
+    const enemy = spawn(engine, kind, 6);
+    world.player.invulnTimer = 100;
+    const seen = new Set<string>(),
+      events: GameplayEvent[] = [];
+    let orb = false,
+      burst = false;
+    for (let i = 0; i < 700; i++) {
+      const w = engine.step(frame, idle);
+      events.push(...w.events);
+      if (enemy.telegraphKind !== 'none') {
+        seen.add(enemy.telegraphKind);
+        assert.ok(enemy.telegraphProgress >= 0 && enemy.telegraphProgress <= 1);
+        assert.ok(enemy.telegraphRadius > 0);
+      }
+      if (w.projectiles.some((o) => o.fromEnemy)) orb = true;
+      if (Math.hypot(enemy.vx, enemy.vz) > 10) burst = true;
+    }
+    if (kind === 'lizal') assert.ok(seen.has('lunge') && burst);
+    if (kind === 'stalker') assert.ok(seen.has('laser') && seen.has('volley') && orb);
+    if (kind === 'warden')
+      assert.ok(
+        seen.has('slam') &&
+          seen.has('volley') &&
+          orb &&
+          events.some((e) => e.type === 'explosion' && e.kind === 'boss_slam'),
+      );
+  });
+
+test('pause, lethal damage, restart, and visual presets respect phase and seed', () => {
+  const { engine, world } = fixture();
+  engine.setPaused(true);
+  run(engine, 1, east);
+  assert.equal(world.elapsed, 0);
+  engine.setPaused(false);
+  world.player.hp = 1;
+  spawn(engine, 'boko', 0.4);
+  const w = engine.step(frame, idle);
+  assert.equal(w.phase, 'gameover');
+  assert.equal(w.player.hp, 0);
+  assert.equal(w.player.animState, 'defeat');
+  assert.ok(w.events.some((e) => e.type === 'player_hurt'));
+  assert.equal(engine.step(0.2, idle).events.length, 0);
+  engine.startRun();
+  assert.equal(engine.getSnapshot().player.hp, 100);
+  for (const state of ['title', 'playing', 'levelup', 'boss', 'victory', 'gameover'] as const) {
+    const a = engine.forceTestState(state);
+    assert.deepEqual(a, engine.forceTestState(state));
+    assert.equal(a.phase, state === 'boss' ? 'playing' : state);
+    if (state === 'boss') assert.equal(a.activeBoss?.kind, 'warden');
+  }
+});
+
+test('a public-API-only run can clear three shrines, draft a build and defeat the scheduled Warden', () => {
+  const engine = new GameplayEngine(12);
+  engine.startRun();
+  let world = engine.getSnapshot();
+  const bosses: EnemyKind[] = [];
+  for (let turn = 0; turn < 5500 && world.phase === 'playing'; turn++) {
+    const shrine = world.shrines.find((s) => s.status === 'active' || s.status === 'charging');
+    const boss = world.enemies.find((e) => e.isBoss);
+    const angle = turn * 0.05;
+    const target = boss
+      ? { x: boss.x + 7 * Math.sin(angle), z: boss.z + 7 * Math.cos(angle) }
+      : (shrine ?? { x: 12 * Math.sin(angle * 0.5), z: 12 * Math.cos(angle * 0.5) });
+    const dx = target.x - world.player.x,
+      dz = target.z - world.player.z,
+      length = Math.max(1, Math.hypot(dx, dz));
+    world = engine.step(1 / 12, { moveX: dx / length, moveZ: dz / length, dashPressed: false });
+    for (const event of world.events) if (event.type === 'boss_spawned') bosses.push(event.kind);
+    if (world.phase === 'levelup') {
+      const choices = world.upgradeChoices;
+      const choice =
+        choices.find((c) => c.isEvolution) ??
+        choices.find((c) => c.kind === 'weapon' && c.isNew) ??
+        choices.find((c) => c.kind === 'weapon') ??
+        choices[0];
+      assert.ok(engine.chooseUpgrade(choice.id));
+      world = engine.getSnapshot();
+    }
+  }
+  assert.deepEqual(bosses, ['stalker', 'stalker', 'warden']);
+  assert.ok(world.shrines.every((s) => s.status === 'completed'));
+  assert.equal(world.phase, 'victory');
+  assert.ok(world.elapsed >= 270 && world.player.hp > 0);
+});

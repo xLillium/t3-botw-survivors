@@ -299,33 +299,35 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
-    color: '#2998ff',
-    emissive: '#0c3b80',
-    emissiveIntensity: 0.35,
+    color: '#1b8ea2',
+    emissive: '#09384a',
+    emissiveIntensity: 0.30,
     transparent: true,
-    opacity: 0.86,
-    rimColor: '#c9f2ff',
-    rimStrength: 0.65,
-    rimPower: 2.0,
+    opacity: 0.90,
+    rimColor: '#ccf7ff',
+    rimStrength: 0.78,
+    rimPower: 1.9,
     soft: true,
   });
   const secondaryMat = createBotwToonMaterial({
     color: '#7be8ff',
-    emissive: '#38c8ff',
-    emissiveIntensity: 0.95,
+    emissive: '#2cc8e8',
+    emissiveIntensity: 0.9,
     rimColor: '#ffffff',
-    rimStrength: 0.4,
+    rimStrength: 0.45,
   });
-  const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: '#fffdf7' });
-  const eyePupilMat = new THREE.MeshBasicMaterial({ color: '#1b1a24' });
+  const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: '#f7d84a' });
+  const eyePupilMat = new THREE.MeshBasicMaterial({ color: '#1b1624' });
   const highlightMat = new THREE.MeshBasicMaterial({
     color: '#ffffff',
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.72,
   });
 
   const jelly = new THREE.Mesh(bank.chuchuJellyGeo, primaryMat);
   jelly.castShadow = true;
+  const jellyOutline = createOutlineMesh(bank.chuchuJellyGeo, 0.022, '#0e2836');
+  jelly.add(jellyOutline);
   bodyPivot.add(jelly);
 
   const core = new THREE.Mesh(bank.chuchuCoreGeo, secondaryMat);
@@ -358,9 +360,16 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
     coreMesh: core,
     primaryMat,
     secondaryMat,
-    ownedMaterials: [primaryMat, secondaryMat, eyeWhiteMat, eyePupilMat, highlightMat],
-    basePrimaryHex: '#2998ff',
-    elitePrimaryHex: '#ffaa2b',
+    ownedMaterials: [
+      primaryMat,
+      secondaryMat,
+      eyeWhiteMat,
+      eyePupilMat,
+      highlightMat,
+      jellyOutline.material as THREE.Material,
+    ],
+    basePrimaryHex: '#1b8ea2',
+    elitePrimaryHex: '#f09a24',
     lastFlash: -1,
     lastElite: false,
   };
@@ -373,27 +382,27 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
-    color: '#d94e34',
-    rimColor: '#ffe5ad',
-    rimStrength: 0.36,
-    rimPower: 2.5,
+    color: '#c94328',
+    rimColor: '#ffe7b3',
+    rimStrength: 0.52,
+    rimPower: 2.2,
   });
   const secondaryMat = createBotwToonMaterial({
-    color: '#7a5230',
+    color: '#6e4726',
     rimColor: '#ffe0a3',
-    rimStrength: 0.25,
+    rimStrength: 0.32,
   });
   const boneMat = createBotwToonMaterial({
-    color: '#ede3c8',
+    color: '#f2ead2',
     rimColor: '#ffffff',
-    rimStrength: 0.35,
+    rimStrength: 0.42,
   });
   const eyeMat = new THREE.MeshBasicMaterial({ color: '#ffe44d' });
 
   const torso = new THREE.Mesh(bank.bokoTorsoGeo, primaryMat);
   torso.position.y = 0.25;
   torso.castShadow = true;
-  torso.add(createOutlineMesh(bank.bokoTorsoGeo, 0.02));
+  torso.add(createOutlineMesh(bank.bokoTorsoGeo, 0.026, '#241410'));
   bodyPivot.add(torso);
 
   const loincloth = new THREE.Mesh(bank.bokoLoinclothGeo, secondaryMat);
@@ -506,7 +515,7 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
       (torso.children[0] as THREE.Mesh).material as THREE.Material,
       (head.children[0] as THREE.Mesh).material as THREE.Material,
     ],
-    basePrimaryHex: '#d94e34',
+    basePrimaryHex: '#c94328',
     elitePrimaryHex: '#e69424',
     lastFlash: -1,
     lastElite: false,
@@ -521,25 +530,28 @@ function buildKeeseRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
-    color: '#3f2e69',
-    rimColor: '#b99cff',
-    rimStrength: 0.48,
-    rimPower: 2.3,
+    color: '#523b88',
+    rimColor: '#e4d6ff',
+    rimStrength: 0.72,
+    rimPower: 1.9,
   });
   const secondaryMat = createBotwToonMaterial({
-    color: '#291c4a',
+    color: '#34235e',
     side: THREE.DoubleSide,
-    rimColor: '#9b7cf5',
-    rimStrength: 0.4,
+    rimColor: '#cdbaff',
+    rimStrength: 0.58,
+    rimPower: 2.0,
   });
   const glowMat = createBotwToonMaterial({
-    color: '#ffd447',
-    emissive: '#ffb703',
-    emissiveIntensity: 2.0,
+    color: '#ffe266',
+    emissive: '#ffbe1a',
+    emissiveIntensity: 2.2,
   });
 
   const body = new THREE.Mesh(bank.keeseBodyGeo, primaryMat);
   body.castShadow = true;
+  const bodyOutline = createOutlineMesh(bank.keeseBodyGeo, 0.024, '#18102b');
+  body.add(bodyOutline);
   bodyPivot.add(body);
 
   // Glowing golden cyclops/twin bat eye
@@ -587,9 +599,14 @@ function buildKeeseRig(bank: EnemyGeometryBank): EnemyRigInstance {
     primaryMat,
     secondaryMat,
     glowMat,
-    ownedMaterials: [primaryMat, secondaryMat, glowMat],
-    basePrimaryHex: '#3f2e69',
-    elitePrimaryHex: '#8a2be2',
+    ownedMaterials: [
+      primaryMat,
+      secondaryMat,
+      glowMat,
+      bodyOutline.material as THREE.Material,
+    ],
+    basePrimaryHex: '#523b88',
+    elitePrimaryHex: '#9240eb',
     lastFlash: -1,
     lastElite: false,
   };
@@ -602,26 +619,26 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
-    color: '#1f9e8e',
-    rimColor: '#b8ffdf',
-    rimStrength: 0.42,
-    rimPower: 2.4,
+    color: '#235940',
+    rimColor: '#c4ffe2',
+    rimStrength: 0.58,
+    rimPower: 2.1,
   });
   const secondaryMat = createBotwToonMaterial({
-    color: '#b8863b',
+    color: '#c9933c',
     rimColor: '#fff2b2',
-    rimStrength: 0.45,
+    rimStrength: 0.48,
   });
   const boneMat = createBotwToonMaterial({
-    color: '#efe7cf',
+    color: '#f2e8cc',
     rimColor: '#ffffff',
-    rimStrength: 0.38,
+    rimStrength: 0.42,
   });
   const crestMat = createBotwToonMaterial({
-    color: '#e0533c',
+    color: '#e04a32',
     side: THREE.DoubleSide,
     rimColor: '#ffd280',
-    rimStrength: 0.4,
+    rimStrength: 0.48,
   });
   const eyeMat = new THREE.MeshBasicMaterial({ color: '#ffea3d' });
 
@@ -629,7 +646,7 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
   torso.position.y = 0.28;
   torso.rotation.x = 0.26; // Agile forward predator lean
   torso.castShadow = true;
-  torso.add(createOutlineMesh(bank.lizalTorsoGeo, 0.02));
+  torso.add(createOutlineMesh(bank.lizalTorsoGeo, 0.025, '#12261c'));
   bodyPivot.add(torso);
 
   // Bronze harness band
@@ -647,6 +664,8 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const head = new THREE.Mesh(bank.lizalHeadGeo, primaryMat);
   head.position.z = 0.16;
   head.castShadow = true;
+  const headOutline = createOutlineMesh(bank.lizalHeadGeo, 0.024, '#12261c');
+  head.add(headOutline);
   headPivot.add(head);
 
   const crest = new THREE.Mesh(bank.lizalCrestGeo, crestMat);
@@ -724,9 +743,10 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
       crestMat,
       eyeMat,
       (torso.children[0] as THREE.Mesh).material as THREE.Material,
+      headOutline.material as THREE.Material,
     ],
-    basePrimaryHex: '#1f9e8e',
-    elitePrimaryHex: '#35d4be',
+    basePrimaryHex: '#235940',
+    elitePrimaryHex: '#2ca388',
     lastFlash: -1,
     lastElite: false,
   };
@@ -739,28 +759,28 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
-    color: '#7c7464',
-    rimColor: '#ffe7b2',
-    rimStrength: 0.34,
-    rimPower: 2.6,
+    color: '#3f5059',
+    rimColor: '#d9f4ff',
+    rimStrength: 0.48,
+    rimPower: 2.3,
   });
   const secondaryMat = createBotwToonMaterial({
-    color: '#a87d3e',
+    color: '#b8883e',
     rimColor: '#fff2be',
-    rimStrength: 0.45,
-    rimPower: 2.2,
+    rimStrength: 0.52,
+    rimPower: 2.1,
   });
   const glowMat = createBotwToonMaterial({
-    color: '#3cf2e6',
-    emissive: '#1de8d8',
-    emissiveIntensity: 1.9,
+    color: '#4cf8ff',
+    emissive: '#00c8f0',
+    emissiveIntensity: 2.1,
   });
 
-  // Domed weathered stone/bronze Guardian chassis
+  // Domed weathered Sheikah stone/bronze Guardian chassis
   const bell = new THREE.Mesh(bank.stalkerBellGeo, primaryMat);
   bell.castShadow = true;
   bell.receiveShadow = true;
-  bell.add(createOutlineMesh(bank.stalkerBellGeo, 0.025));
+  bell.add(createOutlineMesh(bank.stalkerBellGeo, 0.03, '#141e24'));
   bodyPivot.add(bell);
 
   // Glowing ancient circuit band around chassis
@@ -831,7 +851,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
       glowMat,
       (bell.children[0] as THREE.Mesh).material as THREE.Material,
     ],
-    basePrimaryHex: '#7c7464',
+    basePrimaryHex: '#3f5059',
     elitePrimaryHex: '#594a6e',
     lastFlash: -1,
     lastElite: false,
@@ -845,21 +865,21 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
-    color: '#9e9784',
-    rimColor: '#fff0be',
-    rimStrength: 0.38,
-    rimPower: 2.4,
-  });
-  const secondaryMat = createBotwToonMaterial({
-    color: '#d4a23e',
-    rimColor: '#fff8d4',
-    rimStrength: 0.50,
+    color: '#4e5458',
+    rimColor: '#ffad7a',
+    rimStrength: 0.58,
     rimPower: 2.1,
   });
+  const secondaryMat = createBotwToonMaterial({
+    color: '#dba33d',
+    rimColor: '#fff2be',
+    rimStrength: 0.56,
+    rimPower: 2.0,
+  });
   const glowMat = createBotwToonMaterial({
-    color: '#42f5e3',
-    emissive: '#22e3d0',
-    emissiveIntensity: 2.2,
+    color: '#52f8ff',
+    emissive: '#00d8f5',
+    emissiveIntensity: 2.4,
   });
 
   // Pelvis & Heavy Colossus Chest
@@ -872,7 +892,7 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   chest.position.y = 0.98;
   chest.castShadow = true;
   chest.receiveShadow = true;
-  chest.add(createOutlineMesh(bank.wardenChestGeo, 0.032));
+  chest.add(createOutlineMesh(bank.wardenChestGeo, 0.038, '#1a1414'));
   bodyPivot.add(chest);
 
   // Glowing Turquoise/Amber Spinning Reactor Core inside chest
@@ -1020,10 +1040,10 @@ export function animateEnemyRig(
       rig.secondaryMat.emissive.set('#ffe49e');
       rig.secondaryMat.emissiveIntensity = flash * 1.35;
     } else {
-      rig.primaryMat.emissive.set(rig.kind === 'chuchu' ? '#0c3b80' : '#000000');
-      rig.primaryMat.emissiveIntensity = rig.kind === 'chuchu' ? 0.35 : 0;
-      rig.secondaryMat.emissive.set(rig.kind === 'chuchu' ? '#38c8ff' : '#000000');
-      rig.secondaryMat.emissiveIntensity = rig.kind === 'chuchu' ? 0.95 : 0;
+      rig.primaryMat.emissive.set(rig.kind === 'chuchu' ? '#09384a' : '#000000');
+      rig.primaryMat.emissiveIntensity = rig.kind === 'chuchu' ? 0.30 : 0;
+      rig.secondaryMat.emissive.set(rig.kind === 'chuchu' ? '#2cc8e8' : '#000000');
+      rig.secondaryMat.emissiveIntensity = rig.kind === 'chuchu' ? 0.90 : 0;
     }
     rig.lastFlash = flash;
   }

@@ -10,7 +10,8 @@ export class HeroCameraRig {
   private readonly targetPos = new THREE.Vector3();
   private readonly smoothFocus = new THREE.Vector3();
   private readonly lookAhead = new THREE.Vector3();
-  private readonly baseOffset = new THREE.Vector3(0, 12.6, 13.8);
+  // Closer, slightly lower 3/4 heroic survivors offset (~90-100px hero height at 720p)
+  private readonly baseOffset = new THREE.Vector3(0, 8.9, 10.9);
   private readonly desiredCameraPos = new THREE.Vector3();
 
   private currentFov = 42;
@@ -44,6 +45,7 @@ export class HeroCameraRig {
     hasBoss: boolean,
     traumaInput: number,
     reducedMotion = false,
+    enemyCount = 0,
   ): void {
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
     const groundY = getTerrainHeight(playerX, playerZ);
@@ -74,18 +76,21 @@ export class HeroCameraRig {
     }
 
     // Smooth look-ahead into player's travel direction (lets player see incoming threats earlier!)
-    const targetLookX = THREE.MathUtils.clamp(vx * 0.24, -2.1, 2.1);
-    const targetLookZ = THREE.MathUtils.clamp(vz * 0.24, -2.1, 2.1);
-    const lookAlpha = 1 - Math.exp(-4.2 * safeDt);
+    const targetLookX = THREE.MathUtils.clamp(vx * 0.28, -2.3, 2.3);
+    const targetLookZ = THREE.MathUtils.clamp(vz * 0.28, -2.3, 2.3);
+    const lookAlpha = 1 - Math.exp(-4.5 * safeDt);
     this.lookAhead.x += (targetLookX - this.lookAhead.x) * lookAlpha;
     this.lookAhead.z += (targetLookZ - this.lookAhead.z) * lookAlpha;
 
-    this.targetPos.set(playerX + this.lookAhead.x, groundY + 1.05, playerZ + this.lookAhead.z);
+    this.targetPos.set(playerX + this.lookAhead.x, groundY + 1.0, playerZ + this.lookAhead.z);
     this.smoothFocus.lerp(this.targetPos, 1 - Math.exp(-9.5 * safeDt));
 
-    // Slightly pull back during boss battles for crisp telegraph readability
-    const desiredZoom = hasBoss ? 1.16 : 1.0;
-    this.currentZoom += (desiredZoom - this.currentZoom) * (1 - Math.exp(-2.8 * safeDt));
+    // Subtle zoom-out as enemy count rises + boss framing + slight portrait breathing room
+    const swarmZoom = THREE.MathUtils.clamp((enemyCount - 12) / 85, 0, 1) * 0.14;
+    const bossZoom = hasBoss ? 0.13 : 0.0;
+    const portraitPad = this.camera.aspect < 0.78 ? 0.09 : 0.0;
+    const desiredZoom = 1.0 + swarmZoom + bossZoom + portraitPad;
+    this.currentZoom += (desiredZoom - this.currentZoom) * (1 - Math.exp(-2.6 * safeDt));
 
     // Subtle heroic FOV punch during Wind-Dash!
     const desiredFov = isDashing ? 45.5 : 42.0;

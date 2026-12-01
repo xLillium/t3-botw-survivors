@@ -22,34 +22,38 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   // UV maps [-64..64] meters across [0..1024] pixels -> 8 px per meter
   const pxPerMeter = size / 128;
 
-  // 1. Base lush sunlit BotW emerald meadow gradient
+  // 1. Base BotW Ranch Ruins meadow gradient (warm yellow-green + ochre, mid-low saturation)
   const baseGrad = ctx.createRadialGradient(cx, cy, 40, cx, cy, size * 0.5);
-  baseGrad.addColorStop(0.0, '#72ad44');
-  baseGrad.addColorStop(0.38, '#65a23e');
-  baseGrad.addColorStop(0.68, '#558e36');
-  baseGrad.addColorStop(0.84, '#6b7554');
-  baseGrad.addColorStop(1.0, '#5a5a4c');
+  baseGrad.addColorStop(0.0, '#9a964c');
+  baseGrad.addColorStop(0.38, '#8d8c45');
+  baseGrad.addColorStop(0.68, '#7e8141');
+  baseGrad.addColorStop(0.84, '#87764e');
+  baseGrad.addColorStop(1.0, '#6a624c');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, size, size);
 
-  // 2. Dappled golden-chartreuse sunlight glades & rich emerald shadow patches
+  // 2. Dappled sunlit yellow-green glades & warm ochre earth patches (calm mid-low saturation)
   for (let i = 0; i < 420; i++) {
     const angle = rng() * Math.PI * 2;
     const distM = 9 + rng() * 42;
     const x = cx + Math.cos(angle) * distM * pxPerMeter;
     const y = cy + Math.sin(angle) * distM * pxPerMeter;
-    const r = (2.4 + rng() * 5.8) * pxPerMeter;
-    const warmPatch = rng() > 0.42;
+    const r = (2.6 + rng() * 6.0) * pxPerMeter;
+    const roll = rng();
 
     const patchGrad = ctx.createRadialGradient(x, y, 0, x, y, r);
-    if (warmPatch) {
-      patchGrad.addColorStop(0, 'rgba(158, 206, 82, 0.28)');
-      patchGrad.addColorStop(0.6, 'rgba(134, 188, 68, 0.14)');
-      patchGrad.addColorStop(1, 'rgba(134, 188, 68, 0)');
+    if (roll > 0.56) {
+      patchGrad.addColorStop(0, 'rgba(174, 165, 76, 0.24)');
+      patchGrad.addColorStop(0.6, 'rgba(156, 148, 72, 0.12)');
+      patchGrad.addColorStop(1, 'rgba(156, 148, 72, 0)');
+    } else if (roll > 0.24) {
+      patchGrad.addColorStop(0, 'rgba(152, 120, 74, 0.26)');
+      patchGrad.addColorStop(0.6, 'rgba(142, 114, 70, 0.12)');
+      patchGrad.addColorStop(1, 'rgba(142, 114, 70, 0)');
     } else {
-      patchGrad.addColorStop(0, 'rgba(62, 118, 45, 0.26)');
-      patchGrad.addColorStop(0.65, 'rgba(72, 130, 50, 0.12)');
-      patchGrad.addColorStop(1, 'rgba(72, 130, 50, 0)');
+      patchGrad.addColorStop(0, 'rgba(104, 112, 54, 0.22)');
+      patchGrad.addColorStop(0.65, 'rgba(108, 114, 58, 0.10)');
+      patchGrad.addColorStop(1, 'rgba(108, 114, 58, 0)');
     }
     ctx.fillStyle = patchGrad;
     ctx.beginPath();
@@ -57,16 +61,16 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
     ctx.fill();
   }
 
-  // 3. Painterly wind-swept grass brushstrokes across the meadow
+  // 3. Soft painterly meadow brushstrokes (low contrast so hero & enemies dominate readability)
   ctx.lineCap = 'round';
   const strokePalette = [
-    'rgba(168, 214, 88, 0.30)',
-    'rgba(128, 184, 66, 0.32)',
-    'rgba(86, 146, 52, 0.30)',
-    'rgba(192, 222, 102, 0.22)',
-    'rgba(68, 122, 46, 0.25)',
+    'rgba(172, 162, 78, 0.20)',
+    'rgba(148, 142, 72, 0.22)',
+    'rgba(122, 122, 62, 0.20)',
+    'rgba(162, 132, 82, 0.18)',
+    'rgba(112, 114, 58, 0.18)',
   ];
-  for (let i = 0; i < 3200; i++) {
+  for (let i = 0; i < 2800; i++) {
     const distM = 8.5 + Math.sqrt(rng()) * 41.0;
     const theta = rng() * Math.PI * 2;
     const x = cx + Math.cos(theta) * distM * pxPerMeter;
@@ -87,7 +91,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // 4. Sun-dappled golden dirt & ancient flagstone trails toward the 3 Shrine directions
+  // 4. Warm ochre dirt & ancient flagstone trails toward the 3 Shrine directions
   // Typical cardinal shrine directions: NW (-2.35 rad), NE (-0.78 rad), South (1.57 rad)
   const pathAngles = [-Math.PI * 0.75, -Math.PI * 0.25, Math.PI * 0.5];
   for (const baseAng of pathAngles) {
@@ -98,12 +102,12 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
       const ang = baseAng + meander;
       const px = cx + Math.cos(ang) * distM * pxPerMeter;
       const py = cy + Math.sin(ang) * distM * pxPerMeter;
-      const widthPx = (2.7 - t * 0.7 + Math.sin(step * 1.3) * 0.25) * pxPerMeter;
+      const widthPx = (3.1 - t * 0.7 + Math.sin(step * 1.3) * 0.28) * pxPerMeter;
 
       const dirtGrad = ctx.createRadialGradient(px, py, widthPx * 0.15, px, py, widthPx);
-      dirtGrad.addColorStop(0.0, 'rgba(214, 185, 128, 0.56)');
-      dirtGrad.addColorStop(0.55, 'rgba(188, 158, 102, 0.34)');
-      dirtGrad.addColorStop(1.0, 'rgba(168, 146, 92, 0)');
+      dirtGrad.addColorStop(0.0, 'rgba(156, 122, 74, 0.64)');
+      dirtGrad.addColorStop(0.55, 'rgba(146, 116, 72, 0.36)');
+      dirtGrad.addColorStop(1.0, 'rgba(138, 114, 70, 0)');
       ctx.fillStyle = dirtGrad;
       ctx.beginPath();
       ctx.arc(px, py, widthPx, 0, Math.PI * 2);
@@ -113,7 +117,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
       if (step % 2 === 0) {
         const sx = px + (rng() - 0.5) * widthPx * 0.65;
         const sy = py + (rng() - 0.5) * widthPx * 0.65;
-        ctx.fillStyle = 'rgba(206, 198, 176, 0.48)';
+        ctx.fillStyle = 'rgba(176, 162, 132, 0.40)';
         ctx.beginPath();
         ctx.ellipse(sx, sy, 4.2 + rng() * 3.5, 2.8 + rng() * 2.4, rng() * Math.PI, 0, Math.PI * 2);
         ctx.fill();
@@ -152,22 +156,22 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   // 6. Central Ancient Sun Dial Mosaic Plaza (radius ~10.6m at origin)
   const plazaR = 10.6 * pxPerMeter;
 
-  // Soft grass-to-stone transition halo
-  const plazaEdge = ctx.createRadialGradient(cx, cy, plazaR * 0.84, cx, cy, plazaR * 1.16);
-  plazaEdge.addColorStop(0.0, 'rgba(208, 198, 174, 0.98)');
-  plazaEdge.addColorStop(0.65, 'rgba(182, 174, 146, 0.72)');
-  plazaEdge.addColorStop(1.0, 'rgba(130, 158, 88, 0.0)');
+  // Soft grass-to-stone transition halo (warm weathered sandstone/ochre)
+  const plazaEdge = ctx.createRadialGradient(cx, cy, plazaR * 0.84, cx, cy, plazaR * 1.18);
+  plazaEdge.addColorStop(0.0, 'rgba(176, 156, 118, 0.96)');
+  plazaEdge.addColorStop(0.65, 'rgba(156, 134, 96, 0.70)');
+  plazaEdge.addColorStop(1.0, 'rgba(144, 136, 78, 0.0)');
   ctx.fillStyle = plazaEdge;
   ctx.beginPath();
-  ctx.arc(cx, cy, plazaR * 1.16, 0, Math.PI * 2);
+  ctx.arc(cx, cy, plazaR * 1.18, 0, Math.PI * 2);
   ctx.fill();
 
-  // Main warm cream limestone disc
+  // Main warm weathered limestone disc (calmer mid-value so combat VFX & telegraphs pop)
   const stoneGrad = ctx.createRadialGradient(cx - 10, cy - 10, 4, cx, cy, plazaR);
-  stoneGrad.addColorStop(0.0, '#e5decb');
-  stoneGrad.addColorStop(0.58, '#d4cbb3');
-  stoneGrad.addColorStop(0.88, '#bfb59b');
-  stoneGrad.addColorStop(1.0, '#9e957d');
+  stoneGrad.addColorStop(0.0, '#c8ba98');
+  stoneGrad.addColorStop(0.58, '#b6a786');
+  stoneGrad.addColorStop(0.88, '#a49678');
+  stoneGrad.addColorStop(1.0, '#8d7f63');
   ctx.fillStyle = stoneGrad;
   ctx.beginPath();
   ctx.arc(cx, cy, plazaR * 0.96, 0, Math.PI * 2);

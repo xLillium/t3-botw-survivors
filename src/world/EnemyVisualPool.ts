@@ -531,7 +531,7 @@ export class EnemyVisualPool {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         uniforms: {
           uProgress: { value: 0 },
           uTime: { value: 0 },
@@ -552,21 +552,25 @@ export class EnemyVisualPool {
             if (r > 1.0) discard;
             float prog = clamp(uProgress, 0.0, 1.0);
 
-            // Crisp outer danger perimeter + expanding inner charge wave
-            float outerBorder = smoothstep(0.055, 0.012, abs(r - 0.96));
-            float chargeEdge = smoothstep(0.065, 0.012, abs(r - prog * 0.96));
-            float innerWash = step(r, prog * 0.96) * (0.14 + prog * 0.22);
+            // Saturated warm orange-crimson danger perimeter + expanding charge wave
+            float outerHalo = 1.0 - smoothstep(0.02, 0.09, abs(r - 0.95));
+            float outerBorder = 1.0 - smoothstep(0.014, 0.055, abs(r - 0.95));
+            float chargeEdge = 1.0 - smoothstep(0.012, 0.065, abs(r - prog * 0.95));
+            float innerWash = step(r, prog * 0.95) * (0.24 + prog * 0.28);
+            float baseWash = 0.14 * (1.0 - smoothstep(0.92, 1.0, r));
 
             float ang = atan(vXZ.x, vXZ.y);
             float ticks = smoothstep(0.65, 0.92, abs(sin(ang * 12.0 - uTime * 3.5)))
-                        * step(0.86, r) * step(r, 0.95) * 0.45;
+                        * step(0.84, r) * step(r, 0.94) * 0.55;
 
-            float pulse = 0.85 + 0.15 * sin(uTime * (10.0 + prog * 18.0));
-            vec3 crimson = vec3(1.0, 0.22, 0.18);
-            vec3 amber = vec3(1.0, 0.72, 0.24);
-            vec3 col = mix(crimson, amber, outerBorder * 0.4 + chargeEdge * 0.8);
-            float alpha = (outerBorder * 0.92 + chargeEdge * 0.85 + innerWash + ticks) * pulse;
-            gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+            float pulse = 0.88 + 0.12 * sin(uTime * (10.0 + prog * 18.0));
+            vec3 deepRed = vec3(0.62, 0.08, 0.05);
+            vec3 dangerOrange = vec3(1.0, 0.30, 0.08);
+            vec3 hotAmber = vec3(1.0, 0.72, 0.16);
+            vec3 col = mix(deepRed, dangerOrange, clamp(innerWash * 2.2 + outerHalo * 0.7, 0.0, 1.0));
+            col = mix(col, hotAmber, clamp(outerBorder * 0.6 + chargeEdge * 0.9 + ticks * 0.6, 0.0, 1.0));
+            float alpha = (baseWash + outerHalo * 0.45 + outerBorder * 0.95 + chargeEdge * 0.88 + innerWash + ticks) * pulse;
+            gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
           }
         `,
       }),
@@ -611,12 +615,12 @@ export class EnemyVisualPool {
             float strobe = prog > 0.78
               ? (sin(uTime * 48.0) * 0.25 + 0.85)
               : (sin(uTime * 22.0 - vUv.y * 18.0) * 0.2 + 0.8);
-            vec3 cyan = vec3(0.25, 0.95, 0.92);
-            vec3 malice = vec3(1.0, 0.14, 0.42);
-            vec3 hotWhite = vec3(1.0, 0.92, 0.95);
-            vec3 col = mix(cyan, malice, smoothstep(0.15, 0.65, prog));
+            vec3 warnAmber = vec3(1.0, 0.62, 0.12);
+            vec3 dangerRed = vec3(1.0, 0.18, 0.08);
+            vec3 hotWhite = vec3(1.0, 0.94, 0.85);
+            vec3 col = mix(warnAmber, dangerRed, smoothstep(0.15, 0.65, prog));
             col = mix(col, hotWhite, smoothstep(0.82, 0.98, prog));
-            float alpha = (0.55 + prog * 0.45) * strobe;
+            float alpha = (0.62 + prog * 0.38) * strobe;
             gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
           }
         `,
@@ -655,8 +659,8 @@ export class EnemyVisualPool {
             float ringA = 1.0 - smoothstep(0.015, 0.07, abs(r - 0.92));
             float ringB = 1.0 - smoothstep(0.015, 0.07, abs(r - shrinkR));
             float crossH = (1.0 - smoothstep(0.01, 0.06, min(abs(vXZ.x), abs(vXZ.y)))) * step(r, 0.92);
-            vec3 col = mix(vec3(0.28, 0.95, 0.9), vec3(1.0, 0.16, 0.44), uProgress);
-            float alpha = ringA * 0.75 + ringB * 0.95 + crossH * 0.55;
+            vec3 col = mix(vec3(1.0, 0.58, 0.14), vec3(1.0, 0.18, 0.08), uProgress);
+            float alpha = ringA * 0.8 + ringB * 0.95 + crossH * 0.6;
             gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
           }
         `,
@@ -678,7 +682,7 @@ export class EnemyVisualPool {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         uniforms: {
           uProgress: { value: 0 },
           uTime: { value: 0 },
@@ -696,16 +700,20 @@ export class EnemyVisualPool {
           uniform float uTime;
           void main() {
             // vUv.x across width [0..1], vUv.y along forward length [0..1]
-            float edge = smoothstep(0.08, 0.015, min(vUv.x, 1.0 - vUv.x));
+            float edge = 1.0 - smoothstep(0.02, 0.11, min(vUv.x, 1.0 - vUv.x));
             float tipFade = 1.0 - smoothstep(0.88, 1.0, vUv.y);
-            // Forward chevron stripes racing down the lane
-            float chevron = fract(vUv.y * 5.0 - abs(vUv.x - 0.5) * 2.2 - uTime * 3.5);
-            float chevBand = smoothstep(0.35, 0.5, chevron) * smoothstep(0.65, 0.5, chevron);
+            // Saturated warm danger chevron stripes racing down the lane
+            float chevron = fract(vUv.y * 5.0 - abs(vUv.x - 0.5) * 2.2 - uTime * 3.8);
+            float chevBand = smoothstep(0.32, 0.5, chevron) * (1.0 - smoothstep(0.5, 0.68, chevron));
             float fillMask = step(1.0 - vUv.y, clamp(uProgress, 0.0, 1.0));
 
-            vec3 col = mix(vec3(1.0, 0.36, 0.2), vec3(1.0, 0.85, 0.32), chevBand + edge * 0.5);
-            float alpha = (edge * 0.85 + chevBand * 0.48 + fillMask * 0.25) * tipFade;
-            gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+            vec3 darkDanger = vec3(0.58, 0.09, 0.06);
+            vec3 warmOrange = vec3(1.0, 0.34, 0.09);
+            vec3 brightAmber = vec3(1.0, 0.76, 0.18);
+            vec3 col = mix(darkDanger, warmOrange, clamp(0.35 + fillMask * 0.45 + edge * 0.5, 0.0, 1.0));
+            col = mix(col, brightAmber, clamp(chevBand * 0.85 + edge * 0.4, 0.0, 1.0));
+            float alpha = (0.24 + edge * 0.82 + chevBand * 0.62 + fillMask * 0.34) * tipFade;
+            gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
           }
         `,
       }),
@@ -726,7 +734,7 @@ export class EnemyVisualPool {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         uniforms: {
           uProgress: { value: 0 },
           uTime: { value: 0 },
@@ -746,15 +754,15 @@ export class EnemyVisualPool {
             float r = length(vXZ);
             if (r > 1.0 || r < 0.15) discard;
             float ang = atan(vXZ.x, vXZ.y);
-            // 8 radial projectile warning lanes + inner sigil ring
-            float spoke = pow(max(0.0001, abs(cos(ang * 4.0))), 26.0);
-            float travel = smoothstep(0.08, 0.0, abs(r - clamp(uProgress, 0.0, 1.0))) * spoke;
-            float innerRing = smoothstep(0.04, 0.01, abs(r - 0.26));
-            float outerDots = spoke * smoothstep(0.06, 0.015, abs(r - 0.92));
+            // 8 radial warm saturated projectile warning lanes + inner sigil ring
+            float spoke = pow(max(0.0001, abs(cos(ang * 4.0))), 22.0);
+            float travel = (1.0 - smoothstep(0.0, 0.08, abs(r - clamp(uProgress, 0.0, 1.0)))) * spoke;
+            float innerRing = 1.0 - smoothstep(0.012, 0.045, abs(r - 0.26));
+            float outerDots = spoke * (1.0 - smoothstep(0.015, 0.065, abs(r - 0.92)));
 
-            vec3 col = mix(vec3(0.95, 0.18, 0.52), vec3(1.0, 0.78, 0.3), travel + outerDots);
-            float alpha = spoke * (1.0 - r * 0.45) * 0.42 + travel * 0.95 + innerRing * 0.7 + outerDots * 0.85;
-            gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+            vec3 col = mix(vec3(0.96, 0.26, 0.08), vec3(1.0, 0.74, 0.16), travel + outerDots);
+            float alpha = spoke * (1.0 - r * 0.42) * 0.56 + travel * 0.95 + innerRing * 0.78 + outerDots * 0.9;
+            gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
           }
         `,
       }),

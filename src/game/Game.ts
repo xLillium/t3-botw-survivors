@@ -280,6 +280,7 @@ export class Game {
       snap.activeBoss !== null,
       snap.phase === 'playing' ? snap.cameraTrauma : 0,
       this.reducedMotion,
+      snap.enemies.length,
     );
   }
 

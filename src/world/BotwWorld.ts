@@ -59,12 +59,12 @@ interface MoteSlot {
   isLeaf: boolean;
 }
 
-const GRASS_COUNT = 3600;
-const SILENT_PRINCESS_COUNT = 160;
-const BUTTERCUP_COUNT = 220;
-const POPPY_COUNT = 150;
+const GRASS_COUNT = 2600;
+const SILENT_PRINCESS_COUNT = 75;
+const BUTTERCUP_COUNT = 105;
+const POPPY_COUNT = 70;
 const MAX_POTS = 64;
-const MOTE_COUNT = 140;
+const MOTE_COUNT = 68;
 
 export class BotwWorld {
   public readonly root = new THREE.Group();
@@ -221,28 +221,28 @@ export class BotwWorld {
     this.ruinsStoneTex = this.trackTex(createRuinsStoneTexture());
     this.stoneMainMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#d6ceba',
+        color: '#c2b290',
         map: this.ruinsStoneTex,
-        rimColor: '#fff2c6',
-        rimStrength: 0.30,
+        rimColor: '#ffe7b3',
+        rimStrength: 0.24,
         rimPower: 2.8,
       }),
     );
     this.stoneDarkMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#7c786c',
+        color: '#6b6557',
         map: this.ruinsStoneTex,
-        rimColor: '#ffe7b0',
-        rimStrength: 0.24,
+        rimColor: '#f5dca4',
+        rimStrength: 0.20,
         rimPower: 3.0,
       }),
     );
     this.mossMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#6ca844',
-        rimColor: '#d9f279',
-        rimStrength: 0.34,
-        rimPower: 2.4,
+        color: '#7c8442',
+        rimColor: '#c9c878',
+        rimStrength: 0.24,
+        rimPower: 2.5,
         soft: true,
       }),
     );
@@ -1149,18 +1149,18 @@ export class BotwWorld {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <dithering_fragment>',
         `
-        // Root ambient occlusion + sunlit golden-emerald tip gradient
-        float rootAo = mix(0.68, 1.08, smoothstep(0.0, 0.65, vGrassH));
+        // Root ambient occlusion + calm BotW sunlit olive-gold tip gradient
+        float rootAo = mix(0.76, 1.04, smoothstep(0.0, 0.65, vGrassH));
         gl_FragColor.rgb *= rootAo;
 
-        vec3 tipGold = mix(vec3(0.85, 0.96, 0.46), vec3(1.0, 0.78, 0.36), uSunWarmth);
-        float tipMask = vGrassH * vGrassH * (0.22 + 0.30 * vWindCrest);
+        vec3 tipGold = mix(vec3(0.74, 0.72, 0.36), vec3(0.86, 0.56, 0.30), uSunWarmth);
+        float tipMask = vGrassH * vGrassH * (0.16 + 0.22 * vWindCrest);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, tipGold, tipMask);
 
         vec3 botwViewDir = normalize(vViewPosition + vec3(1e-5));
         float botwNdotV = clamp(dot(normalize(normal + vec3(1e-5)), botwViewDir), 0.0, 1.0);
         float botwRim = pow(max(0.0001, 1.0 - botwNdotV), uRimPower) * uRimStrength;
-        gl_FragColor.rgb += uRimColor * botwRim * vGrassH;
+        gl_FragColor.rgb += uRimColor * botwRim * vGrassH * 0.6;
         #include <dithering_fragment>
         `,
       );
@@ -1172,11 +1172,11 @@ export class BotwWorld {
 
     const rng = createSeededRandom(12049);
     const grassColors = [
-      new THREE.Color('#5a9c39'),
-      new THREE.Color('#6db043'),
-      new THREE.Color('#82bf4b'),
-      new THREE.Color('#63a341'),
-      new THREE.Color('#95c852'),
+      new THREE.Color('#848842'),
+      new THREE.Color('#929347'),
+      new THREE.Color('#9f9a4b'),
+      new THREE.Color('#7c833f'),
+      new THREE.Color('#a39a50'),
     ];
 
     let placed = 0;
@@ -1343,9 +1343,10 @@ export class BotwWorld {
       return mat;
     };
 
-    const silentPrincessMat = makeWindFlowerMat('#dff6ff', '#4ce8d6', 0.55, 'silent_princess');
-    const buttercupMat = makeWindFlowerMat('#ffd23f', '#a66800', 0.2, 'buttercup');
-    const poppyMat = makeWindFlowerMat('#ef533f', '#7a160c', 0.18, 'poppy');
+    // Low-contrast BotW meadow blossoms so decor never competes with pickups or projectiles
+    const silentPrincessMat = makeWindFlowerMat('#a9c2ba', '#3e7872', 0.08, 'silent_princess');
+    const buttercupMat = makeWindFlowerMat('#c6ad58', '#5e4b16', 0.04, 'buttercup');
+    const poppyMat = makeWindFlowerMat('#b5664b', '#4d1f14', 0.04, 'poppy');
 
     const silentPrincess = new THREE.InstancedMesh(
       flowerGeo,
@@ -1380,9 +1381,9 @@ export class BotwWorld {
       }
     };
 
-    populateFlowerCluster(SILENT_PRINCESS_COUNT, this.silentPrincessSlots, 0.85, 1.25);
-    populateFlowerCluster(BUTTERCUP_COUNT, this.buttercupSlots, 0.72, 1.12);
-    populateFlowerCluster(POPPY_COUNT, this.poppySlots, 0.80, 1.18);
+    populateFlowerCluster(SILENT_PRINCESS_COUNT, this.silentPrincessSlots, 0.65, 0.92);
+    populateFlowerCluster(BUTTERCUP_COUNT, this.buttercupSlots, 0.58, 0.86);
+    populateFlowerCluster(POPPY_COUNT, this.poppySlots, 0.62, 0.88);
 
     this.applyFlowerMatrices(silentPrincess, this.silentPrincessSlots);
     this.applyFlowerMatrices(buttercup, this.buttercupSlots);
@@ -2139,7 +2140,7 @@ export class BotwWorld {
       new THREE.MeshBasicMaterial({
         color: '#ffffff',
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.42,
         depthWrite: false,
       }),
     );
@@ -2149,9 +2150,9 @@ export class BotwWorld {
     mesh.renderOrder = 4;
 
     const rng = createSeededRandom(77219);
-    const goldPollen = new THREE.Color('#fff2a6');
-    const warmSpark = new THREE.Color('#ffd875');
-    const windLeaf = new THREE.Color('#9be058');
+    const goldPollen = new THREE.Color('#ded3a2');
+    const warmSpark = new THREE.Color('#ccb984');
+    const windLeaf = new THREE.Color('#8e9654');
 
     for (let i = 0; i < MOTE_COUNT; i++) {
       const isLeaf = i % 4 === 0;

@@ -167,6 +167,8 @@ export class GameUI {
   private bossFillText = '';
   private bossLagText = '';
   private bannerShown: string | null = null;
+  private bannerShownAtElapsed = -10;
+  private lastBannerTimer = 0;
   private killsText = '';
   private xpText = '';
   private xpLabel = '';
@@ -241,11 +243,11 @@ export class GameUI {
       this.updateVitals(snapshot);
       this.updateClock(snapshot);
       this.updateBoss(snapshot, dt);
-      this.updateBanner(snapshot.bannerText);
+      this.updateBanner(snapshot.bannerText, snapshot.elapsed, snapshot.bannerTimer);
       this.updateCounters(snapshot);
       this.updateDock(snapshot.weapons, snapshot.blessings);
     } else if (this.bannerShown !== null) {
-      this.updateBanner(null);
+      this.updateBanner(null, snapshot.elapsed, 0);
     }
 
     if (snapshot.phase === 'levelup') this.updateLevelUp(snapshot);
@@ -578,10 +580,19 @@ export class GameUI {
     }
   }
 
-  private updateBanner(text: string | null): void {
-    if (text === this.bannerShown) return;
+  private updateBanner(text: string | null, elapsed = 0, bannerTimer = 0): void {
+    const refreshed = !!text && bannerTimer > this.lastBannerTimer + 0.05;
+    this.lastBannerTimer = bannerTimer;
+    // Keep banners brief (1.45s max) so they never linger over active combat
+    if (text && text === this.bannerShown && !refreshed) {
+      if (elapsed - this.bannerShownAtElapsed > 1.45) {
+        this.bannerEl.classList.remove('is-shown');
+      }
+      return;
+    }
     this.bannerShown = text;
     if (text) {
+      this.bannerShownAtElapsed = elapsed;
       this.bannerTextEl.textContent = text;
       this.bannerEl.dataset.tone = bannerTone(text);
       this.bannerEl.classList.remove('is-shown');

@@ -840,60 +840,51 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   border-color: rgba(233, 75, 75, 0.55);
 }
 
-/* Event banner */
+/* Event banner — compact, short-lived pill tucked off the play area */
 .ws-banner {
   position: absolute;
-  top: calc(var(--sa-t) + 74px);
+  top: calc(var(--sa-t) + 56px);
   left: 50%;
   width: max-content;
-  max-width: min(92vw, 760px);
+  max-width: min(82vw, 440px);
   opacity: 0;
   transform: translate(-50%, -8px);
   transition:
-    opacity 0.45s ease,
-    transform 0.45s ease;
+    opacity 0.25s ease,
+    transform 0.25s ease;
   text-align: center;
+  pointer-events: none;
+  z-index: 6;
 }
 
 .ws-ui.has-boss .ws-banner {
-  top: calc(var(--sa-t) + 120px);
+  top: calc(var(--sa-t) + 96px);
 }
 
 .ws-banner.is-shown {
-  animation: ws-banner-in 0.65s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+  animation: ws-banner-in 0.35s cubic-bezier(0.2, 0.9, 0.25, 1) both;
 }
 
 .ws-banner__text {
   position: relative;
   display: block;
-  padding: 10px 64px 11px;
-  background: linear-gradient(90deg, transparent, rgba(17, 23, 28, 0.8) 18%, rgba(17, 23, 28, 0.8) 82%, transparent);
+  padding: 5px 18px 6px;
+  border-radius: 999px;
+  background: rgba(16, 20, 25, 0.78);
+  border: 1px solid color-mix(in srgb, var(--ws-banner-line, var(--ws-gold)) 62%, transparent);
   color: var(--ws-ivory);
   font-family: var(--ws-display);
-  font-size: 1.3rem;
+  font-size: 0.78rem;
   font-weight: 600;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
   overflow-wrap: anywhere;
 }
 
 .ws-banner__text::before,
 .ws-banner__text::after {
-  content: '';
-  position: absolute;
-  right: 8%;
-  left: 8%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--ws-banner-line, var(--ws-gold)), transparent);
-}
-
-.ws-banner__text::before {
-  top: 0;
-}
-
-.ws-banner__text::after {
-  bottom: 0;
+  display: none;
 }
 
 .ws-banner[data-tone='danger'] {
@@ -2135,17 +2126,17 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   }
 
   .ws-banner {
-    top: calc(var(--sa-t) + 112px);
-    max-width: calc(100vw - 2 * var(--ws-gutter));
+    top: calc(var(--sa-t) + 96px);
+    max-width: min(86vw, 340px);
   }
 
   .ws-ui.has-boss .ws-banner {
-    top: calc(var(--sa-t) + 156px);
+    top: calc(var(--sa-t) + 166px);
   }
 
   .ws-banner__text {
-    padding: 8px 28px 9px;
-    font-size: 0.98rem;
+    padding: 4px 14px 5px;
+    font-size: 0.72rem;
     letter-spacing: 0.1em;
   }
 

@@ -1026,6 +1026,8 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   };
 }
 
+const impactWhite = new THREE.Color(0xffffff);
+
 /**
  * Animates articulated joints, squash-and-stretch, elite color state, and hit-flash
  * with zero heap allocations.
@@ -1049,19 +1051,20 @@ export function animateEnemyRig(
     rig.lastElite = e.isElite;
   }
 
-  const flash = THREE.MathUtils.clamp(e.hitFlash, 0, 1) * (crit ? 1.55 : 1);
-  if (Math.abs(rig.lastFlash - flash) > 0.01) {
-    if (flash > 0.02) {
-      rig.primaryMat.emissive.setHex(0xfff2cc);
-      rig.primaryMat.emissiveIntensity = flash * 1.85;
-      rig.secondaryMat.emissive.setHex(0xffe49e);
-      rig.secondaryMat.emissiveIntensity = flash * 1.35;
-    } else {
-      rig.primaryMat.emissive.setHex(rig.kind === 'chuchu' ? 0x09384a : 0x000000);
-      rig.primaryMat.emissiveIntensity = rig.kind === 'chuchu' ? 0.30 : 0;
-      rig.secondaryMat.emissive.setHex(rig.kind === 'chuchu' ? 0x2cc8e8 : 0x000000);
-      rig.secondaryMat.emissiveIntensity = rig.kind === 'chuchu' ? 0.90 : 0;
+  const impact = THREE.MathUtils.clamp(e.hitFlash, 0, 1);
+  const flash = impact ** 3 * (crit ? 1.2 : 1);
+  if (rig.lastFlash !== flash) {
+    const jelly = rig.kind === 'chuchu';
+    if (jelly) {
+      const whiten = Math.min(1, flash * 3);
+      rig.primaryMat.emissive.setHex(0x09384a).lerp(impactWhite, whiten);
+      rig.secondaryMat.emissive.setHex(0x2cc8e8).lerp(impactWhite, whiten);
+    } else if (rig.lastFlash < 0) {
+      rig.primaryMat.emissive.copy(impactWhite);
+      rig.secondaryMat.emissive.copy(impactWhite);
     }
+    rig.primaryMat.emissiveIntensity = (jelly ? 0.30 : 0) + flash * 3.2;
+    rig.secondaryMat.emissiveIntensity = (jelly ? 0.90 : 0) + flash * 2.8;
     rig.lastFlash = flash;
   }
 
@@ -1069,6 +1072,7 @@ export function animateEnemyRig(
   const speed = Math.hypot(e.vx, e.vz);
   const moveFactor = THREE.MathUtils.clamp(speed / 3.5, 0.2, 1.2);
   const tele = THREE.MathUtils.clamp(e.telegraphProgress, 0, 1);
+  let poseHeight = 1;
 
   if (rig.glowMat && rig.kind !== 'stalker' && rig.kind !== 'warden') {
     rig.glowMat.emissiveIntensity = (rig.kind === 'keese' ? 2.2 : 0.4) + climax * 2.4;
@@ -1079,10 +1083,8 @@ export function animateEnemyRig(
       const hopWave = Math.sin(phase * 1.4);
       const air = Math.max(0, hopWave);
       const contactSquash = Math.max(0, -hopWave);
-      const sy = 1.0 + air * 0.28 - contactSquash * 0.24;
-      const sxz = 1.0 / Math.sqrt(Math.max(0.4, sy));
+      poseHeight = 1.0 + air * 0.28 - contactSquash * 0.24;
       rig.bodyPivot.position.y = air * 0.38;
-      rig.bodyPivot.scale.set(sxz, sy, sxz);
       if (rig.coreMesh) {
         rig.coreMesh.position.y = 0.35 + air * 0.08;
         rig.coreMesh.rotation.y = elapsed * 2.2 + e.id;
@@ -1272,4 +1274,9 @@ export function animateEnemyRig(
       break;
     }
   }
+  // Ease past the resting height on release, then settle back into the gait.
+  const recoil = impact * impact * (2.4 * impact - 1.4);
+  const height = poseHeight * (1 - (e.isBoss ? 0.10 : 0.22) * recoil);
+  const width = 1 / Math.sqrt(height);
+  rig.bodyPivot.scale.set(width, height, width);
 }

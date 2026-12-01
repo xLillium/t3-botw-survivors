@@ -3,8 +3,68 @@ import * as THREE from 'three';
 /**
  * Parametric motion-aligned 3D VFX geometries and NaN-safe BotW cel-shaded
  * ShaderMaterial factories for projectiles, slashes, explosions, smoke puffs,
- * skyfall lances, and purification pillars.
+ * skyfall lances, purification pillars, rune sigils, billboard glints, jelly
+ * splats and gust walls.
+ *
+ * HDR safety contract (HalfFloat composer + luminance-threshold bloom @ 1.08):
+ * every fractional pow() is guarded with max(0.0001, x), every normalize() gets
+ * a +1e-5 bias and every alpha is clamped, so no fragment can emit NaN/Inf.
  */
+
+// ============================================================================
+// Zero-allocation colour helpers
+// ============================================================================
+
+/** Parses '#rrggbb' without regex/string allocation. */
+export function hexToInt(hex: string): number {
+  let n = 0;
+  const start = hex.charCodeAt(0) === 35 ? 1 : 0;
+  for (let i = start; i < hex.length; i++) {
+    const c = hex.charCodeAt(i);
+    let d = 0;
+    if (c >= 48 && c <= 57) d = c - 48;
+    else if (c >= 97 && c <= 102) d = c - 87;
+    else if (c >= 65 && c <= 70) d = c - 55;
+    n = n * 16 + d;
+  }
+  return n;
+}
+
+/** Zero-allocation replacement for `color.set('#rrggbb')` (sRGB -> working space). */
+export function setHexColor(target: THREE.Color, hex: string): THREE.Color {
+  return target.setHex(hexToInt(hex));
+}
+
+// Shared GLSL helpers for InstancedMesh-driven ShaderMaterials. three.js injects
+// `attribute mat4 instanceMatrix` under USE_INSTANCING for non-raw shaders.
+const INSTANCE_GLSL = /* glsl */ `
+  vec4 vfxInstanceLocal(vec3 p) {
+  #ifdef USE_INSTANCING
+    return instanceMatrix * vec4(p, 1.0);
+  #else
+    return vec4(p, 1.0);
+  #endif
+  }
+  vec3 vfxInstanceNormal(vec3 n) {
+  #ifdef USE_INSTANCING
+    return mat3(instanceMatrix) * n;
+  #else
+    return n;
+  #endif
+  }
+`;
+
+// ============================================================================
+// Geometries
+// ============================================================================
+
+/** Flat-shaded copy (ExtrudeGeometry / Tetrahedron are already non-indexed in r184). */
+function toFaceted(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const faceted = geo.index ? geo.toNonIndexed() : geo;
+  if (faceted !== geo) geo.dispose();
+  faceted.computeVertexNormals();
+  return faceted;
+}
 
 export function createCrescentSlashGeometry(
   radius = 1.15,
@@ -39,11 +99,7 @@ export function createCrescentSlashGeometry(
     for (let iv = 0; iv <= segsV; iv++) {
       const v = iv / segsV; // v = 0 inner trailing edge, v = 1 outer leading edge!
       const off = (v - 0.5) * 2.0 * halfW;
-      positions.push(
-        cx + radX * cosB * off,
-        cy + sinB * off,
-        cz + radZ * cosB * off,
-      );
+      positions.push(cx + radX * cosB * off, cy + sinB * off, cz + radZ * cosB * off);
       uvs.push(u, v);
     }
   }
@@ -160,12 +216,11 @@ export function createExplosionDomeGeometry(
   segsW = 32,
   segsH = 18,
 ): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(radius, segsW, segsH, 0, Math.PI * 2, 0, Math.PI * 0.52);
-  return geo;
+  return new THREE.SphereGeometry(radius, segsW, segsH, 0, Math.PI * 2, 0, Math.PI * 0.52);
 }
 
 export function createBoomerangBladeGeometry(): THREE.BufferGeometry {
-  // Stylized V-curved Hylian Gale Boomerang
+  // Carved Sheikah V-crescent boomerang
   const shape = new THREE.Shape();
   shape.moveTo(0, 0.14);
   shape.quadraticCurveTo(0.32, 0.12, 0.54, -0.24);
@@ -184,14 +239,11 @@ export function createBoomerangBladeGeometry(): THREE.BufferGeometry {
   });
   extruded.rotateX(Math.PI * 0.5);
   extruded.center();
-  const faceted = extruded.toNonIndexed();
-  extruded.dispose();
-  faceted.computeVertexNormals();
-  return faceted;
+  return toFaceted(extruded);
 }
 
 export function createChakramBladeGeometry(): THREE.BufferGeometry {
-  // 8-point Zonai/Sheikah Sun-Chakram ring blade
+  // 8-point Astral Chakram ring blade
   const outer = new THREE.Shape();
   const teeth = 8;
   for (let i = 0; i < teeth * 2; i++) {
@@ -217,25 +269,113 @@ export function createChakramBladeGeometry(): THREE.BufferGeometry {
   });
   extruded.rotateX(Math.PI * 0.5);
   extruded.center();
-  const faceted = extruded.toNonIndexed();
-  extruded.dispose();
-  faceted.computeVertexNormals();
-  return faceted;
+  return toFaceted(extruded);
 }
 
 export function createCeramicShardGeometry(): THREE.BufferGeometry {
   const base = new THREE.TetrahedronGeometry(0.16, 0);
   base.scale(1.25, 0.45, 0.95);
-  const faceted = base.toNonIndexed();
-  base.dispose();
-  faceted.computeVertexNormals();
-  return faceted;
+  return toFaceted(base);
+}
+
+/**
+ * Faceted hexagonal Sheikah rune-lantern crystal (elongated bipyramid with a
+ * carved waist band) - replaces the old flat spirit-orb spheres.
+ */
+export function createRuneLanternCrystalGeometry(): THREE.BufferGeometry {
+  const sides = 6;
+  const rings: Array<[number, number]> = [
+    [0.4, 0.0], // top apex
+    [0.16, 0.17],
+    [0.04, 0.2],
+    [-0.06, 0.15], // carved waist
+    [-0.14, 0.18],
+    [-0.34, 0.0], // bottom apex
+  ];
+  const positions: number[] = [];
+  const pushV = (ri: number, si: number) => {
+    const [y, r] = rings[ri];
+    const a = (si / sides) * Math.PI * 2 + (ri % 2) * (Math.PI / sides) * 0.5;
+    positions.push(Math.cos(a) * r, y, Math.sin(a) * r);
+  };
+  for (let ri = 0; ri < rings.length - 1; ri++) {
+    for (let si = 0; si < sides; si++) {
+      const sn = (si + 1) % sides;
+      // Quad between ring ri and ri+1 (two tris), degenerate at apex rings
+      pushV(ri, si);
+      pushV(ri + 1, si);
+      pushV(ri, sn);
+      pushV(ri, sn);
+      pushV(ri + 1, si);
+      pushV(ri + 1, sn);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals(); // non-indexed -> crisp facets
+  return geo;
+}
+
+/** Open cylinder band (radius 1, height 1, base at y=0) for gust wave walls. */
+export function createGustWallGeometry(segs = 48): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(1, 1.06, 1, segs, 1, true);
+  geo.translate(0, 0.5, 0);
+  return geo;
+}
+
+/** Flat XZ disc (radius 1) used by the instanced rune / sigil batch. */
+export function createFlatDiscGeometry(segs = 40): THREE.BufferGeometry {
+  const geo = new THREE.CircleGeometry(1, segs);
+  geo.rotateX(-Math.PI * 0.5);
+  return geo;
+}
+
+/**
+ * Builds an InstancedBufferGeometry billboard quad ([-0.5, 0.5]^2 in xy) with
+ * the requested per-instance float attributes (name -> itemSize).
+ */
+export function createBillboardQuadGeometry(
+  capacity: number,
+  attributes: Record<string, number>,
+): THREE.InstancedBufferGeometry {
+  const base = new THREE.PlaneGeometry(1, 1);
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.index = base.index;
+  geo.setAttribute('position', base.getAttribute('position'));
+  geo.setAttribute('uv', base.getAttribute('uv'));
+  for (const name of Object.keys(attributes)) {
+    const size = attributes[name];
+    const attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity * size), size);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute(name, attr);
+  }
+  geo.instanceCount = 0;
+  return geo;
+}
+
+/** Adds dynamic per-instance float attributes to a geometry used by an InstancedMesh. */
+export function addInstanceAttributes(
+  geo: THREE.BufferGeometry,
+  capacity: number,
+  attributes: Record<string, number>,
+): void {
+  for (const name of Object.keys(attributes)) {
+    const size = attributes[name];
+    const attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity * size), size);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute(name, attr);
+  }
 }
 
 // ============================================================================
 // NaN-Safe Stylized BotW VFX Shaders
 // ============================================================================
 
+/**
+ * Wind crescent: dark rim -> emerald body -> white-hot leading edge, with
+ * a travelling hot sweep head (uHead), level-driven body fill (uFill) and an
+ * HDR multiplier (uIntensity > 1.2 lets only the leading edge bloom).
+ */
 export function createWindSlashMaterial(
   coreColorHex: string,
   bodyColorHex: string,
@@ -252,6 +392,9 @@ export function createWindSlashMaterial(
       uRimColor: { value: new THREE.Color(rimColorHex) },
       uTime: { value: 0 },
       uOpacity: { value: 1.0 },
+      uIntensity: { value: 1.0 },
+      uFill: { value: 0.85 },
+      uHead: { value: -1.0 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -267,24 +410,69 @@ export function createWindSlashMaterial(
       uniform vec3 uRimColor;
       uniform float uTime;
       uniform float uOpacity;
+      uniform float uIntensity;
+      uniform float uFill;
+      uniform float uHead;
 
       void main() {
-        // vUv.x = [0..1] along crescent arc, vUv.y = [0..1] trailing -> leading outer edge
         float arcMask = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
         float tipFade = pow(max(0.0001, arcMask), 0.75);
+        float innerEdge = clamp(1.0 - uFill, 0.0, 0.85);
 
-        // Bright white-hot leading edge at vUv.y -> 1.0, swirling wind wisps in wake
-        float leadEdge = smoothstep(0.68, 0.96, vUv.y) * (1.0 - smoothstep(0.93, 1.0, vUv.y));
-        float bodyBand = smoothstep(0.15, 0.72, vUv.y) * (1.0 - smoothstep(0.88, 1.0, vUv.y));
+        float leadEdge = smoothstep(0.7, 0.95, vUv.y) * (1.0 - smoothstep(0.95, 1.0, vUv.y));
+        float bodyBand = smoothstep(innerEdge, innerEdge + 0.25, vUv.y) * (1.0 - smoothstep(0.88, 1.0, vUv.y));
         float wisp = sin(vUv.x * 26.0 - uTime * 18.0 + vUv.y * 9.0) * 0.5 + 0.5;
-        float wispStreaks = smoothstep(0.52, 0.88, wisp) * smoothstep(0.0, 0.65, vUv.y) * 0.55;
+        float wispStreaks = smoothstep(0.52, 0.88, wisp) * smoothstep(innerEdge * 0.6, 0.65, vUv.y) * 0.55;
+        float head = uHead < 0.0 ? 0.0 : exp(-abs(vUv.x - uHead) * 7.0);
 
-        vec3 col = mix(uRimColor, uBodyColor, smoothstep(0.2, 0.7, vUv.y));
-        col = mix(col, uCoreColor, clamp(leadEdge * 1.35, 0.0, 1.0));
+        // Saturated body stays below the bloom threshold; only the leading edge goes HDR.
+        vec3 body = mix(uRimColor, uBodyColor, smoothstep(0.2, 0.7, vUv.y)) * 0.8;
+        vec3 edge = mix(uBodyColor, uCoreColor, 0.55 + 0.45 * head) * max(0.0, uIntensity);
+        vec3 col = mix(body, edge, clamp(leadEdge * 1.25, 0.0, 1.0));
 
-        float alpha = (leadEdge * 1.15 + bodyBand * 0.68 + wispStreaks) * tipFade * uOpacity;
+        float alpha = (leadEdge * 1.0 + bodyBand * 0.42 + wispStreaks * 0.7) * tipFade * uOpacity * (0.8 + 0.4 * head);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
+/**
+ * Normal-blended dark backing crescent drawn just behind/outside the additive
+ * wind slash, so the blade reads as a dark-to-bright silhouette with bloom off.
+ */
+export function createSlashBackingMaterial(darkHex: string): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uColor: { value: new THREE.Color(darkHex) },
+      uOpacity: { value: 1.0 },
+      uFill: { value: 0.85 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv;
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      uniform float uFill;
+      void main() {
+        float arcMask = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
+        float tipFade = pow(max(0.0001, arcMask), 1.1);
+        float inner = clamp(1.0 - uFill, 0.0, 0.85);
+        float edge = smoothstep(0.6, 0.88, vUv.y) * (1.0 - smoothstep(0.96, 1.0, vUv.y));
+        float body = smoothstep(inner, inner + 0.3, vUv.y) * 0.3;
+        float a = max(edge * 0.72, body) * tipFade * uOpacity;
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(uColor, clamp(a, 0.0, 1.0));
       }
     `,
   });
@@ -301,6 +489,7 @@ export function createExplosionDomeMaterial(): THREE.ShaderMaterial {
       uDarkColor: { value: new THREE.Color('#3a1c1a') },
       uProgress: { value: 0 },
       uSeed: { value: 0 },
+      uHotBoost: { value: 1.0 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -313,7 +502,6 @@ export function createExplosionDomeMaterial(): THREE.ShaderMaterial {
       void main() {
         vUv = uv;
         vObjPos = position;
-        // Billowing cel-shaded lobe displacement
         float billow = sin(position.x * 6.0 + uSeed) * cos(position.z * 6.0 - uSeed) * 0.14
                      + sin(position.y * 8.0 + uProgress * 5.0) * 0.08;
         vec3 displaced = position + normalize(normal + vec3(1e-5)) * billow * (0.4 + uProgress * 0.8);
@@ -333,6 +521,7 @@ export function createExplosionDomeMaterial(): THREE.ShaderMaterial {
       uniform vec3 uDarkColor;
       uniform float uProgress;
       uniform float uSeed;
+      uniform float uHotBoost;
 
       float hash3(vec3 p) {
         p = fract(p * 0.1031);
@@ -346,28 +535,30 @@ export function createExplosionDomeMaterial(): THREE.ShaderMaterial {
         vec3 v = normalize(vViewDir + vec3(1e-5));
         float ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
 
-        // Procedural cellular smoke/flame breakup for authentic BotW cel-explosion dissolve
         float cell = sin(vObjPos.x * 7.5 + uSeed) * cos(vObjPos.z * 7.5 - uSeed * 1.3) * 0.25
                    + sin((vObjPos.y + prog * 1.4) * 9.0) * 0.25 + 0.5;
         float fine = hash3(floor(vObjPos * 10.0 + uSeed)) * 0.18;
         float density = cell * 0.82 + fine + ndotv * 0.28;
 
-        // Dissolve threshold rises with uProgress
         float threshold = smoothstep(0.18, 0.98, prog) * 1.08;
         if (density < threshold) discard;
 
-        // Crisp 3-step cel-shaded thermal color ramp: dark smoke rim -> fiery mid -> blazing hot core
+        // Crisp 3-step thermal ramp: dark smoke rim -> fiery orange-crimson body -> white-hot HDR core
+        // (the core is the camera-facing centre of the dome, so the silhouette stays fiery/dark)
         float edgeDist = density - threshold;
-        float hotMask = step(0.24, edgeDist) * (1.0 - smoothstep(0.0, 0.55, prog));
-        float midMask = step(0.08, edgeDist) * (1.0 - smoothstep(0.45, 0.92, prog));
+        float core = smoothstep(0.74, 0.93, ndotv) * (1.0 - smoothstep(0.0, 0.5, prog));
+        float hotMask = step(0.2, edgeDist) * core;
+        float midMask = step(0.06, edgeDist) * (1.0 - smoothstep(0.5, 0.95, prog));
 
+        float boost = clamp(uHotBoost, 0.0, 4.0);
         vec3 col = uDarkColor;
         col = mix(col, uMidColor, midMask);
-        col = mix(col, uHotColor, hotMask);
+        col = mix(col, uMidColor * 1.25 + vec3(0.12, 0.04, 0.0), step(0.5, ndotv) * midMask * 0.6);
+        col = mix(col, uHotColor * boost, hotMask);
+        col = mix(col, uDarkColor, smoothstep(0.38, 0.12, ndotv) * 0.75);
 
-        // Glowing hot erosion rim right along the dissolve cut
         float cutGlow = 1.0 - smoothstep(0.0, 0.09, edgeDist);
-        col += uMidColor * cutGlow * (1.2 - prog * 0.8);
+        col += uMidColor * cutGlow * (1.0 - prog * 0.8) * (0.5 + 0.3 * boost);
 
         float baseFade = smoothstep(0.0, 0.14, vUv.y);
         gl_FragColor = vec4(col, clamp(baseFade * (1.0 - prog * 0.35), 0.0, 1.0));
@@ -377,7 +568,7 @@ export function createExplosionDomeMaterial(): THREE.ShaderMaterial {
 }
 
 export function createCelSmokePuffMaterial(): THREE.ShaderMaterial {
-  // Signature Zelda swirling violet-and-gold cel-shaded defeat smoke puff!
+  // Non-instanced variant kept for callers that need a single puff.
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -419,28 +610,104 @@ export function createCelSmokePuffMaterial(): THREE.ShaderMaterial {
         vec3 n = normalize(vNormalV + vec3(1e-5));
         vec3 v = normalize(vViewDir + vec3(1e-5));
         float ndotv = clamp(dot(n, v), 0.0, 1.0);
-
-        // Swirling Wind-Waker / BotW spiral curl pattern
-        float ang = atan(vPos.y, vPos.x);
+        float ang = atan(vPos.y, vPos.x + 1e-5);
         float rad = length(vPos.xy);
         float spiral = sin(ang * 3.0 + rad * 7.5 - prog * 5.5 + uSeed) * 0.5 + 0.5;
         float density = ndotv * 0.65 + spiral * 0.45;
-
         float cut = smoothstep(0.12, 0.98, prog) * 1.06;
         if (density < cut) discard;
-
-        // Cel-stepped violet smoke + warm sunlit golden rim
         float rim = smoothstep(0.55, 0.18, ndotv);
         float band = step(0.52, density);
         vec3 col = mix(uDarkColor, uMidColor, band);
         col = mix(col, uCoreColor, clamp(rim * (1.0 - prog * 0.6) + (1.0 - smoothstep(0.0, 0.18, prog)) * 0.65, 0.0, 1.0));
-
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
 }
 
+/**
+ * Instanced cel smoke puff. Per-instance: iSmoke = (progress, seed, style, _),
+ * iCore/iMid/iDark palette. style 0 = spirit defeat smoke (warm sun rim),
+ * style 1 = dark-rimmed explosion smoke with an early HDR ember glow.
+ */
+export function createInstancedSmokeMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      attribute vec4 iSmoke;
+      attribute vec3 iCore;
+      attribute vec3 iMid;
+      attribute vec3 iDark;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying vec3 vPos;
+      varying vec4 vSmoke;
+      varying vec3 vCore;
+      varying vec3 vMid;
+      varying vec3 vDark;
+      ${INSTANCE_GLSL}
+      void main() {
+        vPos = position;
+        vSmoke = iSmoke;
+        vCore = iCore;
+        vMid = iMid;
+        vDark = iDark;
+        float seed = iSmoke.y;
+        float puff = sin(position.x * 5.0 + seed) * cos(position.y * 5.0 - seed) * 0.12;
+        vec3 p = position + normalize(normal + vec3(1e-5)) * puff;
+        vec4 mvPos = modelViewMatrix * vfxInstanceLocal(p);
+        vNormalV = normalize(normalMatrix * vfxInstanceNormal(normal) + vec3(1e-5));
+        vViewDir = normalize(-mvPos.xyz + vec3(1e-5));
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying vec3 vPos;
+      varying vec4 vSmoke;
+      varying vec3 vCore;
+      varying vec3 vMid;
+      varying vec3 vDark;
+
+      void main() {
+        float prog = clamp(vSmoke.x, 0.0, 1.0);
+        float seed = vSmoke.y;
+        vec3 n = normalize(vNormalV + vec3(1e-5));
+        vec3 v = normalize(vViewDir + vec3(1e-5));
+        float ndotv = clamp(dot(n, v), 0.0, 1.0);
+
+        float ang = atan(vPos.y, vPos.x + 1e-5);
+        float rad = length(vPos.xy);
+        float spiral = sin(ang * 3.0 + rad * 7.5 - prog * 5.5 + seed) * 0.5 + 0.5;
+        float density = ndotv * 0.65 + spiral * 0.45;
+        // Spirit smoke dissipates sooner (wispy), blast smoke lingers as solid billows
+        float cut = vSmoke.z < 0.5 ? smoothstep(0.02, 0.85, prog) * 1.12 : smoothstep(0.15, 0.98, prog) * 1.06;
+        if (density < cut) discard;
+
+        float rim = smoothstep(0.55, 0.18, ndotv);
+        // Top-lit cel bands (sun from above) broken up by the spiral curl -> billows, not spheres
+        float up = n.y;
+        float lit = step(0.0, up * 0.85 + (spiral - 0.5) * 0.7);
+        float crest = step(0.5, up + (spiral - 0.5) * 0.3);
+        float early = 1.0 - smoothstep(0.0, 0.2, prog);
+        vec3 col = mix(vDark, vMid, lit);
+        col = mix(col, vMid * 1.3 + vec3(0.04), crest * 0.65);
+        if (vSmoke.z < 0.5) {
+          col = mix(col, vCore, clamp(rim * lit * (1.0 - prog * 0.6) + early * 0.65, 0.0, 1.0));
+        } else {
+          col = mix(col, vCore * 1.7, early * lit * 0.9);
+          col = mix(col, vDark * 0.5, rim * (1.0 - lit) * 0.85);
+        }
+        gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
+      }
+    `,
+  });
+}
+
+/** Legacy single shock ring (kept for API compatibility). */
 export function createShockwaveRingMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
@@ -464,13 +731,72 @@ export function createShockwaveRingMaterial(): THREE.ShaderMaterial {
       uniform float uProgress;
       void main() {
         float prog = clamp(uProgress, 0.0, 1.0);
-        // Sharp leading outer shock lip + soft trailing wake
         float ring = smoothstep(0.35, 0.88, vUv.y) * smoothstep(1.0, 0.90, vUv.y);
         float streaks = 0.72 + 0.28 * sin(vUv.x * 50.265 + prog * 8.0);
         float fade = pow(max(0.0001, 1.0 - prog), 1.35);
         float alpha = ring * streaks * fade;
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
+/**
+ * Instanced additive ring (polar cupped ring geometry). Per-instance:
+ * iRing = (progress, intensity, style, alpha), iRingColor.
+ * style 0 = crisp shock lip, 1 = dashed chime sparkle ring, 2 = inward suction
+ * (bright inner lip), 3 = soft spirit/dust halo.
+ */
+export function createInstancedShockRingMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      attribute vec4 iRing;
+      attribute vec3 iRingColor;
+      varying vec2 vUv;
+      varying vec4 vRing;
+      varying vec3 vColor;
+      ${INSTANCE_GLSL}
+      void main() {
+        vUv = uv;
+        vRing = iRing;
+        vColor = iRingColor;
+        gl_Position = projectionMatrix * modelViewMatrix * vfxInstanceLocal(position);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec4 vRing;
+      varying vec3 vColor;
+      void main() {
+        float prog = clamp(vRing.x, 0.0, 1.0);
+        float style = vRing.z;
+        float y = vUv.y;
+        float ring;
+        if (style < 0.5) {
+          // Crisp lip: thin bright leading edge with a short soft wake
+          ring = smoothstep(0.62, 0.9, y) * smoothstep(1.0, 0.93, y) + smoothstep(0.35, 0.85, y) * smoothstep(0.95, 0.85, y) * 0.18;
+          ring *= 0.72 + 0.28 * sin(vUv.x * 50.265 + prog * 8.0);
+        } else if (style < 1.5) {
+          float line = smoothstep(0.1, 0.0, abs(y - 0.86));
+          float dash = step(0.5, fract(vUv.x * 28.0 + prog * 3.0));
+          float sparkle = smoothstep(0.14, 0.0, abs(y - 0.7)) * step(0.82, fract(vUv.x * 14.0 - prog * 2.0));
+          ring = line * (0.45 + 0.55 * dash) + sparkle;
+        } else if (style < 2.5) {
+          ring = smoothstep(0.0, 0.14, y) * smoothstep(0.55, 0.12, y);
+          ring *= 0.7 + 0.3 * sin(vUv.x * 37.7 - prog * 12.0);
+        } else {
+          ring = smoothstep(0.25, 0.75, y) * smoothstep(1.0, 0.8, y);
+          ring *= 0.6 + 0.4 * sin(vUv.x * 25.13 + y * 6.0);
+        }
+        float fade = pow(max(0.0001, 1.0 - prog), 1.35);
+        float alpha = ring * fade * vRing.w;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(vColor * max(0.0, vRing.y), clamp(alpha, 0.0, 1.0));
       }
     `,
   });
@@ -486,6 +812,7 @@ export function createGroundDecalMaterial(): THREE.ShaderMaterial {
       uGlowColor: { value: new THREE.Color('#ff7b29') },
       uIsRune: { value: 0.0 },
       uProgress: { value: 0.0 },
+      uIntensity: { value: 1.0 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vXZ;
@@ -500,29 +827,32 @@ export function createGroundDecalMaterial(): THREE.ShaderMaterial {
       uniform vec3 uGlowColor;
       uniform float uIsRune;
       uniform float uProgress;
+      uniform float uIntensity;
 
       void main() {
         float r = length(vXZ);
         if (r > 1.0) discard;
         float prog = clamp(uProgress, 0.0, 1.0);
-        float ang = atan(vXZ.x, vXZ.y);
+        float ang = atan(vXZ.x, vXZ.y + 1e-5);
 
         if (uIsRune > 0.5) {
-          // Glowing Hylian/Sheikah impact rune circle (for skyfall_strike, shrine, level_up)
+          // Glowing Sheikah impact rune circle (skyfall, shrine, level_up)
           float outer = smoothstep(0.055, 0.012, abs(r - 0.92));
           float inner = smoothstep(0.045, 0.012, abs(r - 0.56));
           float star = smoothstep(0.05, 0.01, abs(r - (0.56 + 0.34 * abs(cos(ang * 3.0)))));
           float fade = 1.0 - smoothstep(0.35, 1.0, prog);
           float alpha = (outer * 0.9 + inner * 0.75 + star * 0.65) * fade;
           if (alpha < 0.01) discard;
-          gl_FragColor = vec4(uGlowColor, clamp(alpha, 0.0, 1.0));
+          gl_FragColor = vec4(uGlowColor * max(0.0, uIntensity), clamp(alpha, 0.0, 1.0));
         } else {
           // Painterly blast scorch mark + cooling ember cracks
           float jagged = 0.84 + 0.14 * sin(ang * 9.0) + 0.08 * cos(ang * 15.0);
           float mask = 1.0 - smoothstep(jagged * 0.55, jagged, r);
-          float emberRim = smoothstep(jagged * 0.4, jagged * 0.75, r) * mask * (1.0 - smoothstep(0.0, 0.42, prog));
+          float cracks = smoothstep(0.82, 0.97, sin(ang * 13.0 + r * 9.0) * 0.5 + 0.5) * step(0.15, r) * step(r, jagged * 0.7);
+          float emberRim = (smoothstep(jagged * 0.5, jagged * 0.62, r) * smoothstep(jagged * 0.8, jagged * 0.66, r) + cracks * 0.8) * mask
+                         * (1.0 - smoothstep(0.0, 0.42, prog));
           float fade = 1.0 - smoothstep(0.55, 1.0, prog);
-          vec3 col = mix(uColor, uGlowColor, emberRim * 0.85);
+          vec3 col = mix(uColor, uGlowColor * max(0.0, uIntensity), clamp(emberRim * 0.85, 0.0, 1.0));
           float alpha = mask * 0.68 * fade;
           if (alpha < 0.01) discard;
           gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
@@ -543,6 +873,7 @@ export function createLightPillarMaterial(): THREE.ShaderMaterial {
       uCoreColor: { value: new THREE.Color('#ffffff') },
       uProgress: { value: 0 },
       uTime: { value: 0 },
+      uIntensity: { value: 1.0 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -564,6 +895,7 @@ export function createLightPillarMaterial(): THREE.ShaderMaterial {
       uniform vec3 uCoreColor;
       uniform float uProgress;
       uniform float uTime;
+      uniform float uIntensity;
 
       void main() {
         float prog = clamp(uProgress, 0.0, 1.0);
@@ -572,10 +904,389 @@ export function createLightPillarMaterial(): THREE.ShaderMaterial {
         float ribbons = 0.68 + 0.32 * sin(vUv.x * 37.699 - uTime * 8.0 + vUv.y * 10.0);
         float env = smoothstep(0.0, 0.08, prog) * pow(max(0.0001, 1.0 - prog), 1.2);
 
-        vec3 col = mix(uColor, uCoreColor, pow(max(0.0001, centerCyl), 2.2) * 0.75);
+        vec3 col = mix(uColor, uCoreColor, pow(max(0.0001, centerCyl), 2.2) * 0.75) * max(0.0, uIntensity);
         float alpha = centerCyl * vFade * ribbons * env * 1.15;
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
+/**
+ * Instanced flat-disc rune batch (one draw call for every rune wake, lantern
+ * ring, braided aura and skyfall target sigil). Per-instance:
+ * iRune = (mode, param, phase, alpha), iRuneColor (HDR).
+ * mode 0 spin wake arc (param = arc span), 1 Sheikah rune ring,
+ * 2 skyfall target sigil (param = charge 0..1, closing reticle),
+ * 3 braided aura strands, 4 soft floor glow card.
+ */
+export function createRuneBatchMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      attribute vec4 iRune;
+      attribute vec3 iRuneColor;
+      varying vec2 vLocal;
+      varying vec4 vRune;
+      varying vec3 vColor;
+      ${INSTANCE_GLSL}
+      void main() {
+        vLocal = position.xz;
+        vRune = iRune;
+        vColor = iRuneColor;
+        gl_Position = projectionMatrix * modelViewMatrix * vfxInstanceLocal(position);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vLocal;
+      varying vec4 vRune;
+      varying vec3 vColor;
+
+      float sdTri(vec2 p, float r) {
+        const float k = 1.7320508;
+        p.x = abs(p.x) - r;
+        p.y = p.y + r / k;
+        if (p.x + k * p.y > 0.0) p = vec2(p.x - k * p.y, -k * p.x - p.y) / 2.0;
+        p.x -= clamp(p.x, -2.0 * r, 0.0);
+        return -length(p) * sign(p.y);
+      }
+
+      void main() {
+        vec2 p = vLocal;
+        float r = length(p);
+        if (r > 1.0) discard;
+        float ang = atan(p.y, p.x + 1e-5);
+        float u = ang * 0.15915494 + 0.5;
+        float mode = vRune.x;
+        float param = vRune.y;
+        float phase = vRune.z;
+        float mask = 0.0;
+
+        if (mode < 0.5) {
+          // Spin wake: hot head with a curved rune-dashed tail trailing the spin
+          float uu = fract(phase - u);
+          float span = clamp(param, 0.05, 0.95);
+          float tail = smoothstep(1.0 - span, 1.0, uu);
+          float band = smoothstep(0.56, 0.68, r) * (1.0 - smoothstep(0.9, 1.0, r));
+          float runes = 0.55 + 0.45 * step(0.4, fract(uu * 18.0));
+          float lead = smoothstep(0.9, 0.995, uu);
+          mask = band * pow(max(0.0001, tail), 1.6) * (runes + lead * 1.4);
+        } else if (mode < 1.5) {
+          float u2 = fract(u + phase);
+          float outer = smoothstep(0.04, 0.0, abs(r - 0.92));
+          float inner = smoothstep(0.035, 0.0, abs(r - 0.68));
+          float tick = step(0.55, fract(u2 * 12.0)) * smoothstep(0.74, 0.76, r) * (1.0 - smoothstep(0.84, 0.86, r));
+          float glyph = step(0.82, fract(u2 * 6.0 + 0.3)) * smoothstep(0.5, 0.52, r) * (1.0 - smoothstep(0.6, 0.62, r));
+          mask = outer + inner * 0.7 + tick * 0.85 + glyph * 0.6;
+        } else if (mode < 2.5) {
+          float charge = clamp(param, 0.0, 1.0);
+          float u2 = fract(u + phase);
+          float outer = smoothstep(0.045, 0.0, abs(r - 0.94));
+          float ticks = step(0.68, fract(u2 * 8.0)) * smoothstep(0.76, 0.78, r) * (1.0 - smoothstep(0.87, 0.89, r));
+          float closing = smoothstep(0.05, 0.0, abs(r - mix(0.92, 0.16, charge)));
+          float c = cos(phase * 6.2831853);
+          float s = sin(phase * 6.2831853);
+          vec2 q = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+          float tri = smoothstep(0.06, 0.0, abs(sdTri(q, 0.38)));
+          float center = smoothstep(0.12, 0.0, r) * charge;
+          mask = outer + ticks * 0.8 + closing * (0.5 + charge) + tri * 0.7 + center * 1.5;
+        } else if (mode < 3.5) {
+          float wave = 0.07 * sin(ang * 5.0 + phase * 6.2831853);
+          float s1 = smoothstep(0.04, 0.0, abs(r - (0.8 + wave)));
+          float s2 = smoothstep(0.04, 0.0, abs(r - (0.8 - wave)));
+          mask = s1 + s2 * 0.85;
+        } else {
+          mask = pow(max(0.0001, 1.0 - r), 2.0) * 0.6;
+        }
+
+        float a = mask * vRune.w;
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(max(vColor, vec3(0.0)), clamp(a, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
+/**
+ * Camera-facing additive billboard glints (single draw call). Per-instance:
+ * iPos (world), iGlint = (size, rotation, shape, alpha), iColor (HDR).
+ * shape 0 radial flash, 1 four-point star glint, 2 thin ring, 3 Sheikah rune
+ * glyph, 4 ember dot, 5 wind leaf sliver.
+ */
+export function createGlintBatchMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      attribute vec3 iPos;
+      attribute vec4 iGlint;
+      attribute vec3 iColor;
+      varying vec2 vP;
+      varying float vShape;
+      varying float vAlpha;
+      varying vec3 vColor;
+      void main() {
+        vP = position.xy * 2.0;
+        vShape = iGlint.z;
+        vAlpha = iGlint.w;
+        vColor = iColor;
+        vec4 mv = modelViewMatrix * vec4(iPos, 1.0);
+        float c = cos(iGlint.y);
+        float s = sin(iGlint.y);
+        vec2 corner = position.xy * iGlint.x;
+        mv.xy += vec2(corner.x * c - corner.y * s, corner.x * s + corner.y * c);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vP;
+      varying float vShape;
+      varying float vAlpha;
+      varying vec3 vColor;
+      void main() {
+        vec2 p = vP;
+        float r = length(p);
+        if (r > 1.0) discard;
+        float mask;
+        if (vShape < 0.5) {
+          mask = pow(max(0.0001, 1.0 - r), 3.0) * 1.4 + pow(max(0.0001, 1.0 - r), 1.2) * 0.35;
+        } else if (vShape < 1.5) {
+          float rx = (1.0 - smoothstep(0.0, 0.1, abs(p.y))) * (1.0 - abs(p.x));
+          float ry = (1.0 - smoothstep(0.0, 0.1, abs(p.x))) * (1.0 - abs(p.y));
+          float core = pow(max(0.0001, 1.0 - r * 2.4), 2.0);
+          mask = pow(max(0.0001, max(rx, ry)), 1.5) + core * 1.2;
+        } else if (vShape < 2.5) {
+          mask = smoothstep(0.1, 0.0, abs(r - 0.8));
+        } else if (vShape < 3.5) {
+          float circle = smoothstep(0.1, 0.0, abs(r - 0.82));
+          float diamond = smoothstep(0.1, 0.0, abs(abs(p.x) + abs(p.y) - 0.5));
+          float dot0 = smoothstep(0.18, 0.06, r);
+          mask = circle * 0.8 + diamond + dot0;
+        } else if (vShape < 4.5) {
+          mask = pow(max(0.0001, 1.0 - r), 2.2);
+        } else {
+          float leaf = 1.0 - smoothstep(0.7, 1.0, length(vec2(p.x * 2.6, p.y)));
+          mask = leaf * (0.6 + 0.4 * (1.0 - abs(p.y)));
+        }
+        float a = mask * vAlpha;
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(max(vColor, vec3(0.0)), clamp(a, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
+/** Multi-layer gust wave wall: swirling diagonal wind streaks + bright base lip + curling crest. */
+export function createGustWallMaterial(colorHex: string, coreHex: string): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uCoreColor: { value: new THREE.Color(coreHex) },
+      uProgress: { value: 0 },
+      uTime: { value: 0 },
+      uIntensity: { value: 1.0 },
+      uDensity: { value: 12.0 },
+      uOpacity: { value: 1.0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vNormalV = normalize(normalMatrix * normal + vec3(1e-5));
+        vViewDir = normalize(-mvPos.xyz + vec3(1e-5));
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      uniform vec3 uColor;
+      uniform vec3 uCoreColor;
+      uniform float uProgress;
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform float uDensity;
+      uniform float uOpacity;
+      void main() {
+        float prog = clamp(uProgress, 0.0, 1.0);
+        float h = clamp(vUv.y, 0.0, 1.0);
+        float graze = 1.0 - abs(dot(normalize(vNormalV + vec3(1e-5)), normalize(vViewDir + vec3(1e-5))));
+        float vert = pow(max(0.0001, 1.0 - h), 1.3) * smoothstep(0.0, 0.06, h);
+        float swirl = sin(vUv.x * 6.2831853 * uDensity + h * 5.0 - uTime * 7.0) * 0.5 + 0.5;
+        float streak = smoothstep(0.45, 0.92, swirl);
+        float lip = smoothstep(0.22, 0.0, h);
+        float crestH = 0.55 + 0.22 * sin(vUv.x * 18.849556 + uTime * 3.0);
+        float crest = smoothstep(0.07, 0.0, abs(h - crestH)) * 0.6;
+        float env = smoothstep(0.0, 0.12, prog) * pow(max(0.0001, 1.0 - prog), 1.1);
+        vec3 col = mix(uColor, uCoreColor, clamp(lip * 0.8 + crest, 0.0, 1.0)) * max(0.0, uIntensity);
+        float a = (vert * (0.22 + streak * 0.78) + lip * 0.5 + crest) * env * uOpacity * (0.45 + 0.85 * graze);
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
+/** Instanced translucent Chuchu jelly droplets: deep teal body, bright rim, glossy HDR spec glint. */
+export function createJellyDropletMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uDeep: { value: new THREE.Color('#10605f') },
+      uBody: { value: new THREE.Color('#2fb3ad') },
+      uRim: { value: new THREE.Color('#b8fff4') },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      ${INSTANCE_GLSL}
+      void main() {
+        vec4 mvPos = modelViewMatrix * vfxInstanceLocal(position);
+        vNormalV = normalize(normalMatrix * vfxInstanceNormal(normal) + vec3(1e-5));
+        vViewDir = normalize(-mvPos.xyz + vec3(1e-5));
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      uniform vec3 uDeep;
+      uniform vec3 uBody;
+      uniform vec3 uRim;
+      void main() {
+        vec3 n = normalize(vNormalV + vec3(1e-5));
+        vec3 v = normalize(vViewDir + vec3(1e-5));
+        float ndv = clamp(dot(n, v), 0.0, 1.0);
+        float fres = pow(max(0.0001, 1.0 - ndv), 2.0);
+        vec3 l = normalize(vec3(-0.35, 0.8, 0.5));
+        vec3 h = normalize(l + v + vec3(1e-5));
+        float spec = pow(max(0.0001, dot(n, h)), 48.0);
+        float lit = step(0.15, dot(n, l));
+        vec3 col = mix(uDeep, uBody, 0.35 + 0.65 * lit);
+        col += uRim * fres * 0.75 + vec3(1.0) * step(0.55, spec) * 1.6;
+        gl_FragColor = vec4(col, clamp(0.66 + fres * 0.3, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
+/**
+ * Instanced wet Chuchu jelly splat decal (flat XZ plane, half-size 1).
+ * Per-instance: iSplat = (progress, seed, alpha, _).
+ */
+export function createJellySplatMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uDeep: { value: new THREE.Color('#0c4e4e') },
+      uBody: { value: new THREE.Color('#1f948f') },
+      uGloss: { value: new THREE.Color('#c8fff6') },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec4 iSplat;
+      varying vec2 vLocal;
+      varying vec4 vSplat;
+      ${INSTANCE_GLSL}
+      void main() {
+        vLocal = position.xz;
+        vSplat = iSplat;
+        gl_Position = projectionMatrix * modelViewMatrix * vfxInstanceLocal(position);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vLocal;
+      varying vec4 vSplat;
+      uniform vec3 uDeep;
+      uniform vec3 uBody;
+      uniform vec3 uGloss;
+      void main() {
+        vec2 p = vLocal;
+        float prog = clamp(vSplat.x, 0.0, 1.0);
+        float seed = vSplat.y;
+        float r = length(p);
+        float ang = atan(p.y, p.x + 1e-5);
+        float edge = 0.6 + 0.1 * sin(ang * 5.0 + seed) + 0.06 * sin(ang * 9.0 - seed * 1.7) + 0.035 * sin(ang * 17.0 + seed * 3.1);
+        edge *= 1.0 - 0.28 * prog;
+        float blob = 1.0 - smoothstep(edge - 0.05, edge, r);
+        float sat = 0.0;
+        for (int i = 0; i < 4; i++) {
+          float fi = float(i);
+          float a = seed * 1.3 + fi * 1.9;
+          vec2 c = vec2(cos(a), sin(a)) * (0.78 + 0.08 * sin(seed + fi));
+          float rad = (0.08 + 0.05 * fract(seed * 0.37 * (fi + 1.0))) * (1.0 - 0.4 * prog);
+          sat = max(sat, 1.0 - smoothstep(rad - 0.03, rad, length(p - c)));
+        }
+        float mask = max(blob, sat);
+        if (mask < 0.01) discard;
+        float rimBand = smoothstep(edge - 0.16, edge - 0.04, r) * blob;
+        vec3 col = mix(uBody, uDeep, clamp(rimBand + sat * 0.3, 0.0, 1.0));
+        float gloss = 1.0 - smoothstep(0.0, 0.12, length(p - vec2(-0.2, -0.18)));
+        float glossArc = smoothstep(0.035, 0.0, abs(length(p - vec2(0.05, 0.05)) - 0.34)) * step(p.x + p.y, -0.15) * blob;
+        col += uGloss * (gloss * 1.1 + glossArc * 0.55) * (1.0 - prog);
+        float fade = 1.0 - smoothstep(0.62, 1.0, prog);
+        float alpha = mask * 0.84 * fade * vSplat.z;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
+/**
+ * Instanced additive Fresnel glow shell. Colour comes from `instanceColor`
+ * (HDR values > 1 allowed), so one draw call covers every bomb fuse glow and
+ * rune-lantern halo.
+ */
+export function createFresnelShellMaterial(power = 2.0): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uPower: { value: power },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying vec3 vColor;
+      ${INSTANCE_GLSL}
+      void main() {
+        vColor = vec3(1.0);
+      #ifdef USE_INSTANCING_COLOR
+        vColor = instanceColor;
+      #endif
+        vec4 mvPos = modelViewMatrix * vfxInstanceLocal(position);
+        vNormalV = normalize(normalMatrix * vfxInstanceNormal(normal) + vec3(1e-5));
+        vViewDir = normalize(-mvPos.xyz + vec3(1e-5));
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying vec3 vColor;
+      uniform float uPower;
+      void main() {
+        float ndv = abs(dot(normalize(vNormalV + vec3(1e-5)), normalize(vViewDir + vec3(1e-5))));
+        float f = pow(max(0.0001, 1.0 - ndv), max(0.5, uPower));
+        float a = clamp(f * 1.1 + 0.025, 0.0, 1.0);
+        gl_FragColor = vec4(max(vColor, vec3(0.0)), a);
       }
     `,
   });

@@ -129,6 +129,8 @@ export class SoundEngine {
   private lastPhase: GamePhase | null = null;
   private heartbeatTimer = 0;
   private duckKey = '';
+  private combatIntensity = 0;
+  private lastCutoff = 0;
 
   private readonly gestureEvents = ['pointerdown', 'keydown', 'touchend', 'mousedown'] as const;
 
@@ -160,7 +162,14 @@ export class SoundEngine {
       } catch {
         return;
       }
-      this.graph = this.buildGraph(ctx);
+      // Build the fixed noise and room impulse without advancing the score's seed.
+      const scoreRng = this.rng;
+      this.rng = createSeededRandom(0x494d5055);
+      try {
+        this.graph = this.buildGraph(ctx);
+      } finally {
+        this.rng = scoreRng;
+      }
     }
     const { ctx } = this.graph;
     // iOS: a silent buffer started inside the gesture fully unlocks output.
@@ -218,14 +227,19 @@ export class SoundEngine {
     const mode = this.modeFor(snapshot);
     if (mode !== this.mode) this.setMode(mode);
 
+    const wave = clamp((snapshot.waveNumber - 1) / 4, 0, 1);
+    const swarm = clamp(snapshot.enemies.length / 64, 0, 1);
+    const target = mode === 'boss' ? 1 : mode === 'explore' ? 0.65 * wave + 0.35 * swarm : 0;
+    this.combatIntensity += (target - this.combatIntensity) * (1 - Math.exp(-1.6 * dt));
     this.applyDuck(phase);
 
     // Low-health heartbeat during live play
     if (phase === 'playing' && snapshot.player.hp > 0 && snapshot.player.hp <= snapshot.player.maxHp * 0.25) {
-      this.heartbeatTimer -= dt;
+      const urgency = 1 - snapshot.player.hp / (snapshot.player.maxHp * 0.25);
+      this.heartbeatTimer -= dt / (0.98 - 0.30 * urgency);
       if (this.heartbeatTimer <= 0) {
-        this.heartbeatTimer = 0.95;
-        this.playHeartbeat();
+        this.heartbeatTimer = 1;
+        this.playHeartbeat(urgency);
       }
     } else {
       this.heartbeatTimer = 0;
@@ -246,7 +260,7 @@ export class SoundEngine {
           if (casts++ < 3) this.sfxWeaponCast(e.weaponId, e.evolved);
           break;
         case 'enemy_hit':
-          if (hits++ < 2) this.sfxHit(e.crit);
+          if (e.crit || hits++ < 2) this.sfxHit(e.crit);
           break;
         case 'enemy_killed':
           if (e.isBoss || e.isElite) this.sfxBigKill(e.isBoss);
@@ -449,20 +463,18 @@ export class SoundEngine {
     const len = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buffer.getChannelData(0);
-    const noiseRng = createSeededRandom(0x4e4f4953);
-    for (let i = 0; i < len; i++) data[i] = noiseRng() * 2 - 1;
+    for (let i = 0; i < len; i++) data[i] = this.rng() * 2 - 1;
     return buffer;
   }
 
   private makeImpulse(ctx: AudioContext, seconds: number, decay: number): AudioBuffer {
     const len = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(2, len, ctx.sampleRate);
-    const impRng = createSeededRandom(0x494d5055);
     for (let ch = 0; ch < 2; ch++) {
       const data = buffer.getChannelData(ch);
       let smooth = 0;
       for (let i = 0; i < len; i++) {
-        const n = impRng() * 2 - 1;
+        const n = this.rng() * 2 - 1;
         smooth = smooth * 0.35 + n * 0.65; // gentle high-frequency damping
         const early = i < ctx.sampleRate * 0.012 ? 0 : 1; // tiny pre-delay
         data[i] = smooth * Math.pow(1 - i / len, decay) * early;
@@ -775,15 +787,18 @@ export class SoundEngine {
     const g = this.graph;
     if (!g) return;
     const key = phase === 'paused' ? 'paused' : phase === 'levelup' ? 'levelup' : 'open';
-    if (key === this.duckKey) return;
-    this.duckKey = key;
     const now = g.ctx.currentTime;
-    const vol = key === 'paused' ? MUSIC_VOLUME * 0.45 : key === 'levelup' ? MUSIC_VOLUME * 0.75 : MUSIC_VOLUME;
-    const cutoff = key === 'paused' ? 900 : key === 'levelup' ? 2600 : 16000;
-    g.music.gain.cancelScheduledValues(now);
-    g.music.gain.setTargetAtTime(vol, now, 0.25);
-    g.musicTone.frequency.cancelScheduledValues(now);
-    g.musicTone.frequency.setTargetAtTime(cutoff, now, 0.3);
+    if (key !== this.duckKey) {
+      this.duckKey = key;
+      const vol = key === 'paused' ? MUSIC_VOLUME * 0.45 : key === 'levelup' ? MUSIC_VOLUME * 0.75 : MUSIC_VOLUME;
+      g.music.gain.setTargetAtTime(vol, now, 0.25);
+    }
+    const playCutoff = this.mode === 'explore' || this.mode === 'boss' ? 3600 + 10800 * this.combatIntensity : 16000;
+    const cutoff = key === 'paused' ? 900 : key === 'levelup' ? 2600 : playCutoff;
+    if (Math.abs(cutoff - this.lastCutoff) > 100) {
+      g.musicTone.frequency.setTargetAtTime(cutoff, now, 0.3);
+      this.lastCutoff = cutoff;
+    }
   }
 
   private scheduleMusic(): void {
@@ -811,17 +826,23 @@ export class SoundEngine {
     const bar = Math.floor(step / 8);
     const prog = mode === 'defeat' ? PROGRESSION_MINOR : PROGRESSION_MAJOR;
     const chord = prog[Math.floor(bar / 2) % prog.length];
-    const density = mode === 'title' ? 0.24 : mode === 'defeat' ? 0.13 : mode === 'victory' ? 0.4 : 0.3;
+    const drive = mode === 'explore' ? this.combatIntensity : 0;
+    const density = mode === 'title' ? 0.24 : mode === 'defeat' ? 0.13 : mode === 'victory' ? 0.4 : 0.25 + 0.53 * drive;
     const human = () => t + this.rand(0, 0.018);
+
+    if (drive > 0.08 && (barStep === 0 || barStep === 4 || (barStep === 6 && this.rng() < drive))) {
+      const accent = barStep === 0 ? 0.19 : 0.11;
+      this.taiko(g, t, accent * drive, out);
+    }
 
     // Left hand: bass on chord changes, soft octave answer on the off-bar.
     if (barStep === 0 && bar % 2 === 0) {
-      this.piano(g, chord.bass, t, 0.46, out);
+      this.piano(g, chord.bass, t, 0.46 + 0.15 * drive, out);
       if (this.rng() < 0.55) this.piano(g, chord.bass + (this.rng() < 0.5 ? 7 : 12), t + 0.03, 0.24, out);
-    } else if (barStep === 0 && this.rng() < 0.45) {
+    } else if (barStep === 0 && this.rng() < 0.45 + 0.5 * drive) {
       this.piano(g, chord.bass + 12, t, 0.26, out);
-    } else if (barStep === 4 && this.rng() < 0.25) {
-      this.piano(g, chord.bass + 7, human(), 0.18, out);
+    } else if (barStep === 4 && this.rng() < 0.25 + 0.6 * drive) {
+      this.piano(g, chord.bass + 7, human(), 0.18 + drive * 0.16, out);
     }
 
     // Right hand: wandering arpeggio fragments.
@@ -985,16 +1006,16 @@ export class SoundEngine {
   }
 
   private sfxHit(crit: boolean): void {
-    const g = this.claim(crit ? 'hit_crit' : 'hit', crit ? 0.06 : 0.035, 0.12);
+    const g = this.claim(crit ? 'hit_crit' : 'hit', crit ? 0.075 : 0.035, crit ? 0.21 : 0.10);
     if (!g) return;
     const t = g.ctx.currentTime + 0.003;
     const out = g.sfx;
     const v = this.rand(0.9, 1.1);
-    this.noise(g, { t, attack: 0.001, release: 0.05, peak: 0.16, out, filter: 'bandpass', freq: 1600 * v, q: 1.4 });
-    this.tone(g, { freq: 190 * v, freqEnd: 90, t, attack: 0.002, release: 0.07, peak: 0.18, out });
+    this.noise(g, { t, attack: 0.001, release: 0.032, peak: 0.16, out, filter: 'bandpass', freq: 2100 * v, q: 1.4 });
+    this.tone(g, { freq: (crit ? 235 : 180) * v, freqEnd: (crit ? 55 : 90) * v, t, attack: 0.002, release: crit ? 0.12 : 0.065, peak: crit ? 0.27 : 0.16, out });
     if (crit) {
-      this.tone(g, { type: 'triangle', freq: 2600 * v, t, attack: 0.001, release: 0.13, peak: 0.06, out });
-      this.tone(g, { freq: 3910 * v, t, attack: 0.001, release: 0.09, peak: 0.035, out });
+      this.tone(g, { type: 'triangle', freq: 1580 * v, t, attack: 0.001, release: 0.20, peak: 0.07, out });
+      this.tone(g, { freq: 3970 * v, t, attack: 0.001, release: 0.085, peak: 0.035, out });
     }
   }
 
@@ -1004,7 +1025,7 @@ export class SoundEngine {
     const t = g.ctx.currentTime + 0.003;
     const out = g.sfx;
     const v = this.rand(0.92, 1.12);
-    this.tone(g, { freq: 340 * v, freqEnd: 1000 * v, t, attack: 0.002, release: 0.07, peak: 0.12, out });
+    this.tone(g, { type: 'triangle', freq: 340 * v, freqEnd: 1000 * v, t, attack: 0.002, release: 0.065, peak: 0.14, out });
     this.noise(g, { t: t + 0.01, attack: 0.008, release: 0.16, peak: 0.06, out, filter: 'highpass', freq: 1800, freqEnd: 4200 });
   }
 
@@ -1093,14 +1114,16 @@ export class SoundEngine {
     const now = g.ctx.currentTime;
     if (kind === 'xp_small' || kind === 'xp_medium' || kind === 'xp_large') {
       // Queue rapid pickups as a rising arpeggio instead of a smeared cluster.
-      const t = Math.max(now + 0.004, this.pickupCursor + 0.034);
+      const t = Math.max(now + 0.004, this.pickupCursor + 0.045);
       if (t > now + 0.22) return;
       if (!this.claim('pickup', 0, 0.5)) return;
       this.pickupCursor = t;
       const idx = Math.max(0, comboIndex);
-      const note = PICKUP_SCALE[Math.min(idx, PICKUP_SCALE.length - 1)];
+      // Long chains repeat the upper pentatonic phrase within the glass register.
+      const tail = PICKUP_SCALE.length - 5;
+      const note = PICKUP_SCALE[idx < PICKUP_SCALE.length ? idx : tail + (idx - tail) % 5];
       const peak = kind === 'xp_large' ? 0.085 : kind === 'xp_medium' ? 0.07 : 0.055;
-      this.chime(g, mtof(note), t, peak, g.sfx, kind === 'xp_large' ? 0.9 : 0.55);
+      this.chime(g, mtof(note), t, peak, g.sfx, kind === 'xp_large' ? 0.44 : 0.28);
       if (kind === 'xp_large') this.chime(g, mtof(note + 12), t + 0.02, 0.03, g.reverbIn, 1);
       if (idx >= PICKUP_SCALE.length && idx % 3 === 0) {
         this.chime(g, mtof(this.pick([98, 100, 102])), t + 0.03, 0.025, g.reverbIn, 0.7);
@@ -1228,11 +1251,11 @@ export class SoundEngine {
     this.ocarina(g, 59, t + 1.3, 1.6, 0.7, g.sfx);
   }
 
-  private playHeartbeat(): void {
+  private playHeartbeat(urgency: number): void {
     const g = this.claim('heartbeat', 0.5, 0.5, true);
     if (!g) return;
     const t = g.ctx.currentTime + 0.005;
-    this.tone(g, { freq: 70, freqEnd: 45, t, attack: 0.008, release: 0.16, peak: 0.22, out: g.sfx });
-    this.tone(g, { freq: 64, freqEnd: 42, t: t + 0.22, attack: 0.008, release: 0.14, peak: 0.15, out: g.sfx });
+    this.tone(g, { type: 'triangle', freq: 84, freqEnd: 48, t, attack: 0.008, release: 0.16, peak: 0.22 + 0.045 * urgency, out: g.sfx });
+    this.tone(g, { freq: 71, freqEnd: 45, t: t + 0.21 - 0.045 * urgency, attack: 0.008, release: 0.14, peak: 0.16, out: g.sfx });
   }
 }

@@ -74,6 +74,7 @@ export class Waves {
     }
     slideActor(e, e.radius, w.obstacles);
     w.enemies.push(e);
+    sim.knockback.set(e, { x: 0, z: 0 });
     this.brains.set(e.id, {
       wait: boss ? 1 : 2 + sim.random() * 2,
       charge: 0,
@@ -243,8 +244,14 @@ export class Waves {
     const w = sim.world,
       p = w.player;
     sim.grid.rebuild(w.enemies);
+    const recoilDecay = Math.exp(-8 * dt);
     for (const e of w.enemies) {
       const b = this.brains.get(e.id)!;
+      // Steer only the pursuit velocity. Telegraphs and lunges keep their
+      // authored speed while the hit impulse decays independently.
+      const recoil = sim.knockback.get(e)!;
+      e.vx -= recoil.x;
+      e.vz -= recoil.z;
       const spec = profiles[e.kind],
         d = distance(e, p);
       e.hitFlash = Math.max(0, e.hitFlash - dt * 4.8);
@@ -276,6 +283,10 @@ export class Waves {
         e.vz += (vz - e.vz) * blend;
         e.facingAngle = bearing(e, p);
       }
+      recoil.x *= recoilDecay;
+      recoil.z *= recoilDecay;
+      e.vx += recoil.x;
+      e.vz += recoil.z;
       e.x += e.vx * dt;
       e.z += e.vz * dt;
       slideActor(e, e.radius, e.kind === 'keese' ? [] : w.obstacles);

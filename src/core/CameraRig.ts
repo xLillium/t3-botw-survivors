@@ -26,6 +26,7 @@ export class HeroCameraRig {
   }
 
   snapTo(x: number, z: number): void {
+    this.trauma = 0;
     const y = getTerrainHeight(x, z);
     this.smoothFocus.set(x, y + 1.15, z);
     this.lookAhead.set(0, 0, 0);
@@ -100,25 +101,17 @@ export class HeroCameraRig {
       this.camera.updateProjectionMatrix();
     }
 
-    // Trauma-squared screenshake (punchy yet ergonomic — never nauseating!)
-    this.trauma = Math.max(this.trauma, traumaInput);
-    const shakeMag = reducedMotion ? 0 : this.trauma * this.trauma * 0.58;
-    const shakeX = shakeMag * Math.sin(elapsed * 57.3) * Math.cos(elapsed * 23.1);
-    const shakeY = shakeMag * Math.cos(elapsed * 61.7) * 0.7;
-    const shakeZ = shakeMag * Math.sin(elapsed * 49.9) * 0.5;
-    this.trauma = Math.max(0, this.trauma - safeDt * 2.2);
-
-    this.desiredCameraPos.set(
-      this.smoothFocus.x + this.baseOffset.x * this.currentZoom + shakeX,
-      this.smoothFocus.y + this.baseOffset.y * this.currentZoom + shakeY,
-      this.smoothFocus.z + this.baseOffset.z * this.currentZoom + shakeZ,
-    );
-
+    this.desiredCameraPos.copy(this.baseOffset).multiplyScalar(this.currentZoom).add(this.smoothFocus);
     this.camera.position.lerp(this.desiredCameraPos, 1 - Math.exp(-10 * safeDt));
-    this.camera.lookAt(
-      this.smoothFocus.x + shakeX * 0.35,
-      this.smoothFocus.y + shakeY * 0.35,
-      this.smoothFocus.z + shakeZ * 0.35,
-    );
+    this.camera.lookAt(this.smoothFocus);
+
+    // Apply shake after follow smoothing so it neither lags nor accumulates.
+    this.trauma = reducedMotion ? 0 : THREE.MathUtils.clamp(Math.max(traumaInput, this.trauma - 4.6 * safeDt), 0, 1);
+    if (this.trauma > 0) {
+      const radiansPerPixel = 2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / Math.max(1, window.innerHeight);
+      const angle = 6 * radiansPerPixel * this.trauma ** 2;
+      this.camera.rotateY(angle * 0.8 * Math.sin(elapsed * 63));
+      this.camera.rotateX(angle * 0.6 * Math.cos(elapsed * 79));
+    }
   }
 }

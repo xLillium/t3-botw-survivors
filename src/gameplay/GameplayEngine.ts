@@ -20,6 +20,7 @@ export class GameplayEngine {
   private dashAngle = 0;
   private comboTimer = 0;
   private combo = 0;
+  private readonly pullTime = new Map<number, number>();
   private pendingEvents: GameplayEvent[] = [];
 
   constructor(seed = 0x57494c44) {
@@ -35,6 +36,7 @@ export class GameplayEngine {
     this.accumulator = this.dashLeft = this.combo = this.comboTimer = this.dashAngle = 0;
     this.dashHeld = this.dashQueued = false;
     this.pendingEvents = [];
+    this.pullTime.clear();
     this.layout();
   }
   private layout() {
@@ -216,12 +218,16 @@ export class GameplayEngine {
       if (d < p.pickupRadius && item.age > 0.15) item.magnetized = true;
       if (!item.magnetized) return true;
       if (d > 0.58) {
-        const f = Math.min(1, (dt * (8 + Math.min(28, d * 2.7))) / d);
+        const time = Math.min(0.75, (this.pullTime.get(item.id) ?? 0) + dt);
+        this.pullTime.set(item.id, time);
+        const speed = 5 + 72 * time * time;
+        const f = Math.min(1, (speed * dt) / d);
         item.x += (p.x - item.x) * f;
         item.z += (p.z - item.z) * f;
         d = distance(p, item);
       }
       if (d > 0.58) return true;
+      this.pullTime.delete(item.id);
       this.combo = this.comboTimer > 0 ? this.combo + 1 : 0;
       this.comboTimer = 0.8;
       w.events.push({
@@ -262,9 +268,9 @@ export class GameplayEngine {
       w = s.world,
       p = w.player,
       dt = FIXED_DT;
-    w.cameraTrauma = Math.max(0, w.cameraTrauma - 1.6 * dt);
+    w.cameraTrauma = Math.max(0, w.cameraTrauma - 4.6 * dt);
     if (w.hitstopTimer > 0) {
-      w.hitstopTimer = Math.max(0, w.hitstopTimer - dt);
+      w.hitstopTimer = w.hitstopTimer <= dt + 1e-9 ? 0 : w.hitstopTimer - dt;
       return;
     }
     w.elapsed += dt;

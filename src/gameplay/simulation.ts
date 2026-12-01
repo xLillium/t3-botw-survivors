@@ -90,6 +90,7 @@ export class Simulation {
   random: () => number;
   nextId = 1;
   grid = new SpatialHash<EnemySnapshot>();
+  readonly knockback = new WeakMap<EnemySnapshot, Vec2>();
   attackTimer = 0;
   killTimer = 0;
   hitstopCooldown = 0;
@@ -158,14 +159,25 @@ export class Simulation {
     }
     enemy.hp = Math.max(0, enemy.hp - damage);
     enemy.hitFlash = 1;
-    const angle = bearing(origin, enemy);
-    enemy.vx += Math.sin(angle) * impulse * (enemy.isBoss ? 0.18 : 1);
-    enemy.vz += Math.cos(angle) * impulse * (enemy.isBoss ? 0.18 : 1);
+    const recoil = this.knockback.get(enemy);
+    if (recoil && impulse && enemy.hp > 0) {
+      // A centered explosion still pushes the target away from the hero.
+      const source = origin.x === enemy.x && origin.z === enemy.z ? w.player : origin;
+      const angle = bearing(source, enemy);
+      const strength = impulse * (enemy.isBoss ? 0.18 : 1);
+      const dx = Math.sin(angle) * strength;
+      const dz = Math.cos(angle) * strength;
+      recoil.x += dx;
+      recoil.z += dz;
+      enemy.vx += dx;
+      enemy.vz += dz;
+    }
     if (w.activeBoss?.id === enemy.id) w.activeBoss.hp = enemy.hp;
-    w.cameraTrauma = Math.max(w.cameraTrauma, crit ? 0.28 : 0.09);
-    if (crit && this.hitstopCooldown <= 0) {
-      w.hitstopTimer = Math.max(w.hitstopTimer, 0.032);
-      this.hitstopCooldown = 0.24;
+    const killed = enemy.hp === 0;
+    w.cameraTrauma = Math.max(w.cameraTrauma, killed ? 0.56 : crit ? 0.48 : 0.09);
+    if ((crit || killed) && this.hitstopCooldown <= 0) {
+      w.hitstopTimer = killed ? 4 / 60 : 3 / 60;
+      this.hitstopCooldown = 0.25;
     }
     if (enemy.hp > 0) return;
     w.player.kills++;

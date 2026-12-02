@@ -262,7 +262,7 @@ export const MEADOW_NOISE_GLSL = /* glsl */ `
  */
 export const MEADOW_CLOUD_SHADOW_GLSL = /* glsl */ `
   float sampleBotwCloudSun(vec2 worldXZ, vec2 windScroll) {
-    vec2 drift = worldXZ * 0.024 - windScroll * 0.145;
+    vec2 drift = worldXZ * 0.024 - windScroll * 0.036;
     float w = botwVNoise(drift * 0.85 + vec2(4.2, -1.7)) - 0.5;
     vec2 q = drift + vec2(w * 0.65, -w * 0.52);
     float c1 = botwVNoise(q);
@@ -380,5 +380,29 @@ export const MEADOW_DIR_SHADOW_GLSL = /* glsl */ `
       #endif
     #endif
     return shadow;
+  }
+
+  vec3 evalMeadowPointLights(vec3 viewN, vec3 albedo) {
+    vec3 acc = vec3(0.0);
+    #if NUM_POINT_LIGHTS > 0
+      PointLight pl;
+      vec3 lVec;
+      float lDist;
+      float atten;
+      #pragma unroll_loop_start
+      for (int i = 0; i < NUM_POINT_LIGHTS; i++) {
+        pl = pointLights[i];
+        lVec = pl.position + vViewPosition;
+        lDist = length(lVec);
+        atten = getDistanceAttenuation(lDist, pl.distance, pl.decay);
+        if (atten > 0.001) {
+          float ndl = max(dot(viewN, lVec / max(lDist, 1e-4)), 0.0);
+          float wrap = 0.35 + 0.65 * ndl;
+          acc += pl.color * atten * wrap * (albedo * 0.65 + vec3(0.06));
+        }
+      }
+      #pragma unroll_loop_end
+    #endif
+    return acc;
   }
 `;

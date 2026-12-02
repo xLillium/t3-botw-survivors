@@ -160,7 +160,7 @@ export class Game {
     this.world = new BotwWorld(this.scene);
     this.world.setSeed(this.activeSeed);
     this.world.setQuality(this.effectiveWorldQuality());
-    this.enemyPool = new EnemyVisualPool(this.scene);
+    this.enemyPool = new EnemyVisualPool(this.scene, this.depthUniforms);
     this.enemyPool.setLowQuality(this.qualityLevel === 'low');
     this.pickupPool = new PickupVisualPool(this.scene);
     this.pickupPool.setQuality(this.qualityLevel);

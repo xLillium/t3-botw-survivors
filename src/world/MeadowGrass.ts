@@ -380,7 +380,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   vec3 V = toCam / max(camDist, 1e-4);
 
   // Root takes the exact ground colour, rich emerald-olive body, sunlit golden-chartreuse tips
-  vec3 rootCol = vMgGroundColor * 0.90;
+  vec3 rootCol = vMgGroundColor * 0.98;
   vec3 midCol = mix(vec3(0.148, 0.214, 0.036), vec3(0.228, 0.284, 0.048), vMgHueTint);
   vec3 tipCol = mix(vec3(0.320, 0.376, 0.056), vec3(0.455, 0.462, 0.072), vMgHueTint);
   vec3 albedo = mix(rootCol, midCol, smoothstep(0.0, 0.44, h));
@@ -409,8 +409,8 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   litTone = mix(shadowTone * 1.10, litTone, mix(0.44, 1.0, cloudSun));
   vec3 col = mix(shadowTone, litTone, litStep);
 
-  // Gentle turf-base occlusion
-  col *= mix(0.84, 1.0, smoothstep(0.0, 0.30, h));
+  // Gentle turf-base occlusion (stays close to 1.0 at soil line so roots melt seamlessly into ground)
+  col *= mix(0.94, 1.0, smoothstep(0.0, 0.25, h));
 
   // Beer-Lambert chlorophyll transmission when the sun shines through blades
   float bladeThick = mix(0.088, 0.020, h);
@@ -430,8 +430,10 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
     col = mix(col, sunsetGrade, uClimax * 0.52);
   }
 
-  // Strictly sub-bloom so the carpet never blooms (threshold 1.08)
-  outgoingLight = clamp(col, vec3(0.0), vec3(0.92));
+  // Strictly sub-bloom base clamp, then apply dynamic VFX point lights
+  col = clamp(col, vec3(0.0), vec3(0.92));
+  vec3 viewN = normalize((viewMatrix * vec4(N, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
+  outgoingLight = min(col + evalMeadowPointLights(viewN, albedo), vec3(0.98));
   #include <opaque_fragment>
 `;
 
@@ -525,7 +527,9 @@ const FLOWER_FRAGMENT_MAIN = /* glsl */ `
     col = mix(col, sunsetGrade, uClimax * 0.52);
   }
 
-  outgoingLight = clamp(col, vec3(0.0), vec3(0.92));
+  col = clamp(col, vec3(0.0), vec3(0.92));
+  vec3 viewN = normalize((viewMatrix * vec4(N, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
+  outgoingLight = min(col + evalMeadowPointLights(viewN, albedo), vec3(0.98));
   #include <opaque_fragment>
 `;
 
@@ -636,7 +640,6 @@ export class MeadowGrass {
 
     this.group = new THREE.Group();
     this.group.name = 'MeadowGrass';
-    this.group.userData.skipDepthPrepass = true;
 
     // ---------------------------------------------------------------- grass
     const generated = this.generateGrassCandidates(arenaRadius);

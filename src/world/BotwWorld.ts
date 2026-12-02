@@ -1379,7 +1379,7 @@ export class BotwWorld {
         vec2 strokeP = mat2(0.86, -0.51, 0.51, 0.86) * wp * vec2(0.22, 0.62) + domainWarp * 0.68;
         float paintStroke = botwVNoise(strokeP) * 0.66 + botwVNoise(strokeP * 2.05 + vec2(9.3, 4.7)) * 0.34;
 
-        float meadowMix = clamp(vTerrainMask.z * 0.62 + paintMacro * 0.38, 0.0, 1.0);
+        float meadowMix = clamp(vTerrainMask.z * 0.84 + paintMacro * 0.16, 0.0, 1.0);
         vec3 deepMeadow = vec3(0.104, 0.152, 0.034);
         vec3 midMeadow = vec3(0.208, 0.264, 0.054);
         vec3 sunlitMeadow = vec3(0.312, 0.354, 0.074);
@@ -1389,10 +1389,10 @@ export class BotwWorld {
         // Subtle outer rim highland sage transition near cliff
         float outerSage = smoothstep(38.0, 50.0, radius);
         painterlyGrass = mix(painterlyGrass, vec3(0.168, 0.212, 0.086), outerSage * 0.42);
-        vec3 meadowBase = painterlyGrass * mix(0.89, 1.11, paintStroke);
-        // Fold subtle brushstroke luma from CanvasTexture without washing out saturation
+        vec3 meadowBase = painterlyGrass * mix(0.94, 1.06, paintStroke);
+        // Fold subtle brushstroke luma from CanvasTexture without drifting away from grass roots
         float texLuma = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
-        meadowBase *= mix(0.92, 1.08, clamp(texLuma * 1.85, 0.0, 1.0));
+        meadowBase *= mix(0.95, 1.05, clamp(texLuma * 1.85, 0.0, 1.0));
 
         // 2. Organic worn meadow earth patches
         float wornMask = vTerrainMask.w;
@@ -1435,6 +1435,8 @@ export class BotwWorld {
         }
 
         // 4. Central carved limestone plaza blended organically into meadow with mossy edges & stone cracks
+        // Hoist derivative out of pixel-dependent branch so fragment-quad seam AA stays well-defined
+        float seamAA = max(0.005, max(fwidth(wp.x), fwidth(wp.y)) * 0.75);
         float plazaRaw = vTerrainMask.y;
         float plazaMask = smoothstep(0.14, 0.74, plazaRaw + fineEdge * 0.16);
         if (plazaMask > 0.005) {
@@ -1445,7 +1447,6 @@ export class BotwWorld {
           plazaTex *= 0.88 + grain * 0.14;
 
           // Crisp chiseled stone slab joints + moss creeping into outer cracks
-          float seamAA = max(0.005, max(fwidth(wp.x), fwidth(wp.y)) * 0.75);
           if (radius > 1.87 && radius < 10.22) {
             const float edges[7] = float[7](1.92, 3.08, 4.55, 6.05, 7.68, 9.24, 10.12);
             const float blocks[7] = float[7](6.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0);
@@ -1526,8 +1527,10 @@ export class BotwWorld {
           col = mix(col, sunsetGrade, uClimax * 0.52);
         }
 
-        // Strictly sub-bloom linear clamp so BloomEffect (threshold 1.08) never blooms the ground
-        outgoingLight = clamp(col, vec3(0.0), vec3(0.92));
+        // Strictly sub-bloom linear base clamp, then apply dynamic VFX point lights
+        col = clamp(col, vec3(0.0), vec3(0.92));
+        vec3 viewN = normalize((viewMatrix * vec4(N, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
+        outgoingLight = min(col + evalMeadowPointLights(viewN, baseCol), vec3(0.98));
         #include <opaque_fragment>
         `,
       );

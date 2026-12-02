@@ -166,7 +166,7 @@ export class WorldWind implements WorldWindState {
     } else {
       this.gustWaveIntensity = Math.max(0, this.gustWaveIntensity - safeDt * 1.8);
     }
-    if (this.nextGustTimer <= 0) {
+    if (this.nextGustTimer <= 0 && !this.gustActive) {
       this.triggerGust(heroX, heroZ);
     }
 

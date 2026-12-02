@@ -244,7 +244,9 @@ export class Game {
     );
     this.scene.add(this.heroRig.root);
     this.scene.add(this.heroAnimator.bladeTrail.mesh);
-    this.postPipeline.setDepthExclusions([this.vfx.root, this.heroAnimator.bladeTrail.mesh]);
+    this.postPipeline.setDepthExclusions([
+      this.vfx.root, this.heroAnimator.bladeTrail.mesh, ...this.world.getDepthPrepassExclusions(),
+    ]);
 
     this.cameraRig = new HeroCameraRig(this.camera);
     this.engine.setViewAspect(this.camera.aspect);
@@ -678,7 +680,9 @@ export class Game {
     this.postPipeline.dispose();
     resizeRenderer(this.renderer, this.camera, this.maxDpr);
     this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, quality, this.depthUniforms);
-    this.postPipeline.setDepthExclusions([this.vfx.root, this.heroAnimator.bladeTrail.mesh]);
+    this.postPipeline.setDepthExclusions([
+      this.vfx.root, this.heroAnimator.bladeTrail.mesh, ...this.world.getDepthPrepassExclusions(),
+    ]);
     this.postPipeline.setBloomEnabled(this.bloomEnabled);
     this.postPipeline.setDepthPassEnabled(this.depthPassEnabled);
     this.postPipeline.setPhase(this.snapshot.sunWarmth, this.climax);

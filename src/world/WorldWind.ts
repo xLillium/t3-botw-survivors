@@ -50,7 +50,7 @@ export class WorldWind implements WorldWindState {
   private baseAngle = 0.58;
   private driftPhaseA = 0;
   private driftPhaseB = 0;
-  private nextGustTimer = 9.5;
+  private nextGustTimer = 0;
   private gustActive = false;
   private gustAge = 0;
   private gustSpeed = 20;
@@ -95,7 +95,7 @@ export class WorldWind implements WorldWindState {
     this.gustWaveFront = -120;
     this.gustWaveInvWidth = 1 / 8.5;
     this.gustWaveIntensity = 0;
-    this.nextGustTimer = 8.0 + this.rng() * 7.0; // 8-15 seconds between gusts
+    this.nextGustTimer = 3.0 + this.rng() * 2.2;
     this.scrollX = 0;
     this.scrollZ = 0;
   }
@@ -114,7 +114,7 @@ export class WorldWind implements WorldWindState {
     this.gustWaveInvWidth = 1 / width;
     this.gustPeak = 0.78 + this.rng() * 0.22;
     this.gustWaveIntensity = 0.01;
-    this.nextGustTimer = 8.0 + this.rng() * 7.0;
+    this.nextGustTimer = 5.5 + this.rng() * 4.5;
   }
 
   /** Sample the local gust wave intensity (0..1) at any XZ world coordinate. */
@@ -150,7 +150,7 @@ export class WorldWind implements WorldWindState {
       Math.sin(elapsed * 0.34 + this.driftPhaseA) * 0.14 +
       Math.sin(elapsed * 0.71 + this.driftPhaseB) * 0.06;
 
-    // Periodic gust waves starting every 8-15 seconds (timer ticks continuously)
+    // The timer measures the interval between wave starts, including travel time.
     this.nextGustTimer -= safeDt;
     if (this.gustActive) {
       this.gustAge += safeDt;

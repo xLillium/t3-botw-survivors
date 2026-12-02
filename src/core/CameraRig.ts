@@ -45,8 +45,7 @@ export class HeroCameraRig {
       return;
     }
     this.smoothFocus.set(x, y + 1.15, z);
-    const portraitPad = this.camera.aspect < 0.78 ? 0.15 : 0.0;
-    this.currentZoom = 1.0 + portraitPad;
+    this.currentZoom = this.framingDistance();
     this.currentFov = 42;
     this.camera.fov = 42;
     this.camera.updateProjectionMatrix();
@@ -109,8 +108,7 @@ export class HeroCameraRig {
     // Subtle zoom-out as enemy count rises + boss framing + portrait breathing room
     const swarmZoom = THREE.MathUtils.clamp((enemyCount - 12) / 85, 0, 1) * 0.14;
     const bossZoom = hasBoss ? 0.13 : 0.0;
-    const portraitPad = this.camera.aspect < 0.78 ? 0.15 : 0.0;
-    const desiredZoom = 1.0 + swarmZoom + bossZoom + portraitPad;
+    const desiredZoom = this.framingDistance() + swarmZoom + bossZoom;
     this.currentZoom += (desiredZoom - this.currentZoom) * (1 - Math.exp(-2.6 * safeDt));
 
     // Subtle heroic FOV punch during Wind-Dash!
@@ -133,5 +131,14 @@ export class HeroCameraRig {
       this.camera.rotateY(angle * 0.8 * Math.sin(elapsed * 63));
       this.camera.rotateX(angle * 0.6 * Math.cos(elapsed * 79));
     }
+  }
+
+  private framingDistance(): number {
+    if (this.camera.aspect < 0.78) return 1.15;
+    // Keep the hero legible on a short, wide phone while retaining the swarm pull-back.
+    if (this.camera.aspect > 1.95 && window.innerHeight <= 600) {
+      return 1 - Math.min(0.07, (this.camera.aspect - 1.95) * 0.25);
+    }
+    return 1;
   }
 }

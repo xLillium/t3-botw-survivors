@@ -1,4 +1,5 @@
 import type {
+  BreakablePotState,
   EnemySnapshot,
   ProjectileSnapshot,
   ProjectileKind,
@@ -59,6 +60,8 @@ function pointSegmentDistSq(px: number, pz: number, ax: number, az: number, bx: 
   return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
 }
 
+const isLiving = (enemy: EnemySnapshot) => enemy.hp > 0;
+
 const timings: Record<WeaponId, number> = {
   gale_blade: 0.92,
   rune_boomerang: 2.45,
@@ -108,7 +111,13 @@ export class Arsenal {
   private galeSwingCount = 0;
   private wasDashing = false;
   private dashCutHits = new Set<number>();
-  private dashCutPrev: Vec2 | null = null;
+  private readonly dashCutPrev: Vec2 = { x: 0, z: 0 };
+  private hasDashCutPrev = false;
+  private readonly acceptDash = (_point: Vec2, id: number) => {
+    if (this.dashCutHits.has(id)) return false;
+    this.dashCutHits.add(id);
+    return true;
+  };
   private chakramAngle = 0;
   private chakramRadius = 3.1;
   private chakramPullTimer = 0;
@@ -130,6 +139,49 @@ export class Arsenal {
     damage: number;
     evolved: boolean;
   }> = [];
+
+  private readonly neighbors = new Array<EnemySnapshot>(256);
+  private readonly projectileGroup: ProjectileSnapshot[] = [];
+  private readonly clusterScores: number[] = [];
+
+  private projectilesOfKind(projectiles: ProjectileSnapshot[], kind: ProjectileKind) {
+    let count = 0;
+    for (const shot of projectiles) {
+      if (shot.kind === kind) this.projectileGroup[count++] = shot;
+    }
+    this.projectileGroup.length = count;
+    return this.projectileGroup;
+  }
+
+  private clusterTarget(sim: Simulation, reach: number, minScore: number, exclude?: Vec2) {
+    let best: EnemySnapshot | undefined;
+    let bestDistance = Infinity;
+    let bestScore = minScore;
+    const enemies = sim.world.enemies;
+    const countWithin = exclude ? undefined : sim.grid.prepareCounts(isLiving);
+    for (let i = 0; i < enemies.length; i++) {
+      const enemy = enemies[i];
+      if (enemy.hp <= 0) continue;
+      const d = distance(sim.world.player, enemy);
+      if (d >= 19) continue;
+
+      // Twin Lob's second selection sees exactly the same population as the first.
+      let score = this.clusterScores[i];
+      if (countWithin) {
+        score = countWithin(enemy.x, enemy.z, reach);
+        this.clusterScores[i] = score;
+      } else if (exclude && distance(enemy, exclude) < reach * 1.05) {
+        continue;
+      }
+      // The former stable distance sort broke equal scores by distance, then world order.
+      if (score > bestScore || (best && score === bestScore && d < bestDistance)) {
+        best = enemy;
+        bestDistance = d;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
 
   private spawnCuttingGust(sim: Simulation, slot: WeaponSlotState, at: Vec2, baseDamage: number) {
     const w = sim.world;
@@ -185,9 +237,16 @@ export class Arsenal {
     evolved: boolean,
   ) {
     const w = sim.world;
-    const target = w.enemies
-      .filter((e) => e.hp > 0 && distance(orb, e) < 20)
-      .sort((a, b) => distance(orb, a) - distance(orb, b))[0];
+    let target: EnemySnapshot | undefined;
+    let bestDistance = 20;
+    for (const enemy of w.enemies) {
+      if (enemy.hp <= 0) continue;
+      const d = distance(orb, enemy);
+      if (d < bestDistance) {
+        target = enemy;
+        bestDistance = d;
+      }
+    }
     const angle = target ? bearing(orb, target) : Math.atan2(-orb.vx, -orb.vz);
     const speed = 18.5;
     const id = sim.nextId++;
@@ -653,7 +712,7 @@ export class Arsenal {
     // Astral Chakram (Evolved Rune Boomerang): persistent twin chakrams spiraling out with movement;
     // dashing pulls both chakrams straight back through Aelion in a slicing line.
     if (boomSlot?.evolved) {
-      let chakrams = w.projectiles.filter((s) => s.kind === 'chakram');
+      let chakrams = this.projectilesOfKind(w.projectiles, 'chakram');
       if (chakrams.length < 2) {
         for (const s of chakrams) {
           s.age = s.duration;
@@ -694,13 +753,17 @@ export class Arsenal {
             trailAccum: 0,
           });
         }
-        chakrams = w.projectiles.filter((s) => s.kind === 'chakram');
+        chakrams = this.projectilesOfKind(w.projectiles, 'chakram');
       }
       if (dashJustStarted && chakrams.length >= 2) {
         this.chakramPullTimer = this.chakramPullDuration;
         this.chakramPullHits.clear();
-        this.chakramPullStarts = chakrams.map((c) => ({ x: c.x, z: c.z }));
-        this.chakramPullCrossed = chakrams.map(() => false);
+        for (let i = 0; i < chakrams.length; i++) {
+          const start = this.chakramPullStarts[i] ??= { x: 0, z: 0 };
+          start.x = chakrams[i].x;
+          start.z = chakrams[i].z;
+          this.chakramPullCrossed[i] = false;
+        }
       }
       if (this.chakramPullTimer > 0) {
         this.chakramPullTimer = Math.max(0, this.chakramPullTimer - dt);
@@ -720,7 +783,9 @@ export class Arsenal {
           20 * (1 + 0.16 * (galeSlot.level - 1)) * (galeSlot.evolved ? 1.4 : 1);
         if (!this.wasDashing) {
           this.dashCutHits.clear();
-          this.dashCutPrev = { x: p.x, z: p.z };
+          this.dashCutPrev.x = p.x;
+          this.dashCutPrev.z = p.z;
+          this.hasDashCutPrev = true;
           const id = sim.nextId++;
           w.projectiles.push({
             id,
@@ -759,24 +824,21 @@ export class Arsenal {
             evolved: galeSlot.evolved,
           });
         }
-        const acceptDash = (_point: Vec2, id: number) => {
-          if (this.dashCutHits.has(id)) return false;
-          this.dashCutHits.add(id);
-          return true;
-        };
-        const samples: Vec2[] = this.dashCutPrev
-          ? [{ x: (this.dashCutPrev.x + p.x) * 0.5, z: (this.dashCutPrev.z + p.z) * 0.5 }, p]
-          : [p];
+        this.dashCutPrev.x = (this.dashCutPrev.x + p.x) * 0.5;
+        this.dashCutPrev.z = (this.dashCutPrev.z + p.z) * 0.5;
         const critChance = galeSlot.evolved ? 0.15 : undefined;
-        for (const pt of samples) {
-          const res = sim.area(pt, dashRadius, dashDmg, galeSlot, 12, acceptDash, critChance);
+        for (let sample = this.hasDashCutPrev ? 0 : 1; sample < 2; sample++) {
+          const pt = sample === 0 ? this.dashCutPrev : p;
+          const res = sim.area(pt, dashRadius, dashDmg, galeSlot, 12, this.acceptDash, critChance);
           if (galeSlot.evolved) {
             for (const c of res.crits) this.spawnCuttingGust(sim, galeSlot, c, dashDmg * 0.36);
           }
         }
-        this.dashCutPrev = { x: p.x, z: p.z };
+        this.dashCutPrev.x = p.x;
+        this.dashCutPrev.z = p.z;
+        this.hasDashCutPrev = true;
       } else {
-        this.dashCutPrev = null;
+        this.hasDashCutPrev = false;
       }
     }
     this.wasDashing = p.isDashing;
@@ -795,7 +857,7 @@ export class Arsenal {
     for (const shot of w.projectiles) {
       const f = this.flights.get(shot.id);
       if (!f) continue;
-      const prev = { x: shot.x, y: shot.y, z: shot.z };
+      const prevX = shot.x, prevY = shot.y, prevZ = shot.z;
       shot.age = Math.min(shot.duration, shot.age + dt);
       const t = clamp(shot.age / shot.duration);
       const oneHit = (point: Vec2, id: number) => {
@@ -867,8 +929,8 @@ export class Arsenal {
               p.z * t +
               Math.cos(f.direction) * forward -
               Math.sin(f.direction) * side;
-            const dx = shot.x - prev.x;
-            const dz = shot.z - prev.z;
+            const dx = shot.x - prevX;
+            const dz = shot.z - prevZ;
             if (dx * dx + dz * dz > 1e-6) shot.angle = Math.atan2(dx, dz);
           } else {
             // Gale Blade Lv4 Wind Edge: short ~4.4m piercing flying wind crescent.
@@ -1101,15 +1163,17 @@ export class Arsenal {
             }
             // Swept segment damage along the exact path (prev -> shot) so fast recalls never skip foes
             const sliceRadius = shot.radius * 1.35;
-            const midX = (prev.x + shot.x) * 0.5;
-            const midZ = (prev.z + shot.z) * 0.5;
-            const segHalf = Math.hypot(shot.x - prev.x, shot.z - prev.z) * 0.5;
-            for (const enemy of sim.grid.nearby(midX, midZ, segHalf + sliceRadius + 2.0)) {
+            const midX = (prevX + shot.x) * 0.5;
+            const midZ = (prevZ + shot.z) * 0.5;
+            const segHalf = Math.hypot(shot.x - prevX, shot.z - prevZ) * 0.5;
+            const neighborCount = sim.grid.queryInto(midX, midZ, segHalf + sliceRadius + 2.0, this.neighbors);
+            for (let n = 0; n < neighborCount; n++) {
+              const enemy = this.neighbors[n];
               if (enemy.hp <= 0) continue;
               const key = enemy.id * 4 + k;
               if (this.chakramPullHits.has(key)) continue;
               const hitR = sliceRadius + enemy.radius;
-              if (pointSegmentDistSq(enemy.x, enemy.z, prev.x, prev.z, shot.x, shot.z) <= hitR * hitR) {
+              if (pointSegmentDistSq(enemy.x, enemy.z, prevX, prevZ, shot.x, shot.z) <= hitR * hitR) {
                 this.chakramPullHits.add(key);
                 sim.hit(enemy, f.damage * 2.35, f.slot, 11, shot);
               }
@@ -1486,7 +1550,9 @@ export class Arsenal {
         case 'sky_vortex': {
           // Evolution Divine Barrage: pull nearby enemies into a tight group for 1 s, then rain 12 arrows!
           const pullR = f.reach;
-          for (const e of sim.grid.nearby(shot.x, shot.z, pullR + 1.5)) {
+          const neighborCount = sim.grid.queryInto(shot.x, shot.z, pullR + 1.5, this.neighbors);
+          for (let n = 0; n < neighborCount; n++) {
+            const e = this.neighbors[n];
             if (e.hp <= 0 || (e.amberTimer ?? 0) > 0 || (e.pinTimer ?? 0) > 0) continue;
             const dx = shot.x - e.x;
             const dz = shot.z - e.z;
@@ -1618,7 +1684,9 @@ export class Arsenal {
           shot.angle += dt * 7.5;
           const cycR = shot.radius;
           // Continuously push enemies away from Aelion (respecting Chrono Amber & Sky Pin stasis)
-          for (const e of sim.grid.nearby(p.x, p.z, cycR + 1.4)) {
+          const neighborCount = sim.grid.queryInto(p.x, p.z, cycR + 1.4, this.neighbors);
+          for (let n = 0; n < neighborCount; n++) {
+            const e = this.neighbors[n];
             if (e.hp <= 0 || (e.amberTimer ?? 0) > 0 || (e.pinTimer ?? 0) > 0) continue;
             const dx = e.x - p.x;
             const dz = e.z - p.z;
@@ -1647,9 +1715,9 @@ export class Arsenal {
           break;
         }
       }
-      shot.vx = (shot.x - prev.x) / dt;
-      shot.vy = (shot.y - prev.y) / dt;
-      shot.vz = (shot.z - prev.z) / dt;
+      shot.vx = (shot.x - prevX) / dt;
+      shot.vy = (shot.y - prevY) / dt;
+      shot.vz = (shot.z - prevZ) / dt;
       if (shot.age >= shot.duration) this.flights.delete(shot.id);
     }
     // Compact live projectiles in-place and guarantee every expired flight record is freed
@@ -1669,7 +1737,7 @@ export class Arsenal {
     // Spirit Orbs collective behaviors: Lv3 Kindred Threads, Lv5 Seeker, and Evolution Sanctuary Ring
     const orbSlot = w.weapons.find((s) => s.id === 'spirit_orbs');
     if (orbSlot) {
-      const orbs = w.projectiles.filter((s) => s.kind === 'spirit_orb');
+      const orbs = this.projectilesOfKind(w.projectiles, 'spirit_orb');
       const level = orbSlot.level;
       const evo = orbSlot.evolved;
       const baseDmg = 12 * (1 + 0.16 * (level - 1)) * (evo ? 1.42 : 1);
@@ -1679,11 +1747,12 @@ export class Arsenal {
         const links = orbs.length === 2 ? 1 : orbs.length;
         const threadDmg = baseDmg * (evo ? 0.92 : 0.62);
         const searchR = 7.5 * scale;
-        const nearby = sim.grid.nearby(p.x, p.z, searchR);
+        const neighborCount = sim.grid.queryInto(p.x, p.z, searchR, this.neighbors);
         let zappedAny = false;
         let zapX = p.x;
         let zapZ = p.z;
-        for (const enemy of nearby) {
+        for (let n = 0; n < neighborCount; n++) {
+          const enemy = this.neighbors[n];
           if (enemy.hp <= 0) continue;
           const nextAllowed = this.spiritThreadContacts.get(enemy.id) ?? 0;
           if (w.elapsed < nextAllowed) continue;
@@ -1840,19 +1909,41 @@ export class Arsenal {
       p = w.player,
       level = slot.level,
       evo = slot.evolved;
-    const candidates = w.enemies
-      .filter((e) => e.hp > 0 && distance(p, e) < 19)
-      .sort((a, b) => distance(p, a) - distance(p, b));
-    const pots = w.pots
-      .filter((o) => !o.broken && distance(p, o) < 15)
-      .sort((a, b) => distance(p, a) - distance(p, b));
-    const nearest = candidates[0];
-    const aim =
-      slot.id === 'gale_blade' &&
-      pots[0] &&
-      (!nearest || distance(p, pots[0]) + 1 < distance(p, nearest))
-        ? pots[0]
-        : (nearest ?? pots[0]);
+    // A rank-V arrow volley uses at most the two closest enemies and the strongest.
+    let nearest: EnemySnapshot | undefined;
+    let nextNearest: EnemySnapshot | undefined;
+    let strongest: EnemySnapshot | undefined;
+    let nearestDistance = 19, nextDistance = 19, strongestDistance = Infinity;
+    for (const enemy of w.enemies) {
+      if (enemy.hp <= 0) continue;
+      const d = distance(p, enemy);
+      if (d >= 19) continue;
+      if (d < nearestDistance) {
+        nextNearest = nearest;
+        nextDistance = nearestDistance;
+        nearest = enemy;
+        nearestDistance = d;
+      } else if (d < nextDistance) {
+        nextNearest = enemy;
+        nextDistance = d;
+      }
+      if (!strongest || enemy.hp > strongest.hp || (enemy.hp === strongest.hp && d < strongestDistance)) {
+        strongest = enemy;
+        strongestDistance = d;
+      }
+    }
+    let pot: BreakablePotState | undefined;
+    let potDistance = 15;
+    for (const candidate of w.pots) {
+      if (candidate.broken) continue;
+      const d = distance(p, candidate);
+      if (d < potDistance) {
+        pot = candidate;
+        potDistance = d;
+      }
+    }
+    const aim = slot.id === 'gale_blade' && pot && (!nearest || potDistance + 1 < nearestDistance)
+      ? pot : nearest ?? pot;
     const direction = aim ? bearing(p, aim) : p.facingAngle;
     const target = aim ?? { x: p.x + 7 * Math.sin(direction), z: p.z + 7 * Math.cos(direction) };
     const scale = 1 + 0.09 * rank(w, 'echo_prism');
@@ -2051,7 +2142,7 @@ export class Arsenal {
           reach = (evo ? 3.55 : 2.75 + 0.14 * level) * scale;
           const count = evo ? 5 : level === 1 ? 1 : level === 2 ? 2 : 3;
           // Preserve an actively darting Lv5 Seeker orb if count didn't change, otherwise refresh cleanly
-          const existing = w.projectiles.filter((s) => s.kind === 'spirit_orb');
+          const existing = this.projectilesOfKind(w.projectiles, 'spirit_orb');
           if (existing.length === count && existing.every((s) => s.evolved === evo)) {
             for (const s of existing) {
               s.age = 0;
@@ -2101,23 +2192,13 @@ export class Arsenal {
         }
         case 'ember_bombs': {
           reach = (2.7 + 0.2 * level + (evo ? 2 : 0)) * scale;
-          const scoreCluster = (e: Vec2) =>
-            sim.grid
-              .nearby(e.x, e.z, reach)
-              .filter((o) => o.hp > 0 && distance(e, o) <= reach).length;
-          let best = target,
-            high = 0;
-          for (const e of candidates) {
-            const n = scoreCluster(e);
-            if (n > high) {
-              high = n;
-              best = e;
-            }
-          }
+          const best = this.clusterTarget(sim, reach, 0) ?? target;
           if (evo) {
             // Calamity Meteor: freeze enemies in the impact zone in Chrono Amber for 0.6 s,
             // then drop a meteor from the sky at t = 0.6 s to shatter them!
-            for (const e of sim.grid.nearby(best.x, best.z, reach + 2.0)) {
+            const neighborCount = sim.grid.queryInto(best.x, best.z, reach + 2.0, this.neighbors);
+            for (let n = 0; n < neighborCount; n++) {
+              const e = this.neighbors[n];
               if (e.hp > 0 && distance(best, e) <= reach + e.radius) {
                 e.amberTimer = Math.max(e.amberTimer ?? 0, 0.65);
               }
@@ -2137,16 +2218,7 @@ export class Arsenal {
             spawn('ember_bomb', p, best, 0.7, 0.5, 32, 0, direction, reach, { level });
             // Lv5 Twin Lob: throw a second bomb at the second-densest cluster
             if (level >= 5) {
-              let second: Vec2 | null = null;
-              let secondHigh = 0;
-              for (const e of candidates) {
-                if (distance(e, best) < reach * 1.05) continue;
-                const n = scoreCluster(e);
-                if (n > secondHigh) {
-                  secondHigh = n;
-                  second = e;
-                }
-              }
+              let second: Vec2 | undefined = this.clusterTarget(sim, reach, 0, best);
               if (!second) {
                 const oppAngle = bearing(p, best) + Math.PI * 0.72;
                 second = { x: p.x + Math.sin(oppAngle) * 5.2, z: p.z + Math.cos(oppAngle) * 5.2 };
@@ -2172,19 +2244,7 @@ export class Arsenal {
           const marked = level >= 2 ? w.enemies.find((e) => e.hp > 0 && e.markedPrey) : undefined;
           if (evo) {
             // Divine Barrage: open a sky rune circle pulling nearby foes together for 1 s, then rain 12 arrows
-            let center: Vec2 = marked ?? target;
-            if (!marked && candidates.length > 0) {
-              let bestScore = -1;
-              for (const e of candidates) {
-                const n = sim.grid
-                  .nearby(e.x, e.z, 6.5 * scale)
-                  .filter((o) => o.hp > 0 && distance(e, o) <= 6.5 * scale).length;
-                if (n > bestScore) {
-                  bestScore = n;
-                  center = e;
-                }
-              }
-            }
+            const center = marked ?? this.clusterTarget(sim, 6.5 * scale, -1) ?? target;
             const vortexR = 7.4 * scale;
             spawn('sky_vortex', center, center, 1.0, vortexR, 21, 0, direction, vortexR, { level });
             w.events.push({
@@ -2216,12 +2276,8 @@ export class Arsenal {
             });
           } else {
             const count = 1 + Math.floor(level / 2);
-            const strongest = [...candidates].sort((a, b) => b.hp - a.hp);
             for (let i = 0; i < count; i++) {
-              const at =
-                i === 0 && marked
-                  ? marked
-                  : ((i % 2 ? strongest[Math.floor(i / 2)] : candidates[Math.floor(i / 2)]) ?? target);
+              const at = (i === 0 ? marked ?? nearest : i === 1 ? strongest : nextNearest) ?? target;
               spawn('skyfall_arrow', at, at, 0.36 + 0.1 * i, 0.35, 22, 0, direction, reach, { level });
             }
           }

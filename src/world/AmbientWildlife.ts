@@ -10,6 +10,15 @@ const HAWKS = 3;
 const BIRDS = 14;
 type Point = [number, number, number];
 
+/** Anything exposing packed instance transforms in a stable order (an InstancedMesh, or MeadowGrass's chunked view). */
+export interface InstanceTransformSource {
+  readonly count: number;
+  getMatrixAt(index: number, matrix: THREE.Matrix4): unknown;
+}
+
+/** Wing reach (largest instance scale x span) plus flap lift, for per-frame flock bounds. */
+const FLOCK_PAD = { butterfly: 0.6, dragonfly: 0.6, songbird: 1.0, hawk: 1.8 } as const;
+
 // Faceted wing panels share a hinge at the spine. Body, primaries and markings
 // use vertex colors so each species fits in a single fogged draw.
 type Species = 'songbird' | 'hawk' | 'butterfly' | 'dragonfly';
@@ -132,8 +141,47 @@ function flockMesh(species: Species, count: number, step: THREE.Uniform<number>)
   mesh.renderOrder = -1;
   mesh.name = 'Meadow_' + species;
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  mesh.frustumCulled = false;
-  return { mesh, anim };
+  // Static at the origin: skip the per-frame local matrix compose. Bounds are
+  // refit from the live poses every update so off-screen flocks cost no draw.
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  mesh.frustumCulled = true;
+  mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e4);
+  // Upload only the active (quality-limited) instances; ranges are reused, never reallocated.
+  const matrixRange = { start: 0, count: count * 16 };
+  const animRange = { start: 0, count: count * 4 };
+  const bounds = new THREE.Box3();
+  return { mesh, anim, matrixRange, animRange, bounds, pad: FLOCK_PAD[species], uploadAll: true };
+}
+
+type Flock = ReturnType<typeof flockMesh>;
+
+/** Flags this frame's active instances for upload and refits the culling sphere. */
+function commitFlock(flock: Flock): void {
+  const { mesh, anim, bounds } = flock;
+  const count = mesh.count;
+  mesh.instanceMatrix.clearUpdateRanges();
+  anim.clearUpdateRanges();
+  if (flock.uploadAll) {
+    // After a reseed or tier change, inactive slots hold fresh scale/hue too.
+    flock.uploadAll = false;
+    mesh.instanceMatrix.needsUpdate = anim.needsUpdate = true;
+  } else if (count > 0) {
+    flock.matrixRange.count = count * 16;
+    flock.animRange.count = count * 4;
+    mesh.instanceMatrix.updateRanges.push(flock.matrixRange);
+    anim.updateRanges.push(flock.animRange);
+    mesh.instanceMatrix.needsUpdate = anim.needsUpdate = true;
+  }
+  const sphere = mesh.boundingSphere!;
+  if (count === 0 || bounds.isEmpty()) {
+    sphere.radius = 0;
+    return;
+  }
+  bounds.getCenter(sphere.center);
+  sphere.radius = 0.5 * Math.sqrt(
+    (bounds.max.x - bounds.min.x) ** 2 + (bounds.max.y - bounds.min.y) ** 2 + (bounds.max.z - bounds.min.z) ** 2,
+  ) + flock.pad;
 }
 
 export class AmbientWildlife {
@@ -170,6 +218,7 @@ export class AmbientWildlife {
   reset() {
     const rng = createSeededRandom(this.seed ^ 0x7be21);
     this.clock = 0;
+    this.butterflies.uploadAll = this.birds.uploadAll = this.hawks.uploadAll = this.dragonflies.uploadAll = true;
     for (let i = 0; i < this.aerialPhase.length; i++) this.aerialPhase[i] = rng() * TAU;
     for (let i = 0; i < HAWKS; i++) this.hawks.anim.setXYZW(i, 0, 3.8, 2.1 + rng() * .49, .3);
     for (let i = 0; i < DRAGONFLIES; i++) this.dragonflies.anim.setXYZW(i, 0, 35, .76 + rng() * .32, .8);
@@ -188,7 +237,7 @@ export class AmbientWildlife {
   }
 
   // Called on layout changes only. Use packed, accepted grass/oak transforms.
-  setHabitat(grass: THREE.InstancedMesh, crowns: THREE.InstancedMesh, ruins: THREE.Vector3[]) {
+  setHabitat(grass: InstanceTransformSource, crowns: THREE.InstancedMesh, ruins: THREE.Vector3[]) {
     for (const b of this.insects) {
       const index = Math.floor(b.site * Math.max(1, grass.count));
       grass.getMatrixAt(index, this.pose.matrix);
@@ -213,6 +262,7 @@ export class AmbientWildlife {
 
   setQuality(low: boolean) {
     this.low = low;
+    this.butterflies.uploadAll = this.birds.uploadAll = this.hawks.uploadAll = this.dragonflies.uploadAll = true;
     this.hawks.mesh.count = low ? 1 : HAWKS;
     this.dragonflies.mesh.count = low ? 3 : DRAGONFLIES;
     this.butterflies.mesh.count = low ? 6 : BUTTERFLIES;
@@ -225,6 +275,11 @@ export class AmbientWildlife {
     this.clock += step;
     const player = snapshot.player, t = this.clock;
     const follow = 1 - Math.exp(-1.1 * step), drag = Math.exp(-1.8 * step);
+    const pos = this.pose.position;
+    this.butterflies.bounds.makeEmpty();
+    this.dragonflies.bounds.makeEmpty();
+    this.hawks.bounds.makeEmpty();
+    this.birds.bounds.makeEmpty();
     for (let i = 0; i < this.butterflies.mesh.count; i++) {
       const b = this.insects[i], phase = b.offset;
       const dx = b.x - player.x, dz = b.z - player.z;
@@ -248,6 +303,7 @@ export class AmbientWildlife {
       this.pose.rotation.set(.12, phase + .6 * Math.sin(t + phase), .22 * Math.sin(t * 1.4 + phase));
       this.pose.updateMatrix();
       this.butterflies.mesh.setMatrixAt(i, this.pose.matrix);
+      this.butterflies.bounds.expandByPoint(pos);
       this.butterflies.anim.setXY(i, b.phase, speed);
       b.phase = (b.phase + step * speed) % TAU;
     }
@@ -262,6 +318,7 @@ export class AmbientWildlife {
       this.pose.rotation.set(.03, Math.atan2(Math.cos(u), -Math.sin(u)), Math.sin(2 * u) * .17);
       this.pose.updateMatrix();
       this.dragonflies.mesh.setMatrixAt(i, this.pose.matrix);
+      this.dragonflies.bounds.expandByPoint(pos);
       this.dragonflies.anim.setX(i, t * 35 + phase);
     }
     for (let i = 0; i < this.hawks.mesh.count; i++) {
@@ -272,11 +329,12 @@ export class AmbientWildlife {
       this.pose.rotation.set(.04, Math.atan2(-13 * Math.sin(a), 8 * Math.cos(a)), .28 + .12 * Math.sin(a), 'YXZ');
       this.pose.updateMatrix();
       this.hawks.mesh.setMatrixAt(i, this.pose.matrix);
+      this.hawks.bounds.expandByPoint(pos);
       const wingBeat = Math.max(0, Math.sin(t * .51 + phase) - .73) * 2.1 * Math.sin(t * 5.2);
       this.hawks.anim.setX(i, .08 + wingBeat);
     }
-    this.dragonflies.anim.needsUpdate = this.hawks.anim.needsUpdate = true;
-    this.dragonflies.mesh.instanceMatrix.needsUpdate = this.hawks.mesh.instanceMatrix.needsUpdate = true;
+    commitFlock(this.dragonflies);
+    commitFlock(this.hawks);
 
     for (let i = 0; i < this.birds.mesh.count; i++) {
       const b = this.flock[i], home = b.perch;
@@ -312,11 +370,12 @@ export class AmbientWildlife {
       }
       this.pose.updateMatrix();
       this.birds.mesh.setMatrixAt(i, this.pose.matrix);
+      this.birds.bounds.expandByPoint(pos);
       this.birds.anim.setXY(i, b.phase, flapSpeed);
       b.phase = (b.phase + step * flapSpeed) % TAU;
     }
-    this.birds.anim.needsUpdate = this.butterflies.anim.needsUpdate = true;
-    this.birds.mesh.instanceMatrix.needsUpdate = this.butterflies.mesh.instanceMatrix.needsUpdate = true;
+    commitFlock(this.birds);
+    commitFlock(this.butterflies);
   }
 
   dispose() {

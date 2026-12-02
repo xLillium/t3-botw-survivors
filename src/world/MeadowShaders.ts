@@ -477,3 +477,66 @@ export const MEADOW_DIR_SHADOW_GLSL = /* glsl */ `
     return acc;
   }
 `;
+
+/**
+ * Vertex-stage form of evalMeadowPointLights for dense foliage. Point lights
+ * fall off over metres, so evaluating them per vertex and interpolating the
+ * light sum matches the per-fragment result on 0.1-0.4m blades. Because the
+ * albedo factor is shared by every light,
+ *   evalMeadowPointLights(viewN, albedo) == sum * (albedo * 0.65 + 0.06)
+ * where sum is this function's output for the same normal. Both the front
+ * normal and the back-face normal are evaluated in one pass; the fragment
+ * shader selects one with gl_FrontFacing.
+ *
+ * Declares pointLights for the vertex stage with the same struct as
+ * three's lights_pars_begin, so the uniform links across both stages.
+ * Prepend before <common>: it uses no three helpers.
+ */
+export const MEADOW_VERTEX_POINT_LIGHTS_GLSL = /* glsl */ `
+  #if NUM_POINT_LIGHTS > 0
+    struct PointLight {
+      vec3 position;
+      vec3 color;
+      float distance;
+      float decay;
+    };
+    uniform PointLight pointLights[ NUM_POINT_LIGHTS ];
+
+    // Identical to three's getDistanceAttenuation (lights_pars_begin).
+    float meadowPointAttenuation(float lightDistance, float cutoffDistance, float decayExponent) {
+      float distanceFalloff = 1.0 / max(pow(lightDistance, decayExponent), 0.01);
+      if (cutoffDistance > 0.0) {
+        float q = lightDistance / cutoffDistance;
+        q *= q;
+        float w = clamp(1.0 - q * q, 0.0, 1.0);
+        distanceFalloff *= w * w;
+      }
+      return distanceFalloff;
+    }
+  #endif
+
+  void evalMeadowPointLightPair(vec3 viewPos, vec3 viewNFront, vec3 viewNBack, out vec3 front, out vec3 back) {
+    front = vec3(0.0);
+    back = vec3(0.0);
+    #if NUM_POINT_LIGHTS > 0
+      PointLight pl;
+      vec3 lVec;
+      float lDist;
+      float atten;
+      #pragma unroll_loop_start
+      for (int i = 0; i < NUM_POINT_LIGHTS; i++) {
+        pl = pointLights[i];
+        lVec = pl.position - viewPos;
+        lDist = length(lVec);
+        atten = meadowPointAttenuation(lDist, pl.distance, pl.decay);
+        if (atten > 0.001) {
+          vec3 lDir = lVec / max(lDist, 1e-4);
+          vec3 lCol = pl.color * atten;
+          front += lCol * (0.35 + 0.65 * max(dot(viewNFront, lDir), 0.0));
+          back += lCol * (0.35 + 0.65 * max(dot(viewNBack, lDir), 0.0));
+        }
+      }
+      #pragma unroll_loop_end
+    #endif
+  }
+`;

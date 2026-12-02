@@ -89,8 +89,8 @@ export class HeroShowcase {
   private currentClip: ShowcaseClipId = 'idle';
   private autoCycle = true;
   /** Live (rendered) camera look and the goal it eases toward (UI presets, drag, wheel). */
-  private readonly look: CameraLook = { ...DEFAULT_LOOK };
-  private readonly goal: CameraLook = { ...DEFAULT_LOOK };
+  private readonly look: CameraLook = { ...HERO_CAMERA_PRESETS.orbit };
+  private readonly goal: CameraLook = { ...HERO_CAMERA_PRESETS.orbit };
   private autoOrbit = true;
   private activePreset: HeroCameraPreset | null = 'orbit';
   private manualStepMode = false;

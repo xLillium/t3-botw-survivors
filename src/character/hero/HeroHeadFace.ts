@@ -13,6 +13,7 @@ import {
 export interface HeroFaceMaterials {
   skinMat: THREE.MeshToonMaterial;
   faceSkinMat: THREE.MeshToonMaterial;
+  eyelidSkinMat: THREE.MeshToonMaterial;
   irisMat: THREE.MeshToonMaterial;
   scleraMat: THREE.MeshToonMaterial;
   lashMat: THREE.MeshToonMaterial;
@@ -69,30 +70,31 @@ export class HeroFaceController {
     this.eyePivotR.rotation.set(pitch, yaw, 0);
 
     // Upper eyelid physical blink rotation + subtle expression aperture
+    // Negative X rotation tilts +Z upward (open); positive tilts +Z downward (closed over iris!)
     const exprLidDrop =
       expression === 'fierce'
         ? 0.14
         : expression === 'determined'
-          ? 0.08
+          ? 0.07
           : expression === 'exhausted'
-            ? 0.24
+            ? 0.28
             : isWince
-              ? 0.95
+              ? 0.96
               : 0;
     const lidClose = Math.min(1, Math.max(blink, exprLidDrop));
-    const upperAngle = -0.34 + lidClose * 0.82;
+    const upperAngle = -0.54 + lidClose * 0.88;
     this.upperLidL.rotation.x = upperAngle;
     this.upperLidR.rotation.x = upperAngle;
 
-    // Lower eyelid gently rises on smiles and winces
+    // Lower eyelid gently rises on smiles, blinks, and winces
     const lowerRise =
       expression === 'triumphant' || expression === 'cheerful'
-        ? 0.08
+        ? 0.02
         : isWince
-          ? 0.26
-          : blink * 0.12;
-    this.lowerLidL.rotation.x = 0.26 - lowerRise;
-    this.lowerLidR.rotation.x = 0.26 - lowerRise;
+          ? 0.22
+          : blink * 0.14;
+    this.lowerLidL.rotation.x = 0.08 - lowerRise;
+    this.lowerLidR.rotation.x = 0.08 - lowerRise;
 
     // Squint chevrons appear only on hard wince impact
     this.winceSquintGroup.visible = isWince;
@@ -490,23 +492,22 @@ function createIrisCorneaGeometry(): THREE.BufferGeometry {
  */
 function createUpperEyelidGroup(
   side: -1 | 1,
-  skinMat: THREE.Material,
+  eyelidSkinMat: THREE.Material,
   lashMat: THREE.Material,
 ): THREE.Group {
   const pivot = new THREE.Group();
   tagDynamicUnbatched(pivot);
 
-  // Curved skin-toned eyelid hood covering upper hemisphere of the eyeball
-  const lidGeo = new THREE.SphereGeometry(0.0222, 18, 12, -Math.PI * 0.42, Math.PI * 0.84, 0.08, Math.PI * 0.47);
+  // SphereGeometry centers phi = +PI/2 directly on +Z (front of eyeball), so scaling (X, Y, Z)
+  // preserves exact horizontal/vertical/depth radii without needing rotateY!
+  const lidGeo = new THREE.SphereGeometry(0.0218, 18, 12, Math.PI * 0.08, Math.PI * 0.84, 0.06, Math.PI * 0.42);
   lidGeo.scale(1.16, 0.98, 0.88);
-  // Rotate so phi=0 faces +Z
-  lidGeo.rotateY(-Math.PI * 0.5);
-  const lidMesh = new THREE.Mesh(lidGeo, skinMat);
+  const lidMesh = new THREE.Mesh(lidGeo, eyelidSkinMat);
   lidMesh.castShadow = false;
   lidMesh.receiveShadow = false;
   pivot.add(lidMesh);
 
-  // Crisp sculpted 3D almond upper eyelash ribbon along the bottom edge of the upper lid
+  // Crisp sculpted 3D almond upper eyelash ribbon hugging the bottom rim (theta = 0.48*PI) of the upper lid
   const lashPts: THREE.Vector3[] = [];
   const segs = 10;
   for (let i = 0; i <= segs; i++) {
@@ -514,20 +515,19 @@ function createUpperEyelidGroup(
     const ux = side * (t * 2 - 1); // inner (-side) to outer (+side)
     const angle = ux * 0.88;
     const lx = Math.sin(angle) * 0.0252;
-    // Graceful almond lift slightly higher toward outer lash wing
-    const archY = Math.cos(ux * Math.PI * 0.5) * 0.0082 + (t - 0.5) * 0.0028 - 0.0014;
-    const lz = Math.cos(angle) * 0.0208;
+    // Slight almond arch right along the lid bottom rim so skin & lash travel as one unit during blink!
+    const archY = 0.0012 + Math.cos(ux * Math.PI * 0.5) * 0.0022 + (t - 0.5) * 0.0018;
+    const lz = Math.cos(angle) * 0.0198;
     lashPts.push(new THREE.Vector3(lx, archY, lz));
   }
   const lashCurve = new THREE.CatmullRomCurve3(lashPts);
-  const lashGeo = new THREE.TubeGeometry(lashCurve, 14, 0.0024, 6, false);
-  // Slightly thicken outer 60% of upper lash line for authentic BotW Link gaze
+  const lashGeo = new THREE.TubeGeometry(lashCurve, 14, 0.0023, 6, false);
   const lPos = lashGeo.attributes.position;
   const lNorm = lashGeo.attributes.normal;
   for (let i = 0; i < lPos.count; i++) {
     const x = lPos.getX(i);
     const outerT = smoothstep(-0.018, 0.018, x * side);
-    const boost = 0.0007 * outerT;
+    const boost = 0.0006 * outerT;
     lPos.setXYZ(
       i,
       lPos.getX(i) + lNorm.getX(i) * boost,
@@ -546,26 +546,26 @@ function createUpperEyelidGroup(
 
 function createLowerEyelidGroup(
   side: -1 | 1,
-  skinMat: THREE.Material,
+  eyelidSkinMat: THREE.Material,
   lashMat: THREE.Material,
 ): THREE.Group {
   const pivot = new THREE.Group();
   tagDynamicUnbatched(pivot);
 
-  const lidGeo = new THREE.SphereGeometry(0.0218, 16, 8, -Math.PI * 0.36, Math.PI * 0.72, Math.PI * 0.56, Math.PI * 0.32);
+  // Centered directly on +Z (phi = PI/2), wrapping lower rim cleanly over the sclera bottom
+  const lidGeo = new THREE.SphereGeometry(0.0214, 16, 8, Math.PI * 0.14, Math.PI * 0.72, Math.PI * 0.62, Math.PI * 0.28);
   lidGeo.scale(1.15, 0.96, 0.87);
-  lidGeo.rotateY(-Math.PI * 0.5);
-  const lidMesh = new THREE.Mesh(lidGeo, skinMat);
+  const lidMesh = new THREE.Mesh(lidGeo, eyelidSkinMat);
   lidMesh.castShadow = false;
   lidMesh.receiveShadow = false;
   pivot.add(lidMesh);
 
-  // Delicate thin lower lash accent
+  // Delicate thin lower lash accent along the top rim (theta = 0.62*PI) of the lower lid
   const pts: THREE.Vector3[] = [];
   for (let i = 0; i <= 6; i++) {
     const t = i / 6;
     const ux = side * (t * 2 - 1) * 0.72;
-    pts.push(new THREE.Vector3(Math.sin(ux) * 0.0242, -0.0068 + Math.abs(ux) * 0.0025, Math.cos(ux) * 0.0198));
+    pts.push(new THREE.Vector3(Math.sin(ux) * 0.0238, -0.0076 + Math.abs(ux) * 0.0018, Math.cos(ux) * 0.0186));
   }
   const lashMesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 10, 0.0009, 5, false), lashMat);
   lashMesh.castShadow = false;
@@ -609,15 +609,16 @@ function createMouthGroup(
   wince: THREE.Object3D;
 } {
   const root = new THREE.Group();
-  root.position.set(0, -0.002, 0.0806);
+  // Seated right on the sculpted lip crease outer contour (visible in front, flush in profile!)
+  root.position.set(0, -0.002, 0.0784);
   tagDynamicUnbatched(root);
 
   // 1. Neutral / Determined: crisp subtle closed-lip contour matching Link screenshots
   const neutralPts = [
-    new THREE.Vector3(-0.0125, 0.0002, -0.0042),
-    new THREE.Vector3(-0.0045, -0.0004, 0.0002),
-    new THREE.Vector3(0.0045, -0.0004, 0.0002),
-    new THREE.Vector3(0.0125, 0.0004, -0.0042),
+    new THREE.Vector3(-0.0125, 0.0002, -0.0046),
+    new THREE.Vector3(-0.0045, -0.0004, -0.0004),
+    new THREE.Vector3(0.0045, -0.0004, -0.0004),
+    new THREE.Vector3(0.0125, 0.0004, -0.0046),
   ];
   const neutral = new THREE.Mesh(
     new THREE.TubeGeometry(new THREE.CatmullRomCurve3(neutralPts), 12, 0.00095, 5, false),
@@ -627,10 +628,10 @@ function createMouthGroup(
 
   // 2. Cheerful / Victory Smile: sleek, understated Link heroic micro-smile (never cartoonish wide U!)
   const smilePts = [
-    new THREE.Vector3(-0.013, 0.0014, -0.0045),
-    new THREE.Vector3(-0.005, -0.0007, 0.0002),
-    new THREE.Vector3(0.005, -0.0007, 0.0002),
-    new THREE.Vector3(0.013, 0.0014, -0.0045),
+    new THREE.Vector3(-0.013, 0.0014, -0.0048),
+    new THREE.Vector3(-0.005, -0.0007, -0.0004),
+    new THREE.Vector3(0.005, -0.0007, -0.0004),
+    new THREE.Vector3(0.013, 0.0014, -0.0048),
   ];
   const smile = new THREE.Mesh(
     new THREE.TubeGeometry(new THREE.CatmullRomCurve3(smilePts), 12, 0.001, 5, false),
@@ -748,10 +749,10 @@ export function buildHeroHeadAndFace(
     eyePivot.add(iris);
     socket.add(eyePivot);
 
-    const upperLid = createUpperEyelidGroup(side, mats.faceSkinMat, mats.lashMat);
+    const upperLid = createUpperEyelidGroup(side, mats.eyelidSkinMat, mats.lashMat);
     socket.add(upperLid);
 
-    const lowerLid = createLowerEyelidGroup(side, mats.faceSkinMat, mats.lashMat);
+    const lowerLid = createLowerEyelidGroup(side, mats.eyelidSkinMat, mats.lashMat);
     socket.add(lowerLid);
 
     return { eyePivot, upperLid, lowerLid };

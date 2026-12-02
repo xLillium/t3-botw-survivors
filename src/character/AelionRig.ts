@@ -14,7 +14,6 @@ import {
   createScarfTexture,
   createTrousersTexture,
   createTunicTexture,
-  DynamicFaceCanvas,
   type HeroExpression,
 } from './HeroTextures';
 import { buildHeroBody } from './hero/HeroBody';
@@ -308,7 +307,6 @@ export interface AelionBones {
 export class AelionRig {
   readonly root: THREE.Group;
   readonly bones: AelionBones;
-  readonly faceCanvas: DynamicFaceCanvas;
   private readonly faceController: HeroFaceController;
 
   readonly scarfRibbonA: ContinuousScarfRibbon;
@@ -341,7 +339,6 @@ export class AelionRig {
     const trousersTex = createTrousersTexture();
     const bladeTex = createBladeTexture();
     const irisTex = createIrisTexture();
-    this.faceCanvas = new DynamicFaceCanvas();
     this.ownedTextures.push(
       tunicTex,
       leatherTex,
@@ -372,6 +369,17 @@ export class AelionRig {
       shadowTint: '#C96230',
       shadowTintStrength: 0.72,
       vertexColors: true,
+      soft: true,
+    });
+    // Dedicated un-skinned eyelid skin material (vertexColors: false prevents black lids & avoids program flips!)
+    const eyelidSkinMat = createBotwToonMaterial({
+      color: '#F0B886',
+      rimColor: '#FFF1C6',
+      rimStrength: 0.40,
+      rimPower: 2.1,
+      shadowTint: '#C96230',
+      shadowTintStrength: 0.72,
+      vertexColors: false,
       soft: true,
     });
     const irisMat = createBotwToonMaterial({
@@ -472,6 +480,15 @@ export class AelionRig {
       side: THREE.DoubleSide,
       vertexColors: true,
     });
+    // Dedicated un-skinned material for live Catmull-Rom scarf ribbons (avoids SkinnedMesh/Mesh program flips)
+    const scarfRibbonMat = createBotwToonMaterial({
+      color: '#FFFFFF',
+      map: scarfTex,
+      rimColor: '#B8CAD8',
+      rimStrength: 0.26,
+      side: THREE.DoubleSide,
+      vertexColors: false,
+    });
     const leatherMat = createBotwToonMaterial({
       color: '#E0C6B2',
       map: leatherTex,
@@ -522,6 +539,43 @@ export class AelionRig {
       rimStrength: 0.46,
     });
 
+    // Dedicated un-skinned materials for swordGroup (prevents missing-color black grip & SkinnedMesh program flips!)
+    const swordLeatherMat = createBotwToonMaterial({
+      color: '#E0C6B2',
+      map: leatherTex,
+      rimColor: '#F5D2A6',
+      rimStrength: 0.26,
+      shadowTint: '#4D2B19',
+      shadowTintStrength: 0.30,
+      vertexColors: false,
+    });
+    const swordDarkLeatherMat = createBotwToonMaterial({
+      color: '#342720',
+      rimColor: '#8B7062',
+      rimStrength: 0.16,
+      vertexColors: false,
+    });
+    const swordGoldMat = createBotwToonMaterial({
+      color: '#DCB04B',
+      rimColor: '#FFF5B8',
+      rimStrength: 0.46,
+    });
+    const swordGemMat = createBotwToonMaterial({
+      color: '#5DF7E8',
+      emissive: '#38E8D8',
+      emissiveIntensity: 0.95,
+      rimColor: '#D6FFFA',
+      rimStrength: 0.55,
+    });
+    const swordOutlineMat = createDistanceScaledOutlineMaterial({
+      color: '#2B221F',
+      width: 0.0048,
+      refDistance: 3.4,
+      minScale: 0.36,
+      maxScale: 2.30,
+      depthBias: 0.0009,
+    });
+
     this.compassCoreMat = createBotwToonMaterial({
       color: '#5DF7E8',
       emissive: '#38E8D8',
@@ -549,6 +603,7 @@ export class AelionRig {
     this.hitTintMaterials.push(
       skinMat,
       faceSkinMat,
+      eyelidSkinMat,
       hairMat,
       hairDarkMat,
       tunicMat,
@@ -557,12 +612,15 @@ export class AelionRig {
       chainmailMat,
       whiteTrimMat,
       scarfMat,
+      scarfRibbonMat,
       trousersMat,
       leatherMat,
       embossedLeatherMat,
       cuffMat,
       darkLeatherMat,
       gloveMat,
+      swordLeatherMat,
+      swordDarkLeatherMat,
     );
 
     // Clean, thinner, unbroken camera-distance-scaled BackSide ink outlines
@@ -681,6 +739,7 @@ export class AelionRig {
     const { earL, earR, faceController } = buildHeroHeadAndFace(spineUpper, neck, head, {
       skinMat,
       faceSkinMat,
+      eyelidSkinMat,
       irisMat,
       scleraMat,
       lashMat,
@@ -769,6 +828,11 @@ export class AelionRig {
         metalMat,
         goldMat,
         compassCoreMat: this.compassCoreMat,
+        swordLeatherMat,
+        swordDarkLeatherMat,
+        swordGoldMat,
+        swordGemMat,
+        swordOutlineMat,
         bladeMat: this.bladeMat,
         bladeGlowMat: this.bladeGlowMat,
         outlineDarkMat,
@@ -791,17 +855,17 @@ export class AelionRig {
 
     weaponSocketHand.add(swordGroup);
 
-    this.scarfRibbonA = new ContinuousScarfRibbon(scarfMat, 0.082, scarfTailA.length);
-    this.scarfRibbonB = new ContinuousScarfRibbon(scarfMat, 0.062, scarfTailB.length);
+    this.scarfRibbonA = new ContinuousScarfRibbon(scarfRibbonMat, 0.082, scarfTailA.length);
+    this.scarfRibbonB = new ContinuousScarfRibbon(scarfRibbonMat, 0.062, scarfTailB.length);
     this.root.add(this.scarfRibbonA.mesh);
     this.root.add(this.scarfRibbonB.mesh);
 
     // ==================== BATCHED SMOOTH-SKINNED MESH & DISTANCE-SCALED OUTLINES ====================
     // Attach smooth-normal distance-scaled outlines to un-skinned swordGroup & merge its static parts.
     swordGroup.updateMatrixWorld(true);
-    const swordOutlines: THREE.Mesh[] = [];
+    const swordOutlines: Array<{ parent: THREE.Object3D; hull: THREE.Mesh }> = [];
     swordGroup.traverse((node) => {
-      if (node instanceof THREE.Mesh && node.userData.outline) {
+      if (node instanceof THREE.Mesh && node.userData.outline && node.parent) {
         const spec = node.userData.outline as OutlineSpec;
         const hullGeo = computeSmoothOutlineNormals(node.geometry);
         const hull = new THREE.Mesh(hullGeo, spec.material);
@@ -811,10 +875,10 @@ export class AelionRig {
         hull.castShadow = false;
         hull.receiveShadow = false;
         hull.renderOrder = -1;
-        swordOutlines.push(hull);
+        swordOutlines.push({ parent: node.parent, hull });
       }
     });
-    for (const h of swordOutlines) swordGroup.add(h);
+    for (const { parent, hull } of swordOutlines) parent.add(hull);
     mergeBoneStaticMeshes(swordGroup);
 
     // Bake all articulated body meshes under bodyScale into batched SkinnedMeshes sharing ONE Skeleton,
@@ -1037,7 +1101,6 @@ export class AelionRig {
   }
 
   dispose(): void {
-    this.faceCanvas.dispose();
     this.scarfRibbonA.dispose();
     this.scarfRibbonB.dispose();
     this.bodySkeleton?.dispose();

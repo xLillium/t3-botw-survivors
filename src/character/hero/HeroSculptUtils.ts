@@ -7,11 +7,6 @@ import * as THREE from 'three';
  * multi-bone skin weights that batch directly into AelionRig's single Skeleton.
  */
 
-export interface SkinBindingData {
-  /** Maps local bone slot index (0..N-1) referenced by geometry skinIndex to rig bone Object3Ds. */
-  bones: THREE.Object3D[];
-}
-
 export interface OutlineSpec {
   material: THREE.Material;
 }

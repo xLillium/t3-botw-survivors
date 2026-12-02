@@ -15,6 +15,11 @@ export interface HeroClothingMaterials {
   metalMat: THREE.MeshToonMaterial;
   goldMat: THREE.MeshToonMaterial;
   compassCoreMat: THREE.MeshToonMaterial;
+  swordLeatherMat: THREE.MeshToonMaterial;
+  swordDarkLeatherMat: THREE.MeshToonMaterial;
+  swordGoldMat: THREE.MeshToonMaterial;
+  swordGemMat: THREE.MeshToonMaterial;
+  swordOutlineMat: THREE.Material;
   bladeMat: THREE.MeshToonMaterial;
   bladeGlowMat: THREE.MeshBasicMaterial;
   outlineDarkMat: THREE.Material;
@@ -326,11 +331,11 @@ function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddM
   piece('Back baldric', [[0.263, 4.22, 0.16], [0.196, 3.95, 0.13], [0.1, 3.46, 0.13],
     [-0.007, 2.91, 0.14], [-0.104, 2.31, 0.16], [-0.19, 1.47, 0.17]], m.leatherMat);
   for (const sign of [-1, 1]) {
-    const end = sign < 0 ? 0.126 : 0.12;
-    add(b.spineUpper, 'Shoulder return', sweep([[sign * end, 0.256, 0.055],
-      [sign * 0.134, 0.269, 0.034], [sign * 0.139, 0.275, 0],
-      [sign * 0.134, 0.267, -0.033], [sign * end, 0.251, -0.059]],
-    sign < 0 ? 0.032 : 0.048, 0.009, [0, 1, 0]), sign < 0 ? m.leatherMat : m.embossedLeatherMat);
+    const end = sign < 0 ? 0.114 : 0.110;
+    add(b.spineUpper, 'Shoulder return', sweep([[sign * end, 0.240, 0.052],
+      [sign * 0.124, 0.258, 0.032], [sign * 0.128, 0.264, 0],
+      [sign * 0.124, 0.256, -0.031], [sign * end, 0.238, -0.054]],
+    sign < 0 ? 0.030 : 0.044, 0.008, [0, 1, 0]), sign < 0 ? m.leatherMat : m.embossedLeatherMat);
   }
   for (const [a, y, twist, mat] of [
     [0.24, 0.132, -0.96, m.metalMat], [0.18, 0.039, 0.61, m.metalMat],
@@ -506,28 +511,33 @@ function makeBoot(shin: THREE.Group, foot: THREE.Group, side: number, m: HeroClo
 function makeBlade(m: HeroClothingMaterials, add: AddMesh) {
   const swordGroup = new THREE.Group();
   swordGroup.name = 'RunicWindBlade';
-  add(swordGroup, 'Bound grip', loft([[-0.11, 0.015, 0.015], [-0.105, 0.0165, 0.0165],
-    [0.085, 0.0165, 0.0165], [0.09, 0.015, 0.015]], 10), m.leatherMat);
+  const addSword = (name: string, geometry: THREE.BufferGeometry, material: THREE.Material, outlined = false) => {
+    const mesh = add(swordGroup, name, geometry, material, false);
+    if (outlined) tagOutline(mesh, m.swordOutlineMat);
+    return mesh;
+  };
+  addSword('Bound grip', loft([[-0.11, 0.015, 0.015], [-0.105, 0.0165, 0.0165],
+    [0.085, 0.0165, 0.0165], [0.09, 0.015, 0.015]], 10), m.swordLeatherMat);
   const lacing: Point[] = [];
   for (let i = 0; i <= 42; i++) {
     const a = i / 7 * tau;
     lacing.push([0.0165 * Math.sin(a), lerp(-0.104, 0.084, i / 42), 0.0165 * Math.cos(a)]);
   }
-  add(swordGroup, 'Spiral grip binding', sweep(lacing, 0.005, 0.003), m.darkLeatherMat);
-  add(swordGroup, 'Pommel socket', loft([[-0.134, 0.01, 0.011], [-0.122, 0.023, 0.023],
-    [-0.11, 0.019, 0.019], [-0.101, 0.018, 0.018]], 8), m.goldMat);
-  const pommel = add(swordGroup, 'Pommel crystal', new THREE.OctahedronGeometry(1), m.compassCoreMat);
+  addSword('Spiral grip binding', sweep(lacing, 0.005, 0.003), m.swordDarkLeatherMat);
+  addSword('Pommel socket', loft([[-0.134, 0.01, 0.011], [-0.122, 0.023, 0.023],
+    [-0.11, 0.019, 0.019], [-0.101, 0.018, 0.018]], 8), m.swordGoldMat);
+  const pommel = addSword('Pommel crystal', new THREE.OctahedronGeometry(1), m.swordGemMat);
   pommel.scale.set(0.018, 0.023, 0.018);
   pommel.position.y = -0.135;
-  add(swordGroup, 'Quillon block', loft([[0.085, 0.019, 0.019], [0.104, 0.034, 0.025],
-    [0.12, 0.047, 0.021], [0.149, 0.031, 0.014]], 8), m.goldMat, true);
+  addSword('Quillon block', loft([[0.085, 0.019, 0.019], [0.104, 0.034, 0.025],
+    [0.12, 0.047, 0.021], [0.149, 0.031, 0.014]], 8), m.swordGoldMat, true);
   for (const sign of [-1, 1]) {
     const wing = sweep([[sign * 0.018, 0.115, 0], [sign * 0.048, 0.113, 0],
       [sign * 0.083, 0.125, 0], [sign * 0.113, 0.15, 0], [sign * 0.122, 0.169, 0]],
     0.035, 0.022, [0, 0, 1], t => 1.05 - 0.98 * smoothstep(0.25, 1, t));
-    add(swordGroup, 'Swept guard wing', wing, m.goldMat, true);
+    addSword('Swept guard wing', wing, m.swordGoldMat, true);
   }
-  const jewel = add(swordGroup, 'Guard jewel', new THREE.OctahedronGeometry(1), m.compassCoreMat);
+  const jewel = addSword('Guard jewel', new THREE.OctahedronGeometry(1), m.swordGemMat);
   jewel.position.y = 0.12;
   jewel.scale.set(0.018, 0.023, 0.029);
   const base = 0.14, tip = base + 0.94;
@@ -545,14 +555,14 @@ function makeBlade(m: HeroClothingMaterials, add: AddMesh) {
   const facets = blade.toNonIndexed();
   blade.dispose();
   facets.computeVertexNormals();
-  add(swordGroup, 'Diamond steel', facets, m.bladeMat, true);
+  addSword('Diamond steel', facets, m.bladeMat, true);
   const aura = new THREE.PlaneGeometry(1, 1, 1, 4);
   const corners = aura.getAttribute('position');
   for (let i = 0; i < corners.count; i++) {
     const t = corners.getY(i) + 0.5;
     corners.setXY(i, corners.getX(i) * (0.132 - 0.125 * t * t), lerp(base, tip, t));
   }
-  const glow = add(swordGroup, 'Blade aura', aura, m.bladeGlowMat);
+  const glow = addSword('Blade aura', aura, m.bladeGlowMat);
   glow.castShadow = glow.receiveShadow = false;
   function marker(name: string, y: number) {
     const node = new THREE.Object3D();

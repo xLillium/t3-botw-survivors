@@ -18,8 +18,8 @@ export const TELEGRAPH_ZONE_COUNT = 8;
 // Linear RGB meadow palette shared identically between CPU grass root sampling
 // and GPU terrain shading so blade bases melt invisibly into the ground.
 export const DEEP_MEADOW_LINEAR = new THREE.Color(.070, .155, .069);
-export const MID_MEADOW_LINEAR = new THREE.Color(0.208, 0.264, 0.054);
-export const SUNLIT_MEADOW_LINEAR = new THREE.Color(.43, .46, .083);
+export const MID_MEADOW_LINEAR = new THREE.Color(.211, .238, .061);
+export const SUNLIT_MEADOW_LINEAR = new THREE.Color(.355, .35, .080);
 export const HIGHLAND_SAGE_LINEAR = new THREE.Color(0.168, 0.212, 0.086);
 export const PATH_EDGE_TINT_LINEAR = new THREE.Color(0.258, 0.194, 0.080);
 export const WORN_PATCH_TINT_LINEAR = new THREE.Color(0.228, 0.188, 0.076);
@@ -149,11 +149,13 @@ export function sampleWornPatchMask(x: number, z: number): number {
 export function samplePlazaMask(x: number, z: number): number {
   const r = Math.hypot(x, z);
   if (r > 11.6) return 0;
-  if (r < 8.1) return 1;
+  if (r < 5.8) return 1;
   const edgeNoise =
-    (valueNoise2D(x * 0.42 + 3.1, z * 0.42 - 2.4) - 0.5) * 1.15 +
+    (valueNoise2D(x * 0.42 + 3.1, z * 0.42 - 2.4) - 0.5) * 1.80 +
     (valueNoise2D(x * 1.15 - 5.2, z * 1.15 + 1.7) - 0.5) * 0.48;
-  const effectiveR = r + edgeNoise;
+  // Broad grass fingers follow pockets of windblown soil in the outer courses.
+  const drift = smoothstep(.34, .70, valueNoise2D(x * .24, z * .24 + 6.1));
+  const effectiveR = r + edgeNoise + 2.45 * drift;
   return 1 - smoothstep(9.05, 10.35, effectiveR);
 }
 
@@ -432,6 +434,11 @@ export const MEADOW_DIR_SHADOW_GLSL = /* glsl */ `
       #endif
     #endif
     return shadow;
+  }
+
+  // Skylight scattered into cast shadows, in linear RGB.
+  vec3 meadowShadowBounce(float visibility, float climax) {
+    return mix(vec3(.032,.050,.066), vec3(.022,.024,.054), climax) * (1.0 - visibility);
   }
 
   vec3 evalMeadowPointLights(vec3 viewN, vec3 albedo) {

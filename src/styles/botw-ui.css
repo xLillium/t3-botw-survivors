@@ -863,7 +863,15 @@ body[data-ws-ui-hidden='true'] #touch-controls {
 }
 
 .ws-level.is-bump {
-  animation: ws-bump 0.6s cubic-bezier(0.3, 1.6, 0.5, 1);
+  animation: ws-punch-badge 0.24s ease-out;
+}
+
+.ws-level strong {
+  transform-origin: left center;
+}
+
+.ws-level strong.is-punch {
+  animation: ws-punch 0.16s ease-out;
 }
 
 /* Clock & wave */
@@ -1051,6 +1059,12 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   font-size: 1rem;
   font-variant-numeric: tabular-nums lining-nums;
   text-align: right;
+  transform-origin: right center;
+}
+
+/* HUD counter punch: a crisp 160ms scale-down from 1.26 whenever a counter changes. */
+.ws-kills strong.is-punch {
+  animation: ws-punch 0.16s ease-out;
 }
 
 /* Round obsidian-gold controls: gold rim, inner hairline, cyan hover, pressed inset. */
@@ -1247,6 +1261,44 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   background-size: 40% 100%;
   background-repeat: no-repeat;
   animation: ws-xp-shimmer 2.6s linear infinite;
+}
+
+.ws-xp__flash {
+  position: absolute;
+  inset: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ws-xp__flash::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 0%,
+    rgba(159, 247, 236, 0.85) 38%,
+    rgba(255, 233, 160, 0.95) 55%,
+    transparent 78%
+  );
+  transform: translateX(-100%);
+}
+
+.ws-xp.is-xp-flash {
+  animation: ws-xp-glow 0.42s ease-out;
+}
+
+.ws-xp.is-xp-flash .ws-xp__flash {
+  animation: ws-xp-flash-fade 0.42s ease-out;
+}
+
+.ws-xp.is-xp-flash .ws-xp__flash::before {
+  animation: ws-xp-sweep 0.42s cubic-bezier(0.3, 0.1, 0.4, 1);
+}
+
+.ws-xp__fill.is-xp-gain {
+  animation: ws-xp-gain 0.32s ease-out;
 }
 
 .ws-xp__label {
@@ -2466,6 +2518,10 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   animation: ws-bump 0.5s ease-out;
 }
 
+.ws-pill.is-punch {
+  animation: ws-punch-badge 0.2s ease-out;
+}
+
 /* Shrine / Codex buttons on the run summary */
 .ws-btn--meta {
   min-width: 0;
@@ -2536,6 +2592,14 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   font-weight: 700;
   letter-spacing: 0.2em;
   text-transform: uppercase;
+}
+
+.ws-shrine__amount strong {
+  transform-origin: left center;
+}
+
+.ws-shrine__amount strong.is-punch {
+  animation: ws-punch 0.16s ease-out;
 }
 
 .ws-shrine__purse.is-spent .ws-shrine__amount strong {
@@ -3606,6 +3670,93 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   }
 }
 
+@keyframes ws-punch {
+  from {
+    transform: scale(1.26);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes ws-punch-badge {
+  0% {
+    transform: scale(1.18);
+    box-shadow: 0 0 16px rgba(229, 188, 94, 0.7);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ws-punch-calm {
+  0% {
+    filter: brightness(1.55);
+    text-shadow: 0 0 10px rgba(229, 188, 94, 0.8);
+  }
+  100% {
+    filter: none;
+  }
+}
+
+@keyframes ws-xp-glow {
+  0% {
+    box-shadow:
+      0 0 0 1px rgba(8, 12, 15, 0.45),
+      0 0 18px 3px rgba(255, 228, 140, 0.85),
+      0 0 26px 6px rgba(76, 232, 214, 0.55);
+    border-color: var(--ws-gold-bright);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(8, 12, 15, 0.45),
+      0 2px 10px rgba(0, 0, 0, 0.35);
+  }
+}
+
+@keyframes ws-xp-flash-fade {
+  0% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes ws-xp-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(110%);
+  }
+}
+
+@keyframes ws-xp-gain {
+  0% {
+    filter: brightness(1.28) saturate(1.1);
+    box-shadow: 0 0 14px rgba(159, 247, 236, 0.9);
+  }
+  100% {
+    filter: none;
+    box-shadow: 0 0 10px rgba(76, 232, 214, 0.7);
+  }
+}
+
+@keyframes ws-xp-calm {
+  0% {
+    opacity: 1;
+    filter: brightness(1.7);
+  }
+  100% {
+    opacity: 1;
+    filter: none;
+  }
+}
+
 @keyframes ws-xp-shimmer {
   from {
     background-position: -60% 0;
@@ -4406,5 +4557,47 @@ body[data-ws-ui-hidden='true'] #touch-controls {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* HUD counter punches + XP flash: calm opacity/glow versions instead of bouncy scale. */
+[data-ws-reduced-motion='true'] .ws-ui .ws-kills strong.is-punch,
+[data-ws-reduced-motion='true'] .ws-ui .ws-level strong.is-punch,
+[data-ws-reduced-motion='true'] .ws-ui .ws-shrine__amount strong.is-punch {
+  animation: ws-punch-calm 0.4s ease-out !important;
+}
+
+[data-ws-reduced-motion='true'] .ws-ui .ws-level.is-bump,
+[data-ws-reduced-motion='true'] .ws-ui .ws-pill.is-punch {
+  animation: ws-punch-calm 0.4s ease-out !important;
+}
+
+[data-ws-reduced-motion='true'] .ws-ui .ws-xp.is-xp-flash {
+  animation: ws-xp-calm 0.5s ease-out !important;
+}
+
+[data-ws-reduced-motion='true'] .ws-ui .ws-xp.is-xp-flash .ws-xp__flash,
+[data-ws-reduced-motion='true'] .ws-ui .ws-xp.is-xp-flash .ws-xp__flash::before,
+[data-ws-reduced-motion='true'] .ws-ui .ws-xp__fill.is-xp-gain {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-ui .ws-kills strong.is-punch,
+  .ws-ui .ws-level strong.is-punch,
+  .ws-ui .ws-shrine__amount strong.is-punch,
+  .ws-ui .ws-level.is-bump,
+  .ws-ui .ws-pill.is-punch {
+    animation: ws-punch-calm 0.4s ease-out !important;
+  }
+
+  .ws-ui .ws-xp.is-xp-flash {
+    animation: ws-xp-calm 0.5s ease-out !important;
+  }
+
+  .ws-ui .ws-xp.is-xp-flash .ws-xp__flash,
+  .ws-ui .ws-xp.is-xp-flash .ws-xp__flash::before,
+  .ws-ui .ws-xp__fill.is-xp-gain {
+    animation: none !important;
   }
 }

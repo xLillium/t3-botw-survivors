@@ -14,5 +14,16 @@ export default defineConfig({
   build: {
     sourcemap: true,
     chunkSizeWarningLimit: 900,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'three-vendor', test: /node_modules[\\/]three[\\/]/, priority: 20 },
+            { name: 'postprocessing-vendor', test: /node_modules[\\/](?:postprocessing|n8ao)[\\/]/, priority: 15 },
+            { name: 'debug-vendor', test: /node_modules[\\/]lil-gui[\\/]/, priority: 10 },
+          ],
+        },
+      },
+    },
   },
 });

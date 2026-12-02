@@ -382,7 +382,7 @@ test.describe('Mobile PWA, Landscape UX & Responsive UI', () => {
 
       // Stub requestFullscreen on <html> and fire a simulated beforeinstallprompt after load
       // on a return visit where installDismissed is already persisted.
-      await page.evaluate(() => {
+      const prevented = await page.evaluate(() => {
         const w = window as unknown as { __fsCalls: number; __promptCalls: number };
         w.__fsCalls = 0;
         w.__promptCalls = 0;
@@ -398,7 +398,9 @@ test.describe('Mobile PWA, Landscape UX & Responsive UI', () => {
         };
         ev.userChoice = Promise.resolve({ outcome: 'dismissed' });
         window.dispatchEvent(ev);
+        return ev.defaultPrevented;
       });
+      expect(prevented).toBe(true);
 
       const titleFsBtn = page.locator('.ws-title__link--device');
       await expect(titleFsBtn).toBeVisible();

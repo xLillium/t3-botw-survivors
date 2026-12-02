@@ -1,0 +1,1092 @@
+/* ---------------------------------------------------------------------
+   Title screen
+   --------------------------------------------------------------------- */
+
+.ws-title {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: calc(var(--sa-t) + 1.5vh) var(--sa-r) calc(var(--sa-b) + 2px) var(--sa-l);
+  text-align: center;
+}
+
+.ws-title__veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      180deg,
+      rgba(9, 13, 17, 0.5) 0%,
+      rgba(9, 13, 17, 0.14) 30%,
+      rgba(9, 13, 17, 0) 50%,
+      rgba(9, 13, 17, 0.12) 70%,
+      rgba(9, 13, 17, 0.55) 100%
+    ),
+    radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(9, 13, 17, 0.35) 100%);
+}
+
+.ws-title__head,
+.ws-title__actions,
+.ws-title__hints {
+  position: relative;
+}
+
+.ws-title__head {
+  animation: ws-rise 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.ws-title__crest {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 6px;
+  filter: drop-shadow(0 0 10px rgba(246, 220, 150, 0.55)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.45));
+  animation: ws-crest-breathe 6s ease-in-out infinite;
+}
+
+.ws-title__kicker {
+  color: var(--ws-ivory-dim);
+  font-family: var(--ws-display);
+  font-size: clamp(0.64rem, 1.1vw, 0.76rem);
+  font-style: italic;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
+}
+
+/* Luminous carved-ivory wordmark: ivory-to-gold fill, dark bevel, warm glow (all static). */
+.ws-title__name {
+  margin-top: 4px;
+  padding-left: 0.2em;
+  color: var(--ws-ivory);
+  background: linear-gradient(180deg, #fffbef 0%, #f8edcf 46%, #e9c77a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  font-family: var(--ws-display);
+  font-size: clamp(2.5rem, 8vw, 4.3rem);
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  line-height: 1;
+  filter: drop-shadow(0 2px 0 rgba(52, 37, 12, 0.55)) drop-shadow(0 0 18px rgba(229, 188, 94, 0.38))
+    drop-shadow(0 4px 14px rgba(0, 0, 0, 0.4));
+}
+
+.ws-title__head .ws-rule {
+  width: min(300px, 64vw);
+  margin: 9px auto 7px;
+}
+
+.ws-title__subtitle {
+  padding-left: 0.2em;
+  color: var(--ws-gold-bright);
+  font-family: var(--ws-display);
+  font-size: clamp(0.92rem, 2vw, 1.22rem);
+  font-style: italic;
+  letter-spacing: 0.22em;
+  text-shadow:
+    0 0 14px rgba(229, 188, 94, 0.35),
+    0 1px 8px rgba(0, 0, 0, 0.75);
+}
+
+.ws-title__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  margin-top: auto;
+  margin-bottom: 12px;
+  animation: ws-rise 1.1s 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* Secondary bar: one sleek strip of text links between fading gold hairlines. */
+.ws-title__meta {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px 22px;
+  background: var(--ws-strip);
+}
+
+.ws-title__meta::before,
+.ws-title__meta::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--ws-hairline);
+  opacity: 0.7;
+}
+
+.ws-title__meta::before {
+  top: 0;
+}
+
+.ws-title__meta::after {
+  bottom: 0;
+}
+
+.ws-title__link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 2px;
+  color: var(--ws-ivory-dim);
+  background: transparent;
+  font-family: var(--ws-display);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  transition:
+    color 0.2s ease,
+    text-shadow 0.2s ease;
+}
+
+.ws-title__link .ws-btn__glyph {
+  width: 20px;
+  height: 20px;
+  opacity: 0.85;
+  transition:
+    opacity 0.2s ease,
+    filter 0.2s ease,
+    transform 0.2s ease;
+}
+
+.ws-title__link:hover {
+  color: var(--ws-gold-bright);
+  text-shadow: 0 0 12px rgba(229, 188, 94, 0.45);
+}
+
+.ws-title__link:hover .ws-btn__glyph {
+  opacity: 1;
+  filter: drop-shadow(0 0 6px var(--ws-cyan-glow));
+  transform: translateY(-1px);
+}
+
+.ws-title__link:active {
+  color: var(--ws-cyan);
+}
+
+.ws-title__link .ws-pill {
+  position: absolute;
+  top: -7px;
+  right: 0;
+  min-height: 17px;
+  padding: 1px 6px 1px 4px;
+  font-size: 0.6rem;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.ws-title__link .ws-pill svg.ws-ic {
+  width: 11px;
+  height: 11px;
+}
+
+.ws-title__link .ws-pill--codex {
+  padding-left: 6px;
+}
+
+.ws-title__sep {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  background: var(--ws-gold);
+  transform: rotate(45deg);
+  opacity: 0.75;
+}
+
+.ws-title__hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 12px;
+  max-width: 100%;
+  color: var(--ws-ivory-faint);
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+  animation: ws-fade 1.2s 0.5s ease both;
+}
+
+.ws-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.ws-hint b {
+  color: var(--ws-ivory-faint);
+  font-weight: 400;
+}
+
+.ws-hint kbd {
+  font-size: 0.66rem;
+}
+
+.ws-hint svg.ws-ic {
+  width: 12px;
+  height: 12px;
+  margin-right: 2px;
+}
+
+.ws-hint-dot {
+  color: var(--ws-gold);
+}
+
+/* ---------------------------------------------------------------------
+   Active HUD
+   --------------------------------------------------------------------- */
+
+.ws-hud {
+  position: absolute;
+  inset: 0;
+}
+
+.ws-hud__top {
+  position: absolute;
+  top: var(--sa-t);
+  right: var(--sa-r);
+  left: var(--sa-l);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.ws-hud__tl {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-self: start;
+  min-width: 0;
+}
+
+.ws-hud__tc {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  justify-self: center;
+  min-width: 0;
+}
+
+.ws-hud__tr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: end;
+}
+
+/* Stamina wheel */
+.ws-stamina {
+  position: relative;
+  flex: none;
+  width: 50px;
+  height: 50px;
+  transition: opacity 0.6s ease;
+}
+
+.ws-stamina svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform: rotate(-90deg);
+}
+
+.ws-stamina__track {
+  fill: rgba(17, 23, 28, 0.55);
+  stroke: rgba(17, 23, 28, 0.7);
+  stroke-width: 6;
+}
+
+.ws-stamina__arc {
+  fill: none;
+  stroke: var(--ws-green);
+  stroke-width: 5;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 4px rgba(105, 224, 101, 0.75));
+  transition:
+    stroke-dashoffset 0.12s linear,
+    stroke 0.25s ease;
+}
+
+.ws-stamina__icon {
+  position: absolute;
+  inset: 15px;
+  opacity: 0.85;
+}
+
+.ws-stamina[data-state='full'] {
+  opacity: 0.78;
+}
+
+.ws-stamina[data-state='draining'] .ws-stamina__arc {
+  stroke: #8bf587;
+}
+
+.ws-stamina[data-state='recharging'] .ws-stamina__arc {
+  animation: ws-stamina-recharge 0.9s ease-in-out infinite;
+}
+
+.ws-stamina[data-state='exhausted'] .ws-stamina__arc {
+  stroke: var(--ws-amber);
+  filter: drop-shadow(0 0 5px rgba(242, 179, 61, 0.9));
+  animation: ws-stamina-flash 0.42s steps(2, jump-none) infinite;
+}
+
+.ws-stamina[data-state='exhausted'] .ws-stamina__icon {
+  opacity: 0.45;
+}
+
+/* Hearts */
+.ws-vitals {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ws-hearts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  max-width: calc(10 * 30px);
+}
+
+.ws-heart {
+  display: block;
+  width: 28px;
+  height: 28px;
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.45));
+  transform-origin: 50% 60%;
+}
+
+.ws-hearts.is-low .ws-heart[data-fill='full'],
+.ws-hearts.is-low .ws-heart[data-fill='half'] {
+  animation: ws-heart-low 1.1s ease-in-out infinite;
+  animation-delay: calc(var(--i, 0) * 40ms);
+}
+
+.ws-heart.is-hit {
+  animation: ws-heart-hit 0.42s ease-out;
+}
+
+.ws-heart.is-heal {
+  animation: ws-heart-heal 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+/* Level crest: beveled obsidian plaque with gold rim and diamond finials. */
+.ws-level {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  min-width: 62px;
+  margin-left: 6px;
+  padding: 2px 12px 3px;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 3px;
+  background: var(--ws-obsidian);
+  box-shadow:
+    inset 0 1px 0 rgba(245, 238, 219, 0.1),
+    0 2px 8px rgba(0, 0, 0, 0.35);
+  white-space: nowrap;
+}
+
+.ws-level::before,
+.ws-level::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--ws-gold);
+  background: #141b20;
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.ws-level::before {
+  left: -4px;
+}
+
+.ws-level::after {
+  right: -4px;
+}
+
+.ws-level span {
+  color: var(--ws-gold);
+  font-family: var(--ws-display);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.ws-level strong {
+  min-width: 2ch;
+  color: var(--ws-gold-bright);
+  font-family: var(--ws-display);
+  font-size: 0.96rem;
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: left;
+}
+
+.ws-level.is-bump {
+  animation: ws-punch-badge 0.24s ease-out;
+}
+
+.ws-level strong {
+  transform-origin: left center;
+}
+
+.ws-level strong.is-punch {
+  animation: ws-punch 0.16s ease-out;
+}
+
+/* Clock & wave */
+.ws-clock {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 220px;
+  padding: 2px 40px 6px;
+  background: var(--ws-strip);
+  text-align: center;
+}
+
+.ws-clock::after {
+  content: '';
+  position: absolute;
+  right: 18%;
+  bottom: 0;
+  left: 18%;
+  height: 1px;
+  background: var(--ws-hairline);
+}
+
+/* Fixed-width numerals: the strip never jitters as seconds tick (fits 99:59 and 100:00). */
+.ws-clock__time {
+  display: inline-block;
+  min-width: 5.6ch;
+  font-family: var(--ws-display);
+  font-size: 1.5rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+}
+
+.ws-clock__wave {
+  max-width: min(42vw, 420px);
+  overflow: hidden;
+  color: var(--ws-ivory-dim);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.ws-clock__wave.is-endless {
+  color: var(--ws-cyan);
+}
+
+/* Boss bar */
+/* Boss vitality: slim obsidian rail, ruby-to-amber fill, warm damage-lag bar,
+   quarter ticks and gold diamond endcaps. Sits under the timer strip, never over the hero. */
+.ws-boss {
+  width: min(480px, 40vw);
+  padding: 0 12px;
+  text-align: center;
+}
+
+.ws-boss.is-entering {
+  animation: ws-boss-in 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.ws-boss__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  margin-bottom: 4px;
+  color: #fff0e6;
+  font-family: var(--ws-display);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-shadow:
+    0 0 12px rgba(233, 75, 75, 0.6),
+    0 2px 6px rgba(0, 0, 0, 0.8);
+}
+
+.ws-boss__name::before,
+.ws-boss__name::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border: 1px solid var(--ws-gold-bright);
+  background: var(--ws-red);
+  transform: rotate(45deg);
+  box-shadow: 0 0 8px rgba(233, 75, 75, 0.85);
+}
+
+.ws-boss__bar {
+  position: relative;
+  height: 10px;
+  border: 1px solid rgba(229, 188, 94, 0.75);
+  border-radius: 1px;
+  background: linear-gradient(180deg, rgba(8, 10, 13, 0.92), rgba(24, 14, 16, 0.92));
+  box-shadow:
+    0 0 0 1px rgba(8, 10, 13, 0.7),
+    0 4px 16px rgba(0, 0, 0, 0.45),
+    0 0 18px rgba(233, 75, 75, 0.18);
+}
+
+/* Quarter ticks etched over the fill */
+.ws-boss__bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, transparent calc(25% - 0.5px), rgba(8, 10, 13, 0.7) calc(25% - 0.5px), rgba(8, 10, 13, 0.7) calc(25% + 0.5px), transparent calc(25% + 0.5px)),
+    linear-gradient(90deg, transparent calc(50% - 0.5px), rgba(8, 10, 13, 0.7) calc(50% - 0.5px), rgba(8, 10, 13, 0.7) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+    linear-gradient(90deg, transparent calc(75% - 0.5px), rgba(8, 10, 13, 0.7) calc(75% - 0.5px), rgba(8, 10, 13, 0.7) calc(75% + 0.5px), transparent calc(75% + 0.5px)),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0 1px, transparent 1px);
+}
+
+.ws-boss__lag,
+.ws-boss__fill {
+  position: absolute;
+  inset: 1px;
+  transform-origin: left center;
+}
+
+.ws-boss__lag {
+  background: linear-gradient(180deg, #fff1c9, #f2b33d);
+  opacity: 0.85;
+}
+
+.ws-boss__fill {
+  background: linear-gradient(90deg, var(--ws-ruby-deep) 0%, #c8283a 45%, #e94b4b 78%, #f2913d 100%);
+  box-shadow: 0 0 10px rgba(233, 75, 75, 0.55);
+  transition: transform 0.08s linear;
+}
+
+.ws-boss__cap {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--ws-gold-bright);
+  background: radial-gradient(circle, #f2913d 0 28%, var(--ws-ruby-deep) 30%);
+  box-shadow: 0 0 8px rgba(229, 188, 94, 0.55);
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.ws-boss__cap--l {
+  left: -7px;
+}
+
+.ws-boss__cap--r {
+  right: -7px;
+}
+
+/* Kills + icon buttons */
+.ws-kills {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 14px 0 11px;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 999px;
+  background: var(--ws-obsidian);
+  box-shadow:
+    inset 0 1px 0 rgba(245, 238, 219, 0.08),
+    0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.ws-kills svg.ws-ic {
+  width: 18px;
+  height: 18px;
+}
+
+/* formatCompact caps at 4 glyphs ("999k", "1.2M"): reserve them so the cluster never shifts. */
+.ws-kills strong {
+  min-width: 4ch;
+  font-family: var(--ws-display);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: right;
+  transform-origin: right center;
+}
+
+/* HUD counter punch: a crisp 160ms scale-down from 1.26 whenever a counter changes. */
+.ws-kills strong.is-punch {
+  animation: ws-punch 0.16s ease-out;
+}
+
+/* Round obsidian-gold controls: gold rim, inner hairline, cyan hover, pressed inset. */
+.ws-icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 10px;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 50%;
+  background: var(--ws-obsidian-round);
+  color: var(--ws-ivory);
+  box-shadow:
+    inset 0 0 0 3px rgba(10, 14, 18, 0.55),
+    inset 0 0 0 4px rgba(229, 188, 94, 0.16),
+    0 2px 8px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    transform 0.15s ease;
+}
+
+.ws-icon-btn:hover {
+  border-color: var(--ws-gold-bright);
+  box-shadow:
+    inset 0 0 0 3px rgba(10, 14, 18, 0.55),
+    inset 0 0 0 4px rgba(76, 232, 214, 0.35),
+    0 0 14px rgba(76, 232, 214, 0.35);
+}
+
+.ws-icon-btn:active {
+  transform: scale(0.92);
+  box-shadow:
+    inset 0 0 10px rgba(76, 232, 214, 0.45),
+    0 0 10px rgba(76, 232, 214, 0.3);
+}
+
+.ws-icon-btn.is-muted {
+  border-color: rgba(233, 75, 75, 0.7);
+  box-shadow:
+    inset 0 0 0 3px rgba(10, 14, 18, 0.55),
+    inset 0 0 0 4px rgba(233, 75, 75, 0.22),
+    0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+/* Event banner: a brief engraved strip stacked under the timer / boss bar in the
+   top-center column, so it can never cover the boss bar or the hero. */
+.ws-banner {
+  position: relative;
+  max-width: min(82vw, 460px);
+  opacity: 0;
+  transform: translateY(-6px);
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease;
+  text-align: center;
+  pointer-events: none;
+}
+
+.ws-banner.is-shown {
+  animation: ws-banner-in 0.35s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+.ws-banner__text {
+  position: relative;
+  display: block;
+  padding: 5px 34px 6px;
+  background: linear-gradient(90deg, transparent, rgba(12, 16, 20, 0.8) 16%, rgba(12, 16, 20, 0.8) 84%, transparent);
+  color: var(--ws-ivory);
+  font-family: var(--ws-display);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75);
+  overflow-wrap: anywhere;
+}
+
+.ws-banner__text::before,
+.ws-banner__text::after {
+  content: '';
+  position: absolute;
+  right: 10%;
+  left: 10%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--ws-banner-line, var(--ws-gold)), transparent);
+  opacity: 0.85;
+}
+
+.ws-banner__text::before {
+  top: 0;
+}
+
+.ws-banner__text::after {
+  bottom: 0;
+}
+
+.ws-banner[data-tone='danger'] {
+  --ws-banner-line: var(--ws-red);
+}
+
+.ws-banner[data-tone='danger'] .ws-banner__text {
+  color: #ffe1d6;
+  text-shadow:
+    0 0 16px rgba(233, 75, 75, 0.55),
+    0 2px 10px rgba(0, 0, 0, 0.6);
+}
+
+.ws-banner[data-tone='shrine'] {
+  --ws-banner-line: var(--ws-cyan);
+}
+
+.ws-banner[data-tone='shrine'] .ws-banner__text {
+  color: #dcfffa;
+  text-shadow:
+    0 0 16px rgba(76, 232, 214, 0.6),
+    0 2px 10px rgba(0, 0, 0, 0.6);
+}
+
+.ws-banner[data-tone='triumph'] .ws-banner__text {
+  color: var(--ws-gold-bright);
+}
+
+/* Bottom: XP + loadout dock */
+.ws-hud__bottom {
+  position: absolute;
+  bottom: var(--sa-b);
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(620px, calc(100vw - 2 * var(--ws-gutter)));
+  transform: translateX(-50%);
+}
+
+/* Spirit XP: razor-thin Sheikah rail with diamond tips (cyan origin, gold goal). */
+.ws-xp {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border: 1px solid rgba(229, 188, 94, 0.5);
+  border-radius: 1px;
+  background: rgba(8, 12, 15, 0.78);
+  box-shadow:
+    0 0 0 1px rgba(8, 12, 15, 0.45),
+    0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+.ws-xp::before,
+.ws-xp::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--ws-gold-bright);
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.ws-xp::before {
+  left: -6px;
+  background: var(--ws-cyan);
+  box-shadow: 0 0 8px var(--ws-cyan-glow);
+}
+
+.ws-xp::after {
+  right: -6px;
+  background: #141b20;
+}
+
+.ws-xp__fill {
+  position: absolute;
+  inset: 1px;
+  overflow: hidden;
+  background: linear-gradient(90deg, #1b8f86 0%, #34d3c3 55%, #9ff7ec 100%);
+  box-shadow: 0 0 10px rgba(76, 232, 214, 0.7);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.25s ease-out;
+}
+
+.ws-xp__fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: ws-xp-shimmer 2.6s linear infinite;
+}
+
+.ws-xp__flash {
+  position: absolute;
+  inset: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ws-xp__flash::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 0%,
+    rgba(159, 247, 236, 0.85) 38%,
+    rgba(255, 233, 160, 0.95) 55%,
+    transparent 78%
+  );
+  transform: translateX(-100%);
+}
+
+.ws-xp.is-xp-flash {
+  animation: ws-xp-glow 0.42s ease-out;
+}
+
+.ws-xp.is-xp-flash .ws-xp__flash {
+  animation: ws-xp-flash-fade 0.42s ease-out;
+}
+
+.ws-xp.is-xp-flash .ws-xp__flash::before {
+  animation: ws-xp-sweep 0.42s cubic-bezier(0.3, 0.1, 0.4, 1);
+}
+
+.ws-xp__fill.is-xp-gain {
+  animation: ws-xp-gain 0.32s ease-out;
+}
+
+.ws-xp__label {
+  position: absolute;
+  right: 6px;
+  bottom: calc(100% + 3px);
+  color: var(--ws-ivory-dim);
+  font-size: 0.62rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+
+/* Loadout dock: compact obsidian plate with a fading gold hairline crown. */
+.ws-dock {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 10px 16px;
+  max-width: 100%;
+  padding: 7px 18px 9px;
+  background: var(--ws-strip);
+}
+
+.ws-dock::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 12%;
+  left: 12%;
+  height: 1px;
+  background: var(--ws-hairline);
+  opacity: 0.6;
+}
+
+.ws-dock__weapons,
+.ws-dock__blessings {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+}
+
+.ws-dock__blessings {
+  position: relative;
+  gap: 5px;
+  padding-left: 16px;
+}
+
+.ws-dock__blessings::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  background: var(--ws-gold);
+  transform: translateY(-50%) rotate(45deg);
+  opacity: 0.8;
+}
+
+.ws-slot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 7px;
+  background: var(--ws-obsidian);
+  box-shadow:
+    inset 0 0 0 2px rgba(8, 12, 15, 0.5),
+    inset 0 1px 0 rgba(245, 238, 219, 0.1),
+    0 3px 12px rgba(0, 0, 0, 0.35);
+}
+
+.ws-slot--weapon {
+  width: 46px;
+  height: 46px;
+  margin-bottom: 4px;
+}
+
+.ws-slot--weapon .ws-slot__icon {
+  width: 31px;
+  height: 31px;
+}
+
+.ws-slot__cd {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(6, 9, 12, 0.56);
+  transform: scaleY(0);
+  transform-origin: bottom center;
+  pointer-events: none;
+}
+
+/* Evolved relic: gilded rim + Sheikah-cyan halo (the glow breathes on an
+   overlay's opacity so no box-shadow repaints every frame). */
+.ws-slot.is-evolved {
+  border-color: var(--ws-gold-bright);
+  background:
+    radial-gradient(circle at 50% 40%, rgba(76, 232, 214, 0.22), transparent 70%),
+    var(--ws-obsidian);
+  box-shadow:
+    inset 0 0 0 2px rgba(8, 12, 15, 0.5),
+    inset 0 0 0 3px rgba(76, 232, 214, 0.45),
+    0 0 0 1px rgba(229, 188, 94, 0.35),
+    0 3px 12px rgba(0, 0, 0, 0.35);
+}
+
+.ws-slot.is-evolved::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 12px rgba(76, 232, 214, 0.7),
+    0 0 20px rgba(229, 188, 94, 0.35);
+  animation: ws-evo-glow 2.4s ease-in-out infinite;
+}
+
+.ws-slot__evo {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  z-index: 1;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--ws-gold-bright);
+  background: radial-gradient(circle, #ffffff 0 22%, var(--ws-cyan) 26%);
+  transform: rotate(45deg);
+  box-shadow: 0 0 8px var(--ws-cyan-glow);
+}
+
+.ws-slot.is-new {
+  animation: ws-slot-new 0.7s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.ws-pips {
+  position: absolute;
+  bottom: -5px;
+  left: 50%;
+  display: flex;
+  gap: 2px;
+  transform: translateX(-50%);
+}
+
+.ws-pips i {
+  width: 5px;
+  height: 5px;
+  border: 1px solid rgba(10, 14, 18, 0.9);
+  background: rgba(245, 238, 219, 0.28);
+  transform: rotate(45deg);
+}
+
+.ws-pips i.on {
+  background: var(--ws-gold);
+  box-shadow: 0 0 4px rgba(229, 188, 94, 0.7);
+}
+
+.ws-slot.is-evolved .ws-pips i.on {
+  background: var(--ws-cyan);
+  box-shadow: 0 0 4px var(--ws-cyan-glow);
+}
+
+.ws-slot--blessing {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border-color: var(--ws-gold-hair);
+}
+
+.ws-slot--blessing .ws-slot__icon {
+  width: 24px;
+  height: 24px;
+}
+
+.ws-slot__lv {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 999px;
+  background: var(--ws-slate-deep);
+  color: var(--ws-gold-bright);
+  font-size: 0.6rem;
+  font-weight: 800;
+  line-height: 14px;
+  text-align: center;
+}
+
+.ws-ui[data-phase='levelup'] .ws-hud,
+.ws-ui[data-phase='paused'] .ws-hud {
+  filter: saturate(0.7);
+}
+

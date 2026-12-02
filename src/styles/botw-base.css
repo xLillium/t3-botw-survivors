@@ -1,0 +1,431 @@
+/* =====================================================================
+   WILDSONG: Echoes of the Ruins — HUD & menu stylesheet
+   Parchment ivory · weathered slate · antique gold · Sheikah-teal runes
+   ===================================================================== */
+
+.ws-ui {
+  --ws-ivory: #f5eedb;
+  --ws-ivory-dim: rgba(245, 238, 219, 0.74);
+  --ws-ivory-faint: rgba(245, 238, 219, 0.42);
+  --ws-slate: rgba(17, 23, 28, 0.82);
+  --ws-slate-soft: rgba(17, 23, 28, 0.58);
+  --ws-slate-deep: rgba(10, 14, 18, 0.92);
+  --ws-gold: #e5bc5e;
+  --ws-gold-bright: #f6dc96;
+  --ws-gold-deep: #b98a36;
+  --ws-gold-line: rgba(229, 188, 94, 0.55);
+  --ws-gold-hair: rgba(229, 188, 94, 0.22);
+  --ws-cyan: #4ce8d6;
+  --ws-cyan-glow: rgba(76, 232, 214, 0.5);
+  --ws-red: #e94b4b;
+  --ws-ruby-deep: #7d1622;
+  --ws-green: #69e065;
+  --ws-emerald: #79e0a0;
+  --ws-amber: #f2b33d;
+  /* Obsidian-slate surfaces: opaque enough to read over sunlit WebGL without backdrop blur */
+  --ws-obsidian: linear-gradient(180deg, rgba(27, 35, 41, 0.9), rgba(12, 17, 21, 0.92));
+  --ws-obsidian-round: radial-gradient(circle at 50% 30%, rgba(40, 51, 59, 0.94), rgba(12, 17, 21, 0.94) 72%);
+  --ws-strip: linear-gradient(90deg, transparent, rgba(12, 17, 21, 0.68) 20%, rgba(12, 17, 21, 0.68) 80%, transparent);
+  --ws-hairline: linear-gradient(90deg, transparent, rgba(229, 188, 94, 0.6) 25%, rgba(229, 188, 94, 0.6) 75%, transparent);
+  --ws-display: 'Cinzel', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif;
+  --ws-body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --ws-diamond: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M4 0L8 4L4 8L0 4Z' fill='%23E5BC5E'/%3E%3C/svg%3E");
+  --ws-gutter: 20px;
+  --sa-t: max(var(--ws-gutter), env(safe-area-inset-top));
+  --sa-r: max(var(--ws-gutter), env(safe-area-inset-right));
+  --sa-b: max(var(--ws-gutter), env(safe-area-inset-bottom));
+  --sa-l: max(var(--ws-gutter), env(safe-area-inset-left));
+
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  color: var(--ws-ivory);
+  font-family: var(--ws-body);
+  font-size: 16px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ws-ui *,
+.ws-ui *::before,
+.ws-ui *::after {
+  box-sizing: border-box;
+}
+
+.ws-ui.is-hidden {
+  display: none;
+}
+
+.ws-ui [hidden] {
+  display: none !important;
+}
+
+[data-ws-reduced-motion='true'] .ws-ui,
+[data-ws-reduced-motion='true'] .ws-ui *,
+[data-ws-reduced-motion='true'] #touch-controls,
+[data-ws-reduced-motion='true'] #touch-controls * {
+  transition: none !important;
+  animation: none !important;
+}
+
+[data-ws-reduced-motion='true'] .ws-banner.is-shown {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ws-ui h1,
+.ws-ui h2,
+.ws-ui h3,
+.ws-ui p,
+.ws-ui dl,
+.ws-ui dd,
+.ws-ui ol {
+  margin: 0;
+  padding: 0;
+}
+
+.ws-ui svg.ws-ic {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.ws-ui kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.7em;
+  height: 1.7em;
+  padding: 0 0.45em;
+  border: 1px solid rgba(245, 238, 219, 0.4);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: rgba(10, 14, 18, 0.55);
+  color: var(--ws-ivory);
+  font-family: var(--ws-body);
+  font-size: 0.7em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* 1 when on-screen touch controls are present (coarse pointer or host flag), else 0. */
+:root {
+  --ws-touch-on: 0;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --ws-touch-on: 1;
+  }
+}
+
+body[data-ws-touch='true'] {
+  --ws-touch-on: 1;
+}
+
+body[data-ws-touch='false'] {
+  --ws-touch-on: 0;
+}
+
+/* Touch controls only during live play. */
+body[data-ws-phase='title'] #touch-controls,
+body[data-ws-phase='levelup'] #touch-controls,
+body[data-ws-phase='paused'] #touch-controls,
+body[data-ws-phase='victory'] #touch-controls,
+body[data-ws-phase='gameover'] #touch-controls,
+body[data-ws-ui-hidden='true'] #touch-controls {
+  visibility: hidden !important;
+}
+
+/* ---------------------------------------------------------------------
+   Screen visibility driven by data-phase
+   --------------------------------------------------------------------- */
+
+.ws-screen,
+.ws-hud {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.32s ease,
+    visibility 0s linear 0.32s;
+}
+
+.ws-ui[data-phase='title'] .ws-title,
+.ws-ui[data-phase='playing'] .ws-hud,
+.ws-ui[data-phase='levelup'] .ws-hud,
+.ws-ui[data-phase='paused'] .ws-hud,
+.ws-ui[data-phase='levelup'] .ws-levelup,
+.ws-ui[data-phase='paused'] .ws-pause,
+.ws-ui[data-phase='victory'] .ws-end,
+.ws-ui[data-phase='gameover'] .ws-end {
+  opacity: 1;
+  visibility: visible;
+  transition:
+    opacity 0.32s ease,
+    visibility 0s linear 0s;
+}
+
+/* Title and HUD wrappers stay click-through (their controls opt in); true dialogs
+   capture the pointer so taps never fall through to the canvas. */
+.ws-ui[data-phase='levelup'] .ws-levelup,
+.ws-ui[data-phase='paused'] .ws-pause,
+.ws-ui[data-phase='victory'] .ws-end,
+.ws-ui[data-phase='gameover'] .ws-end {
+  pointer-events: auto;
+}
+
+/* ---------------------------------------------------------------------
+   Shared ornaments: rules, panels, buttons
+   --------------------------------------------------------------------- */
+
+.ws-rule {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: min(340px, 72vw);
+  margin: 10px auto;
+}
+
+.ws-rule span {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--ws-gold) 70%, var(--ws-gold));
+}
+
+.ws-rule span:last-child {
+  background: linear-gradient(270deg, transparent, var(--ws-gold) 70%, var(--ws-gold));
+}
+
+.ws-rule i {
+  width: 9px;
+  height: 9px;
+  transform: rotate(45deg);
+  border: 1px solid var(--ws-gold);
+  background: rgba(76, 232, 214, 0.85);
+  box-shadow: 0 0 10px var(--ws-cyan-glow);
+}
+
+.ws-rule--small {
+  width: min(220px, 60vw);
+  margin: 0 auto 8px;
+}
+
+.ws-panel {
+  position: relative;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 6px;
+  background:
+    radial-gradient(120% 70% at 50% 0%, rgba(76, 232, 214, 0.07), transparent 60%),
+    linear-gradient(180deg, rgba(26, 34, 40, 0.97), rgba(13, 18, 22, 0.97));
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(245, 238, 219, 0.08);
+}
+
+/* Diamond filigree corners */
+.ws-panel::before {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  pointer-events: none;
+  background:
+    var(--ws-diamond) left top / 10px 10px no-repeat,
+    var(--ws-diamond) right top / 10px 10px no-repeat,
+    var(--ws-diamond) left bottom / 10px 10px no-repeat,
+    var(--ws-diamond) right bottom / 10px 10px no-repeat;
+}
+
+/* Inner hairline */
+.ws-panel::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  pointer-events: none;
+  border: 1px solid var(--ws-gold-hair);
+  border-radius: 3px;
+}
+
+.ws-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 240px;
+  min-height: 48px;
+  padding: 11px 28px;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 3px;
+  color: var(--ws-ivory);
+  background: var(--ws-obsidian);
+  font-family: var(--ws-display);
+  font-size: 0.98rem;
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  line-height: 1.1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  transition:
+    transform 0.18s ease,
+    box-shadow 0.22s ease,
+    border-color 0.22s ease,
+    background 0.22s ease,
+    color 0.22s ease;
+}
+
+.ws-btn::before,
+.ws-btn::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--ws-gold);
+  background: rgba(17, 23, 28, 0.9);
+  transform: translateY(-50%) rotate(45deg);
+  transition: background 0.22s ease, box-shadow 0.22s ease;
+}
+
+.ws-btn::before {
+  left: -5px;
+}
+
+.ws-btn::after {
+  right: -5px;
+}
+
+.ws-btn > svg.ws-ic {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.ws-btn kbd {
+  margin-left: 4px;
+  font-size: 0.62rem;
+}
+
+.ws-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--ws-gold);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.3),
+    0 0 18px rgba(76, 232, 214, 0.22);
+}
+
+.ws-btn:hover::before,
+.ws-btn:hover::after {
+  background: var(--ws-cyan);
+  box-shadow: 0 0 8px var(--ws-cyan-glow);
+}
+
+.ws-btn:active {
+  transform: translateY(1px) scale(0.99);
+}
+
+.ws-btn:focus-visible,
+.ws-icon-btn:focus-visible,
+.ws-title__link:focus-visible,
+.ws-card:focus-visible {
+  outline: 2px solid var(--ws-cyan);
+  outline-offset: 3px;
+}
+
+.ws-btn--primary {
+  color: #22190a;
+  border-color: #f8e4ad;
+  background: linear-gradient(180deg, #f6dc96 0%, #e5bc5e 52%, #c79a40 100%);
+  box-shadow:
+    0 8px 26px rgba(229, 188, 94, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    inset 0 -2px 0 rgba(120, 82, 22, 0.35);
+  text-shadow: 0 1px 0 rgba(255, 246, 214, 0.55);
+}
+
+.ws-btn--primary kbd {
+  border-color: rgba(34, 25, 10, 0.4);
+  background: rgba(34, 25, 10, 0.12);
+  color: #22190a;
+}
+
+.ws-btn--primary::before,
+.ws-btn--primary::after {
+  background: var(--ws-gold-bright);
+  border-color: #fff3cf;
+}
+
+.ws-btn--primary:hover {
+  border-color: #fff3cf;
+  box-shadow:
+    0 10px 30px rgba(229, 188, 94, 0.45),
+    0 0 22px rgba(246, 220, 150, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+.ws-btn--ghost:hover {
+  background: linear-gradient(180deg, rgba(36, 46, 53, 0.94), rgba(16, 22, 27, 0.94));
+}
+
+/* Gilded crest CTA: gold plate inside a dark gap and an outer gold hairline,
+   with the diamond finials riding on that outer line. */
+.ws-btn--crest {
+  min-width: 288px;
+  min-height: 54px;
+  padding: 12px 34px;
+  font-size: 1.02rem;
+  letter-spacing: 0.18em;
+  box-shadow:
+    0 0 0 3px rgba(12, 16, 20, 0.62),
+    0 0 0 4px rgba(246, 220, 150, 0.62),
+    0 12px 30px rgba(0, 0, 0, 0.32),
+    0 0 26px rgba(229, 188, 94, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    inset 0 -2px 0 rgba(120, 82, 22, 0.4);
+}
+
+.ws-btn--crest::before {
+  left: -9px;
+}
+
+.ws-btn--crest::after {
+  right: -9px;
+}
+
+.ws-btn--crest:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 3px rgba(12, 16, 20, 0.62),
+    0 0 0 4px rgba(255, 243, 207, 0.9),
+    0 14px 34px rgba(0, 0, 0, 0.34),
+    0 0 34px rgba(246, 220, 150, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    inset 0 -2px 0 rgba(120, 82, 22, 0.4);
+}
+
+.ws-btn--crest:active {
+  transform: translateY(1px) scale(0.985);
+  box-shadow:
+    0 0 0 3px rgba(12, 16, 20, 0.62),
+    0 0 0 4px rgba(246, 220, 150, 0.7),
+    0 4px 14px rgba(0, 0, 0, 0.3),
+    inset 0 2px 6px rgba(120, 82, 22, 0.45);
+}
+
+.ws-btn--crest:focus-visible {
+  outline-offset: 7px;
+}
+

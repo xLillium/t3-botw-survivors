@@ -15,17 +15,26 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
-  webServer: {
-    command: 'npm run dev',
-    url: 'http://127.0.0.1:5188',
-    // Reuse a dev server that is already running for the canvas inspector;
-    // CI always starts a fresh one.
-    reuseExistingServer: !process.env.CI,
-    timeout: 20_000,
-  },
+  webServer: [
+    {
+      command: 'npm run dev',
+      url: 'http://127.0.0.1:5188',
+      // Reuse a dev server that is already running for the canvas inspector;
+      // CI always starts a fresh one.
+      reuseExistingServer: !process.env.CI,
+      timeout: 20_000,
+    },
+    {
+      command: 'npm run build && npm run preview',
+      url: 'http://127.0.0.1:4188',
+      reuseExistingServer: !process.env.CI,
+      timeout: 45_000,
+    },
+  ],
   projects: [
     {
       name: 'desktop-chrome',
+      testIgnore: [/pwa-offline\.spec\.ts/],
       use: {
         ...devices['Desktop Chrome'],
         // devices['Desktop Chrome'] sets no channel, so Playwright launches the
@@ -42,10 +51,24 @@ export default defineConfig({
       // own browser download and renders headless without the GPU. Confirm
       // Safari-specific behavior on a real device.
       name: 'mobile-chrome',
+      testMatch: /visual\.spec\.ts/,
       use: {
         ...devices['iPhone 13'],
         defaultBrowserType: 'chromium',
         channel: 'chromium',
+      },
+    },
+    {
+      // Production bundle served via `vite preview` (import.meta.env.PROD === true)
+      // to verify automatic service worker registration, code-split precaching,
+      // and cold offline launch at the manifest's `/?source=pwa` start_url.
+      name: 'pwa-preview',
+      testMatch: /pwa-offline\.spec\.ts/,
+      use: {
+        ...devices['Desktop Chrome'],
+        channel: 'chromium',
+        baseURL: 'http://127.0.0.1:4188',
+        viewport: { width: 1280, height: 720 },
       },
     },
   ],

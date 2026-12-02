@@ -28,17 +28,17 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   // Paint in world metres with positive Z pointing down the canvas.
   const pxPerMeter = size / 128;
 
-  // 1. Base BotW Ranch Ruins meadow gradient (warm yellow-green + ochre, mid-low saturation)
+  // 1. Base BotW painterly meadow undertone (warm yellow-green + olive, mid-low saturation)
   const baseGrad = ctx.createRadialGradient(cx, cy, 40, cx, cy, size * 0.5);
-  baseGrad.addColorStop(0.0, '#9a964c');
-  baseGrad.addColorStop(0.38, '#8d8c45');
-  baseGrad.addColorStop(0.68, '#7e8141');
-  baseGrad.addColorStop(0.84, '#87764e');
-  baseGrad.addColorStop(1.0, '#6a624c');
+  baseGrad.addColorStop(0.0, '#8d9646');
+  baseGrad.addColorStop(0.38, '#7e8a40');
+  baseGrad.addColorStop(0.68, '#6f7c3c');
+  baseGrad.addColorStop(0.84, '#797149');
+  baseGrad.addColorStop(1.0, '#625e49');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, size, size);
 
-  // 2. Dappled sunlit yellow-green glades & warm ochre earth patches (calm mid-low saturation)
+  // 2. Soft painterly glade & earth mottling (subtle canvas variation beneath GLSL meadow shader)
   for (let i = 0; i < 420; i++) {
     const angle = rng() * Math.PI * 2;
     const distM = 9 + rng() * 42;
@@ -49,17 +49,17 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
 
     const patchGrad = ctx.createRadialGradient(x, y, 0, x, y, r);
     if (roll > 0.56) {
-      patchGrad.addColorStop(0, 'rgba(174, 165, 76, 0.24)');
-      patchGrad.addColorStop(0.6, 'rgba(156, 148, 72, 0.12)');
-      patchGrad.addColorStop(1, 'rgba(156, 148, 72, 0)');
+      patchGrad.addColorStop(0, 'rgba(166, 168, 72, 0.24)');
+      patchGrad.addColorStop(0.6, 'rgba(148, 152, 68, 0.12)');
+      patchGrad.addColorStop(1, 'rgba(148, 152, 68, 0)');
     } else if (roll > 0.24) {
-      patchGrad.addColorStop(0, 'rgba(152, 120, 74, 0.26)');
-      patchGrad.addColorStop(0.6, 'rgba(142, 114, 70, 0.12)');
-      patchGrad.addColorStop(1, 'rgba(142, 114, 70, 0)');
+      patchGrad.addColorStop(0, 'rgba(138, 118, 68, 0.22)');
+      patchGrad.addColorStop(0.6, 'rgba(132, 112, 66, 0.10)');
+      patchGrad.addColorStop(1, 'rgba(132, 112, 66, 0)');
     } else {
-      patchGrad.addColorStop(0, 'rgba(104, 112, 54, 0.22)');
-      patchGrad.addColorStop(0.65, 'rgba(108, 114, 58, 0.10)');
-      patchGrad.addColorStop(1, 'rgba(108, 114, 58, 0)');
+      patchGrad.addColorStop(0, 'rgba(84, 108, 44, 0.26)');
+      patchGrad.addColorStop(0.65, 'rgba(92, 112, 48, 0.12)');
+      patchGrad.addColorStop(1, 'rgba(92, 112, 48, 0)');
     }
     ctx.fillStyle = patchGrad;
     ctx.beginPath();
@@ -70,13 +70,13 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   // 3. Soft painterly meadow brushstrokes (low contrast so hero & enemies dominate readability)
   ctx.lineCap = 'round';
   const strokePalette = [
-    'rgba(172, 162, 78, 0.20)',
-    'rgba(148, 142, 72, 0.22)',
-    'rgba(122, 122, 62, 0.20)',
-    'rgba(162, 132, 82, 0.18)',
-    'rgba(112, 114, 58, 0.18)',
+    'rgba(162, 166, 74, 0.22)',
+    'rgba(136, 146, 66, 0.24)',
+    'rgba(104, 120, 52, 0.22)',
+    'rgba(148, 130, 74, 0.18)',
+    'rgba(92, 110, 48, 0.20)',
   ];
-  for (let i = 0; i < 2800; i++) {
+  for (let i = 0; i < 3000; i++) {
     const distM = 8.5 + Math.sqrt(rng()) * 41.0;
     const theta = rng() * Math.PI * 2;
     const x = cx + Math.cos(theta) * distM * pxPerMeter;
@@ -97,7 +97,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // A continuous broken-edged ribbon with dry wheel tracks and exposed aggregate.
+  // 4. Subtle dry wheel-track aggregate hints along radial trails (main ochre path & watercolor edge live in GLSL)
   for (const direction of MEADOW_TRAILS) {
     ctx.save();
     ctx.translate(cx, cy);
@@ -105,9 +105,9 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
     const trail = new Path2D();
     for (const side of [-1, 1]) {
       for (let i = 0; i <= 88; i++) {
-        const r = 9 + (side < 0 ? i : 88 - i) * 0.42;
+        const r = 9.4 + (side < 0 ? i : 88 - i) * 0.42;
         const a = meadowTrailAngle(direction, r);
-        const w = side * (1.72 + 0.38 * Math.sin(r * 0.53 + direction) + rng() * 0.44);
+        const w = side * (1.72 + 0.34 * Math.sin(r * 0.53 + direction) + rng() * 0.38);
         const x = Math.cos(a) * r - Math.sin(a) * w;
         const z = Math.sin(a) * r + Math.cos(a) * w;
         if (side < 0 && i === 0) trail.moveTo(x, z);
@@ -115,19 +115,19 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
       }
     }
     trail.closePath();
-    ctx.fillStyle = 'rgba(161,133,89,0.51)';
+    ctx.fillStyle = 'rgba(156,126,78,0.34)';
     ctx.fill(trail);
     ctx.clip(trail);
-    for (let i = 0; i < 1450; i++) {
-      const r = 9 + rng() * 38;
+    for (let i = 0; i < 1200; i++) {
+      const r = 9.4 + rng() * 38;
       const a = meadowTrailAngle(direction, r);
-      const offset = (rng() - 0.5) * 5;
+      const offset = (rng() - 0.5) * 4.6;
       const x = r * Math.cos(a) - offset * Math.sin(a);
       const z = r * Math.sin(a) + offset * Math.cos(a);
-      const rut = Math.abs(Math.abs(offset) - 0.72) < 0.28;
-      ctx.strokeStyle = rut ? 'rgba(196,162,112,.40)' : i % 3 ? 'rgba(113,94,63,.19)' : 'rgba(193,175,134,.40)';
-      const len = 0.08 + rng() * (rut ? 1.15 : 0.48);
-      ctx.lineWidth = 0.024 + rng() * 0.105;
+      const rut = Math.abs(Math.abs(offset) - 0.70) < 0.26;
+      ctx.strokeStyle = rut ? 'rgba(188,152,98,.36)' : i % 3 ? 'rgba(110,88,58,.20)' : 'rgba(182,162,118,.34)';
+      const len = 0.08 + rng() * (rut ? 1.1 : 0.45);
+      ctx.lineWidth = 0.024 + rng() * 0.095;
       ctx.beginPath();
       ctx.moveTo(x, z);
       ctx.lineTo(x + Math.cos(a + 0.19) * len, z + Math.sin(a + 0.19) * len);
@@ -175,41 +175,43 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
     ctx.restore();
   }
 
-  // 6. Central Ancient Sun Dial Mosaic Plaza (radius ~10.6m at origin)
+  // 6. Central Ancient Sun Dial Mosaic Plaza (radius ~10.1m at origin, overgrown mossy rim & joints)
   const plazaR = 10.6 * pxPerMeter;
 
-  // Soft grass-to-stone transition halo (warm weathered sandstone/ochre)
-  const plazaEdge = ctx.createRadialGradient(cx, cy, plazaR * 0.84, cx, cy, plazaR * 1.18);
-  plazaEdge.addColorStop(0.0, 'rgba(176, 156, 118, 0.96)');
-  plazaEdge.addColorStop(0.65, 'rgba(156, 134, 96, 0.70)');
-  plazaEdge.addColorStop(1.0, 'rgba(144, 136, 78, 0.0)');
+  // Soft mossy-earth & grass-to-stone transition halo (blends organically into meadow instead of hard ring)
+  const plazaEdge = ctx.createRadialGradient(cx, cy, plazaR * 0.78, cx, cy, plazaR * 1.16);
+  plazaEdge.addColorStop(0.0, 'rgba(136, 134, 96, 0.88)');
+  plazaEdge.addColorStop(0.55, 'rgba(116, 122, 68, 0.54)');
+  plazaEdge.addColorStop(1.0, 'rgba(112, 124, 58, 0.0)');
   ctx.fillStyle = plazaEdge;
   ctx.beginPath();
-  ctx.arc(cx, cy, plazaR * 1.18, 0, Math.PI * 2);
+  ctx.arc(cx, cy, plazaR * 1.16, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(pxPerMeter, pxPerMeter);
-  ctx.fillStyle = '#7d7962';
+  // Mossy dark-earth mortar bed underneath stone slabs so cracks read as soil & moss
+  ctx.fillStyle = '#5c6642';
   ctx.beginPath();
-  ctx.arc(0, 0, 10.1, 0, Math.PI * 2);
+  ctx.arc(0, 0, 10.12, 0, Math.PI * 2);
   ctx.fill();
 
   // Stagger the joints by course. Each stone gets a shallow sunward bevel,
-  // mineral strokes, occasional hairline fissures and lichen following its edge.
+  // mineral strokes, occasional hairline fissures and creeping moss/lichen along outer joints.
   const courses = [0.02, 1.92, 3.08, 4.55, 6.05, 7.68, 9.24, 10.12];
   const blocks = [6, 12, 16, 20, 24, 28, 32];
-  const stone = ['#b2a689', '#b9ab8e', '#afa385', '#b6a98a', '#bcb095', '#b4aa90'];
+  const stone = ['#aea286', '#b5a88b', '#a89d81', '#b2a588', '#b7ac91', '#afa489'];
   for (let row = 0; row < blocks.length; row++) {
     const n = blocks[row];
     const step = Math.PI * 2 / n;
     for (let i = 0; i < n; i++) {
       const a = (i + (row % 2) * 0.48) * step + 0.073 * row;
       const mid = a + step * 0.5;
-      const r0 = courses[row] + 0.022;
-      const r1 = courses[row + 1] - 0.023 - (row === 6 ? rng() * 0.13 : 0);
-      const gap = 0.022 / ((r0 + r1) * 0.5);
+      const r0 = courses[row] + (row >= 4 ? 0.032 : 0.024);
+      const outerChip = row === 6 ? rng() * 0.24 : row === 5 ? rng() * 0.08 : 0;
+      const r1 = courses[row + 1] - (row >= 4 ? 0.032 : 0.024) - outerChip;
+      const gap = (row >= 4 ? 0.032 : 0.024) / ((r0 + r1) * 0.5);
       const slab = new Path2D();
       slab.arc(0, 0, r1, a + gap, a + step - gap);
       slab.arc(0, 0, r0, a + step - gap, a + gap, true);
@@ -220,48 +222,67 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
       ctx.fill(slab);
       ctx.save();
       ctx.translate(0.048, 0.065);
-      ctx.strokeStyle = 'rgba(236,221,186,.8)';
-      ctx.lineWidth = 0.09;
+      ctx.strokeStyle = 'rgba(232,217,182,.72)';
+      ctx.lineWidth = 0.085;
       ctx.stroke(slab);
       ctx.restore();
-      ctx.strokeStyle = 'rgba(96,85,65,.48)';
-      ctx.lineWidth = 0.055;
+      ctx.strokeStyle = 'rgba(84,78,56,.52)';
+      ctx.lineWidth = 0.06;
       ctx.stroke(slab);
-      for (let j = 0; j < 46; j++) {
+      for (let j = 0; j < 42; j++) {
         const rad = r0 + rng() * (r1 - r0);
         const ang = a + rng() * step;
         const x = rad * Math.cos(ang), z = rad * Math.sin(ang);
-        ctx.strokeStyle = j % 3 ? 'rgba(233,219,182,.24)' : 'rgba(120,115,91,.31)';
+        ctx.strokeStyle = j % 3 ? 'rgba(229,215,178,.22)' : 'rgba(116,112,86,.30)';
         ctx.lineWidth = 0.015 + rng() * 0.05;
         ctx.beginPath();
         ctx.moveTo(x, z);
         ctx.lineTo(x + 0.04 + rng() * 0.45, z - rng() * 0.10);
         ctx.stroke();
       }
-      if (rng() < 0.2) {
+      if (rng() < (row >= 4 ? 0.34 : 0.18)) {
         ctx.save();
         ctx.rotate(mid);
         ctx.beginPath();
         ctx.moveTo(r1, 0);
         ctx.lineTo(r1 - 0.22, -0.07);
         ctx.lineTo(r1 - 0.36, -0.05);
-        ctx.lineTo(r1 - 0.49, -0.19);
-        ctx.lineWidth = 0.026;
-        ctx.strokeStyle = '#8e8974';
+        ctx.lineTo(r1 - 0.52, -0.19);
+        ctx.lineWidth = 0.032;
+        ctx.strokeStyle = row >= 4 ? '#687444' : '#85826c';
         ctx.stroke();
         ctx.restore();
       }
-      if (row > 2 && rng() < (row === 6 ? 0.72 : 0.20)) {
-        const start = mid - rng() * step * 0.4;
-        for (let j = 0; j < 38; j++) {
-          const ang = start + rng() * step * 0.36;
-          const rad = r1 - rng() * rng() * 0.21;
-          ctx.fillStyle = j % 4 ? 'rgba(111,118,74,.68)' : 'rgba(152,149,91,.65)';
-          ctx.fillRect(Math.cos(ang) * rad, Math.sin(ang) * rad, 0.045 + rng() * 0.12, 0.045);
+      if (row > 1 && rng() < (row === 6 ? 0.92 : row === 5 ? 0.58 : 0.26)) {
+        const start = mid - rng() * step * 0.45;
+        const mossCount = row === 6 ? 64 : row === 5 ? 46 : 30;
+        for (let j = 0; j < mossCount; j++) {
+          const ang = start + rng() * step * 0.55;
+          const depth = row === 6 ? 0.48 : row === 5 ? 0.32 : 0.20;
+          const rad = r1 - rng() * rng() * depth;
+          ctx.fillStyle = j % 3 === 0 ? 'rgba(92,114,48,.76)' : j % 3 === 1 ? 'rgba(122,138,56,.68)' : 'rgba(148,150,66,.58)';
+          ctx.fillRect(Math.cos(ang) * rad, Math.sin(ang) * rad, 0.055 + rng() * 0.14, 0.055 + rng() * 0.06);
         }
       }
       ctx.restore();
     }
+  }
+
+  // Soft creeping moss tufts painted along the outer plaza rim and course cracks
+  for (let i = 0; i < 220; i++) {
+    const ang = rng() * Math.PI * 2;
+    const rad = i < 150 ? 9.15 + rng() * 1.15 : 5.9 + rng() * 3.5;
+    const x = Math.cos(ang) * rad;
+    const z = Math.sin(ang) * rad;
+    const mr = 0.14 + rng() * (i < 150 ? 0.42 : 0.22);
+    const mg = ctx.createRadialGradient(x, z, 0, x, z, mr);
+    mg.addColorStop(0, 'rgba(104, 126, 48, 0.62)');
+    mg.addColorStop(0.55, 'rgba(126, 142, 58, 0.34)');
+    mg.addColorStop(1, 'rgba(126, 142, 58, 0)');
+    ctx.fillStyle = mg;
+    ctx.beginPath();
+    ctx.arc(x, z, mr, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // Worn brass surveying points inlaid flush with the stone.

@@ -19,6 +19,18 @@ import {
   MEADOW_TRAILS,
   meadowTrailAngle,
 } from './WorldTextures';
+import {
+  MEADOW_CLOUD_SHADOW_GLSL,
+  MEADOW_DIR_SHADOW_GLSL,
+  MEADOW_NOISE_GLSL,
+  MEADOW_SPRING_WIND_GLSL,
+  PUSHER_COUNT,
+  sampleDirtPathMask,
+  sampleMeadowTone,
+  samplePlazaMask,
+  sampleWornPatchMask,
+  type MeadowSharedUniforms,
+} from './MeadowShaders';
 
 interface GrassSlot {
   x: number;
@@ -60,7 +72,6 @@ interface MoteSlot {
   dayColor: THREE.Color;
 }
 
-const PUSHER_COUNT = 16;
 const FOLIAGE_WIND = /* glsl */ `
   uniform float uTime, uWindStrength;
   uniform vec2 uWindDir;
@@ -241,7 +252,7 @@ export class BotwWorld {
   };
   private readonly mistSeaMat: THREE.ShaderMaterial;
 
-  // Foliage wind uniforms
+  // Foliage wind uniforms & shared meadow lighting/wind/parting uniforms
   private readonly windUniforms = {
     uTime: { value: 0 },
     uWindStrength: { value: 1.0 },
@@ -253,7 +264,31 @@ export class BotwWorld {
     uPusherBounds: { value: new THREE.Vector4() },
   };
 
-  private readonly cloudShadowStrength = new THREE.Uniform(.16);
+  private readonly cloudShadowStrength = new THREE.Uniform(1.0);
+  private readonly meadowUniforms: MeadowSharedUniforms = {
+    uTime: this.windUniforms.uTime,
+    uWindStrength: this.windUniforms.uWindStrength,
+    uWindDir: this.windUniforms.uWindDir,
+    uWindScroll: { value: new THREE.Vector2(0, 0) },
+    uGustWave: this.windUniforms.uGustWave,
+    uSunDir: { value: new THREE.Vector3(-0.48, 0.72, -0.50).normalize() },
+    uSunColor: { value: new THREE.Color('#FFF4CC') },
+    uShadowColor: { value: new THREE.Color('#4d6c88') },
+    uRimColor: { value: new THREE.Color('#fff0b3') },
+    uCloudShadowStrength: this.cloudShadowStrength,
+    uWarmth: { value: 0 },
+    uClimax: { value: 0 },
+    uPushers: this.windUniforms.uPushers,
+    uWakeEnds: this.windUniforms.uWakeEnds,
+    uPusherCount: this.windUniforms.uPusherCount,
+    uPusherBounds: this.windUniforms.uPusherBounds,
+  };
+  private readonly noonShadowCol = new THREE.Color('#4d6c88');
+  private readonly duskShadowCol = new THREE.Color('#5f5178');
+  private readonly climaxShadowCol = new THREE.Color('#4a2838');
+  private readonly noonRimCol = new THREE.Color('#fff0b3');
+  private readonly duskRimCol = new THREE.Color('#ffd08a');
+  private readonly climaxRimCol = new THREE.Color('#ff6e3a');
   private readonly fallbackWind: WorldWindState = {
     dirX: .8, dirZ: .6, angle: Math.atan2(.6,.8), baseStrength: .45, strength: .45,
     heroGust: 0, gustWaveFront: 0, gustWaveInvWidth: 0, gustWaveIntensity: 0,
@@ -776,7 +811,16 @@ export class BotwWorld {
       .lerp(this.tmpColorA.setHex(0xffb057), warmth);
     this.cloudUniforms.uSunDir.value.copy(sunDir);
     this.cloudUniforms.uScroll.value.set(wind.scrollX, wind.scrollZ);
-    this.cloudShadowStrength.value = this.lowQuality ? 0 : .16 * (1 - .65 * climax) * (reducedMotion ? .38 : 1);
+    this.cloudShadowStrength.value = this.lowQuality ? 0 : (1 - 0.55 * climax) * (reducedMotion ? 0.45 : 1);
+
+    // Sync shared BotW meadow lighting, wind & cloud shadow uniforms (zero allocations)
+    this.meadowUniforms.uSunDir.value.copy(sunDir);
+    this.meadowUniforms.uSunColor.value.copy(this.noonSunCol).lerp(this.sunsetSunCol, dusk).lerp(this.climaxSun, climax);
+    this.meadowUniforms.uShadowColor.value.copy(this.noonShadowCol).lerp(this.duskShadowCol, dusk).lerp(this.climaxShadowCol, climax);
+    this.meadowUniforms.uRimColor.value.copy(this.noonRimCol).lerp(this.duskRimCol, dusk).lerp(this.climaxRimCol, climax);
+    this.meadowUniforms.uWindScroll.value.set(wind.scrollX, wind.scrollZ);
+    this.meadowUniforms.uWarmth.value = warmth;
+    this.meadowUniforms.uClimax.value = climax;
 
     // Update Distant Hyrule Mountain Ring & Valley Mist Sea
     this.mountainUniforms.uRockLit.value
@@ -1284,6 +1328,7 @@ export class BotwWorld {
 
     const positions: number[] = [];
     const uvs: number[] = [];
+    const terrainMasks: number[] = [];
     const indices: number[] = [];
 
     for (let ir = 0; ir <= radialSegs; ir++) {
@@ -1304,6 +1349,12 @@ export class BotwWorld {
 
         positions.push(x, y, z);
         uvs.push(0.5 + x / (terrainRadius * 2), 0.5 - z / (terrainRadius * 2));
+        terrainMasks.push(
+          sampleDirtPathMask(x, z),
+          samplePlazaMask(x, z),
+          sampleMeadowTone(x, z, y),
+          sampleWornPatchMask(x, z),
+        );
       }
     }
 
@@ -1322,80 +1373,232 @@ export class BotwWorld {
     const terrainGeo = this.trackGeo(new THREE.BufferGeometry());
     terrainGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     terrainGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    terrainGeo.setAttribute('aTerrainMask', new THREE.Float32BufferAttribute(terrainMasks, 4));
     terrainGeo.setIndex(indices);
     terrainGeo.computeVertexNormals();
 
     const meadowTex = this.trackTex(createMeadowTerrainTexture());
     const terrainMat = this.trackMat(
-      createBotwToonMaterial({
+      new THREE.MeshToonMaterial({
         color: '#ffffff',
+        gradientMap: getBotwToonGradient(true),
         map: meadowTex,
-        soft: true,
-        rimColor: '#fff1b8',
-        rimStrength: 0.16,
-        rimPower: 3.4,
       }),
     );
 
-    const baseCompile = terrainMat.onBeforeCompile.bind(terrainMat);
-    terrainMat.customProgramCacheKey = () => 'wildsong_meadow_mineral_grain_1';
-    terrainMat.onBeforeCompile = (shader, renderer) => {
-      baseCompile(shader, renderer);
-      shader.uniforms.uCloudShadowOffset = this.cloudUniforms.uScroll;
-      shader.uniforms.uCloudShadowStrength = this.cloudShadowStrength;
-      shader.vertexShader = 'varying vec2 vGround;\n' + shader.vertexShader.replace(
-        '#include <begin_vertex>', '#include <begin_vertex>\n vGround = (modelMatrix * vec4(position,1.0)).xz;');
+    terrainMat.customProgramCacheKey = () => 'wildsong_meadow_terrain_v2';
+    terrainMat.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, this.meadowUniforms);
+      shader.vertexShader = `
+        attribute vec4 aTerrainMask;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNorm;
+        varying vec4 vTerrainMask;
+      ` + shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         vTerrainMask = aTerrainMask;`,
+      ).replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+         vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+         vWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`,
+      );
       shader.fragmentShader = `
-        varying vec2 vGround;
-        uniform vec2 uCloudShadowOffset;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNorm;
+        varying vec4 vTerrainMask;
+        uniform vec2 uWindScroll;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform vec3 uShadowColor;
+        uniform vec3 uRimColor;
         uniform float uCloudShadowStrength;
-        float groundHash(vec2 p) {
-          vec3 q = fract(vec3(p.xyx) * vec3(0.1031,0.11369,0.13787));
-          q += dot(q,q.yzx + 19.19);
-          return fract((q.x + q.y) * q.z);
+        uniform float uWarmth;
+        uniform float uClimax;
+        ${MEADOW_NOISE_GLSL}
+        ${MEADOW_CLOUD_SHADOW_GLSL}
+        ${MEADOW_SPRING_WIND_GLSL}
+      ` + shader.fragmentShader.replace(
+        '#include <shadowmap_pars_fragment>',
+        `#include <shadowmap_pars_fragment>\n${MEADOW_DIR_SHADOW_GLSL}`,
+      ).replace(
+        '#include <opaque_fragment>',
+        `
+        vec2 wp = vWorldPos.xz;
+        float radius = length(wp);
+        vec3 geomN = normalize(vWorldNorm + vec3(0.0, 1e-5, 0.0));
+        vec3 L = normalize(uSunDir + vec3(0.0, 1e-5, 0.0));
+        vec3 toCam = cameraPosition - vWorldPos;
+        float camDist = length(toCam);
+        vec3 V = toCam / max(camDist, 1e-4);
+
+        float slope = 1.0 - clamp(geomN.y, 0.0, 1.0);
+        float cliffMask = max(smoothstep(0.16, 0.42, slope), smoothstep(45.5, 51.5, radius));
+        float microFade = 1.0 - smoothstep(10.0, 28.0, camDist);
+        float clastFade = 1.0 - smoothstep(10.0, 32.0, camDist);
+
+        // 1. Domain-warped painterly BotW yellow-green meadow (calibrated identically to grass roots)
+        vec2 domainWarp = vec2(
+          botwVNoise(wp * 0.068 + vec2(2.3, -4.1)),
+          botwVNoise(wp * 0.068 + vec2(-5.7, 3.2))
+        ) - 0.5;
+        float paintMacro = botwFbm3(wp * 0.082 + domainWarp * 1.12);
+        vec2 strokeP = mat2(0.86, -0.51, 0.51, 0.86) * wp * vec2(0.22, 0.62) + domainWarp * 0.68;
+        float paintStroke = botwVNoise(strokeP) * 0.66 + botwVNoise(strokeP * 2.05 + vec2(9.3, 4.7)) * 0.34;
+
+        float meadowMix = clamp(vTerrainMask.z * 0.62 + paintMacro * 0.38, 0.0, 1.0);
+        vec3 deepMeadow = vec3(0.104, 0.152, 0.034);
+        vec3 midMeadow = vec3(0.208, 0.264, 0.054);
+        vec3 sunlitMeadow = vec3(0.312, 0.354, 0.074);
+        vec3 painterlyGrass = mix(deepMeadow, midMeadow, smoothstep(0.0, 0.52, meadowMix));
+        painterlyGrass = mix(painterlyGrass, sunlitMeadow, smoothstep(0.46, 1.0, meadowMix));
+
+        // Subtle outer rim highland sage transition near cliff
+        float outerSage = smoothstep(38.0, 50.0, radius);
+        painterlyGrass = mix(painterlyGrass, vec3(0.168, 0.212, 0.086), outerSage * 0.42);
+        vec3 meadowBase = painterlyGrass * mix(0.89, 1.11, paintStroke);
+        // Fold subtle brushstroke luma from CanvasTexture without washing out saturation
+        float texLuma = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+        meadowBase *= mix(0.92, 1.08, clamp(texLuma * 1.85, 0.0, 1.0));
+
+        // 2. Organic worn meadow earth patches
+        float wornMask = vTerrainMask.w;
+        float rawPath = vTerrainMask.x;
+        float pathNoise = 0.0;
+        float fineEdge = 0.0;
+        float trailMask = 0.0;
+        vec3 baseCol = meadowBase;
+
+        if (rawPath > 0.015 || wornMask > 0.02 || cliffMask > 0.01) {
+          pathNoise = botwFbm3(wp * 0.42 + vec2(3.7, -2.1)) - 0.5;
         }
-        float groundNoise(vec2 p) {
-          vec2 cell = floor(p), f = fract(p);
-          f = f*f*(3.0-2.0*f);
-          return mix(mix(groundHash(cell),groundHash(cell+vec2(1,0)),f.x),
-                     mix(groundHash(cell+vec2(0,1)),groundHash(cell+1.0),f.x),f.y);
+        if (rawPath > 0.015 || wornMask > 0.02 || vTerrainMask.y > 0.02) {
+          fineEdge = botwVNoise(wp * 1.75) - 0.5;
         }
-      ` + shader.fragmentShader.replace('#include <map_fragment>', `
-        #include <map_fragment>
-        float radius = length(vGround);
-        float meadow = smoothstep(9.8,11.0,radius);
-        vec2 brush = vec2(dot(vGround,vec2(.93,.37)),dot(vGround,vec2(-.37,.93)));
-        vec2 grainUV = brush * mix(vec2(8.0,22.0),vec2(4.4,32.0),meadow);
-        float footprint = max(fwidth(grainUV.x),fwidth(grainUV.y));
-        float grain = (groundNoise(grainUV)-0.5) * (1.0-smoothstep(0.5,2.2,footprint));
-        float wash = groundNoise(brush * vec2(.85,2.2)) - 0.5;
-        diffuseColor.rgb *= 1.0 + grain * .22 + wash * .102;
-        if (uCloudShadowStrength > 0.) {
-          vec2 uvCloud = (vGround - uCloudShadowOffset * .78) * .075;
-          float cloud = groundNoise(uvCloud)*.74 + groundNoise(uvCloud*2.15+13.8)*.26;
-          float shade = smoothstep(.33,.66,cloud)*uCloudShadowStrength;
-          diffuseColor.rgb *= mix(vec3(1.),vec3(.29,.49,.79),shade);
+
+        if (wornMask > 0.02) {
+          float wornSoft = smoothstep(0.14, 0.68, wornMask + pathNoise * 0.26 + fineEdge * 0.08);
+          vec3 wornCol = mix(vec3(0.245, 0.195, 0.082), vec3(0.335, 0.252, 0.108), paintMacro);
+          wornCol *= mix(0.90, 1.10, paintStroke);
+          baseCol = mix(baseCol, wornCol, wornSoft * 0.72);
         }
-        // The large world map supplies individual slab wear. Resolve the narrow
-        // chiseled joints in metres so they stay crisp beside the player's boots.
-        float seamAA = max(.005, max(fwidth(vGround.x),fwidth(vGround.y))*.75);
-        if (radius > 1.87 && radius < 10.1) {
-          const float edges[7] = float[7](1.92,3.08,4.55,6.05,7.68,9.24,10.12);
-          const float blocks[7] = float[7](6.,12.,16.,20.,24.,28.,32.);
-          int row = 0;
-          float joint = abs(radius-edges[0]);
-          for(int i=0;i<6;i++) {
-            row += int(radius > edges[i]);
-            joint = min(joint,abs(radius-edges[i]));
+
+        // 3. Winding warm ochre Hyrule dirt paths + Voronoi gravel clasts + watercolor drying-edge bead
+        if (rawPath > 0.015) {
+          float erodedPath = rawPath + pathNoise * 0.30 + fineEdge * 0.11;
+          trailMask = smoothstep(0.30, 0.56, erodedPath) * smoothstep(0.04, 0.18, rawPath);
+
+          vec3 ochreCore = mix(vec3(0.315, 0.205, 0.086), vec3(0.455, 0.310, 0.135), paintMacro);
+          vec3 dirtBase = mix(ochreCore, diffuseColor.rgb * 0.95, 0.26) * mix(0.90, 1.10, paintStroke);
+          float clast = sampleGravelClasts(wp * 1.65, clastFade * trailMask);
+          dirtBase += vec3(0.090, 0.082, 0.066) * max(clast, 0.0) - vec3(0.052, 0.040, 0.026) * max(-clast, 0.0);
+
+          baseCol = mix(baseCol, dirtBase, trailMask);
+
+          // Capillary watercolor pigment darkening along the grass-to-dirt transition
+          float edgeDist = erodedPath - 0.43;
+          float pigmentBead = exp(-abs(edgeDist) / 0.088) * (0.72 + 0.52 * (pathNoise + 0.5)) * smoothstep(0.05, 0.22, rawPath);
+          baseCol *= exp(-pigmentBead * vec3(0.26, 0.19, 0.10) * (1.0 - cliffMask));
+        }
+
+        // 4. Central carved limestone plaza blended organically into meadow with mossy edges & stone cracks
+        float plazaRaw = vTerrainMask.y;
+        float plazaMask = smoothstep(0.14, 0.74, plazaRaw + fineEdge * 0.16);
+        if (plazaMask > 0.005) {
+          vec3 plazaTex = diffuseColor.rgb;
+          // Subtle mineral grain on stone slabs
+          vec2 brush = vec2(dot(wp, vec2(0.93, 0.37)), dot(wp, vec2(-0.37, 0.93)));
+          float grain = (botwVNoise(brush * vec2(7.0, 19.0)) - 0.5) * microFade;
+          plazaTex *= 0.88 + grain * 0.14;
+
+          // Crisp chiseled stone slab joints + moss creeping into outer cracks
+          float seamAA = max(0.005, max(fwidth(wp.x), fwidth(wp.y)) * 0.75);
+          if (radius > 1.87 && radius < 10.22) {
+            const float edges[7] = float[7](1.92, 3.08, 4.55, 6.05, 7.68, 9.24, 10.12);
+            const float blocks[7] = float[7](6.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0);
+            int row = 0;
+            float joint = abs(radius - edges[0]);
+            for (int i = 0; i < 6; i++) {
+              row += int(radius > edges[i]);
+              joint = min(joint, abs(radius - edges[i]));
+            }
+            float angle = atan(wp.y, wp.x);
+            float angleStep = 6.2831853 / blocks[row];
+            float tile = (angle - 0.073 * float(row)) / angleStep - mod(float(row), 2.0) * 0.48;
+            float radialSeam = abs(fract(tile + 0.5) - 0.5) * angleStep * radius;
+            float minSeam = min(joint, radialSeam);
+            float chisel = 1.0 - smoothstep(0.012, 0.012 + seamAA, minSeam);
+            float mossBand = (1.0 - smoothstep(0.018, 0.095 + seamAA, minSeam)) * smoothstep(3.2, 9.5, radius);
+            float mossPatch = smoothstep(0.32, 0.72, botwVNoise(wp * 1.45 + vec2(2.1, -3.7)));
+            plazaTex = mix(plazaTex, vec3(0.142, 0.188, 0.048), mossBand * (0.45 + 0.55 * mossPatch));
+            plazaTex *= 1.0 - 0.18 * chisel;
           }
-          float angle = atan(vGround.y,vGround.x);
-          float angleStep = 6.2831853/blocks[row];
-          float tile = (angle-.073*float(row))/angleStep-mod(float(row),2.)*.48;
-          float radialSeam = abs(fract(tile+.5)-.5)*angleStep*radius;
-          float chisel = 1.0-smoothstep(.011,.011+seamAA,min(joint,radialSeam));
-          diffuseColor.rgb *= 1.0-.12*chisel;
+
+          // Mossy overgrown skirt along plaza outer boundary so meadow blends smoothly onto stone
+          float rimOvergrow = smoothstep(7.8, 10.2, radius) * smoothstep(0.38, 0.78, botwVNoise(wp * 0.85 - vec2(1.4, 2.8)) + fineEdge * 0.35);
+          plazaTex = mix(plazaTex, meadowBase * 0.94, rimOvergrow * 0.72);
+
+          baseCol = mix(baseCol, plazaTex, plazaMask);
         }
-      `);
+
+        // 5. Outer plateau limestone cliff rim (r > 45.5m)
+        if (cliffMask > 0.005) {
+          float yBed = vWorldPos.y - (0.35 * sin(wp.x * 0.09) + 0.25 * cos(wp.y * 0.08));
+          float bedWave = botwFbm3(vec2(yBed * 0.48, (wp.x + wp.y) * 0.055));
+          vec3 cliffCol = mix(vec3(0.20, 0.195, 0.175), vec3(0.39, 0.355, 0.285), smoothstep(0.18, 0.75, bedWave));
+          cliffCol = mix(cliffCol, diffuseColor.rgb * 0.85, 0.35);
+          baseCol = mix(baseCol, cliffCol, cliffMask * 0.86);
+        }
+
+        // 6. Subtle micro-bump normal on dirt trails & cliff faces
+        vec3 N = geomN;
+        if (microFade > 0.01 && (trailMask > 0.06 || cliffMask > 0.06)) {
+          vec2 bp = wp * 0.92;
+          float h0 = botwVNoise(bp);
+          float hx = botwVNoise(bp + vec2(0.18, 0.0)) - h0;
+          float hz = botwVNoise(bp + vec2(0.0, 0.18)) - h0;
+          float bumpAmt = mix(0.12, 0.24, max(trailMask, cliffMask)) * microFade;
+          N = normalize(geomN + vec3(-hx, 0.0, -hz) * bumpAmt);
+        }
+
+        // 7. Shared drifting cumulus cloud shadows + spring-wind shimmer + real cast shadows
+        float cloudSun = uCloudShadowStrength > 0.001
+          ? mix(1.0, sampleBotwCloudSun(wp, uWindScroll), uCloudShadowStrength)
+          : 1.0;
+        vec2 windSample = evalMeadowSpringWind(wp, 0.5);
+        float windCrest = windSample.y * (1.0 - trailMask * 0.85) * (1.0 - cliffMask) * (1.0 - plazaMask * 0.92);
+        float dirShadow = sampleMeadowShadowMask();
+
+        // Soft BotW cel terrain shading (mid-low contrast so hero, enemies & telegraphs dominate)
+        float NdotL = dot(N, L);
+        float litStep = smoothstep(-0.06, 0.24, NdotL) * mix(0.32, 1.0, dirShadow);
+        vec3 shadowFloor = mix(vec3(0.13, 0.19, 0.28), vec3(0.16, 0.08, 0.11), uClimax);
+        vec3 shadowTint = mix(vec3(0.48, 0.58, 0.72), max(uShadowColor * 1.28, shadowFloor), 0.65);
+        vec3 shadowTone = baseCol * shadowTint;
+
+        float sunLightMod = mix(0.84, 1.08, cloudSun) + windCrest * 0.068;
+        vec3 litTone = baseCol * mix(vec3(1.0), uSunColor, mix(0.42, 0.68, uWarmth)) * sunLightMod;
+        // Cool sky-filled pockets inside drifting cloud shadows (matches grass identically!)
+        litTone = mix(shadowTone * 1.12, litTone, mix(0.46, 1.0, cloudSun));
+
+        vec3 col = mix(shadowTone, litTone, litStep);
+
+        // Subtle warm hill-crest Fresnel highlight
+        float rim = pow(max(1e-4, 1.0 - max(dot(N, V), 0.0)), 3.6) * smoothstep(0.15, 0.8, NdotL);
+        col += uRimColor * rim * 0.055 * cloudSun * dirShadow;
+
+        // Dramatic Warden sunset warmth without dark Blood Moon crush
+        if (uClimax > 0.001) {
+          vec3 sunsetGrade = col * vec3(1.12, 0.74, 0.62) + vec3(0.028, 0.009, 0.008) * (0.4 + 0.6 * windCrest);
+          col = mix(col, sunsetGrade, uClimax * 0.52);
+        }
+
+        // Strictly sub-bloom linear clamp so BloomEffect (threshold 1.08) never blooms the ground
+        outgoingLight = clamp(col, vec3(0.0), vec3(0.92));
+        #include <opaque_fragment>
+        `,
+      );
     };
     const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
     terrainMesh.receiveShadow = true;

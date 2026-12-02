@@ -265,17 +265,18 @@ export class PostPipeline {
   readonly bloomThreshold = 1.08;
   readonly depthUniforms: DepthSharedUniforms;
   private readonly depthTarget = new THREE.WebGLRenderTarget(1, 1, {
-    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    // Three's render target needs a color attachment; R8 is sufficient for a depth blit.
+    format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
     depthTexture: new THREE.DepthTexture(1, 1, THREE.FloatType),
   });
   private depthEnabled = true;
   private desktopViewport = false;
-  private exclusions: THREE.Object3D[] = [];
-  private priorVisibility: boolean[] = [];
-  private readonly hiddenMaterials: (THREE.Material | null)[] = [];
-  private hiddenCount = 0;
-  private readonly hiddenTrim: (THREE.SkinnedMesh | null)[] = [];
-  private trimCount = 0;
+  private readonly exclusions = new Set<THREE.Object3D>();
+  // A zero-instance mesh supplies a draw-order callback without issuing a GL draw.
+  private readonly depthBoundary = new THREE.InstancedMesh(
+    new THREE.BufferGeometry(), new THREE.MeshBasicMaterial(), 0,
+  );
+  private readonly deferred: THREE.RenderItem[] = [];
   private readonly composer: EffectComposer;
   private readonly optics = new ImpactOpticalEffect();
   private reducedMotion = false;
@@ -298,9 +299,14 @@ export class PostPipeline {
     depthUniforms?: DepthSharedUniforms,
   ) {
     this.depthUniforms = depthUniforms ?? makeDepthUniforms();
-    this.depthTarget.depthTexture!.format = THREE.DepthFormat;
     this.depthTarget.depthTexture!.name = 'VFX opaque depth';
     this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 0 });
+    this.depthBoundary.name = 'VFX depth snapshot';
+    this.depthBoundary.frustumCulled = false;
+    this.depthBoundary.layers.enableAll();
+    this.depthBoundary.geometry.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+    this.depthBoundary.onBeforeRender = this.copyOpaqueDepth;
+    scene.add(this.depthBoundary);
     this.composer.addPass(new RenderPass(scene, camera));
     this.bloom = new BloomEffect({
       blendFunction: BlendFunction.ADD,
@@ -316,7 +322,11 @@ export class PostPipeline {
       effects.push(new SMAAEffect({ preset: SMAAPreset.MEDIUM }));
     }
     effects.push(this.optics, this.bloom, this.grade, new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC }));
-    this.composer.addPass(new EffectPass(camera, ...effects));
+    const effectPass = new EffectPass(camera, ...effects);
+    // SMAA declares DEPTH even in its default color-edge mode with predication
+    // disabled. Supply the snapshot to avoid a second composer-managed blit.
+    effectPass.setDepthTexture(this.depthTarget.depthTexture!);
+    this.composer.addPass(effectPass);
     this.setSize(renderer.domElement.clientWidth, renderer.domElement.clientHeight);
   }
 
@@ -337,25 +347,35 @@ export class PostPipeline {
 
   private syncDepth(): void {
     const uniforms = this.depthUniforms;
-    const size = this.renderer.getDrawingBufferSize(uniforms.uResolution.value);
+    const { width, height } = this.composer.inputBuffer;
+    const size = uniforms.uResolution.value.set(width, height);
     const target = this.depthTarget;
     if (target.width !== size.x || target.height !== size.y) {
       target.setSize(size.x, size.y);
       target.depthTexture!.image.width = size.x;
       target.depthTexture!.image.height = size.y;
     }
-    if (this.camera instanceof THREE.PerspectiveCamera) {
-      uniforms.uCameraNear.value = this.camera.near;
-      uniforms.uCameraFar.value = this.camera.far;
-    }
+    this.syncCameraPlanes();
     const active = this.isDepthPassActive();
+    if (active && !this.composer.inputBuffer.depthTexture) {
+      // Both sides of a depth blit must have identical internal formats.
+      this.composer.inputBuffer.depthTexture = new THREE.DepthTexture(size.x, size.y, THREE.FloatType);
+    }
+    this.depthBoundary.visible = active;
     uniforms.uHasDepth.value = active ? 1 : 0;
     uniforms.tDepth.value = active ? target.depthTexture : null;
   }
 
+  private syncCameraPlanes(): void {
+    if (this.camera instanceof THREE.PerspectiveCamera) {
+      this.depthUniforms.uCameraNear.value = this.camera.near;
+      this.depthUniforms.uCameraFar.value = this.camera.far;
+    }
+  }
+
   setDepthExclusions(objects: THREE.Object3D[]): void {
-    this.exclusions = [...new Set(objects)];
-    this.priorVisibility = new Array<boolean>(this.exclusions.length);
+    this.exclusions.clear();
+    for (const object of objects) this.exclusions.add(object);
   }
 
   setDepthPassEnabled(enabled: boolean): void {
@@ -499,86 +519,75 @@ export class PostPipeline {
     this.grade.climax.value = climax;
   }
 
-  // Also omit transparent submaterials on mixed world meshes outside VFX groups.
-  private hideMaterial(material: THREE.Material): void {
-    const transmissive = (material as THREE.MeshPhysicalMaterial).transmission > 0;
-    // The opaque mesh already supplies depth through decorative ink hulls.
-    if (material.visible && (material.transparent || transmissive || !material.depthTest || !material.depthWrite || material.userData.inkOutline)) {
-      this.hiddenMaterials[this.hiddenCount++] = material;
-      material.visible = false;
+  private contributesDepth({ material, object }: THREE.RenderItem): boolean {
+    if (!material.depthTest || !material.depthWrite || material.userData.inkOutline) return false;
+    if (object instanceof THREE.SkinnedMesh && !object.castShadow && !object.receiveShadow && !object.children.length) return false;
+    for (let parent: THREE.Object3D | null = object; parent; parent = parent.parent) {
+      if (this.exclusions.has(parent)) return false;
     }
+    return true;
   }
 
-  private readonly filterDepthMaterials = (object: THREE.Object3D): void => {
-    // Faces, armor and cloth provide contact depth. Their layered lids, irises
-    // and emissive inlays follow the same skeleton and sit on that surface.
-    if (object instanceof THREE.SkinnedMesh && !object.castShadow && !object.receiveShadow && !object.children.length) {
-      this.hiddenTrim[this.trimCount++] = object;
-      object.visible = false;
-      return;
+  // r184 builds one culled, grouped render list per scene. Stable-partition its
+  // sorted opaque items at the copy boundary. Shadow casters and the separate
+  // transparent/transmission queues retain their native visibility and order.
+  private partitionDepthQueue(): void {
+    const { opaque } = this.renderer.renderLists.get(this.scene, 0);
+    let count = 0;
+    let deferredCount = 0;
+    let boundary: THREE.RenderItem | undefined;
+    for (let i = 0; i < opaque.length; i++) {
+      const item = opaque[i];
+      if (item.object === this.depthBoundary) boundary = item;
+      else if (this.contributesDepth(item)) opaque[count++] = item;
+      else this.deferred[deferredCount++] = item;
     }
-    const material = (object as THREE.Mesh).material;
-    if (Array.isArray(material)) {
-      for (let i = 0; i < material.length; i++) this.hideMaterial(material[i]);
-    } else if (material) this.hideMaterial(material);
+    if (boundary) opaque[count++] = boundary;
+    for (let i = 0; i < deferredCount; i++) opaque[count++] = this.deferred[i];
+  }
+
+  private originalSort!: THREE.WebGLRenderList['sort'];
+  private readonly sortDepthQueue: THREE.WebGLRenderList['sort'] = (opaqueSort, transparentSort) => {
+    this.originalSort(opaqueSort, transparentSort);
+    this.partitionDepthQueue();
   };
 
-  private hasUninitializedShadowMap = false;
+  private originalFinish!: THREE.WebGLRenderList['finish'];
+  private readonly finishUnsortedQueue = (): void => {
+    this.originalFinish();
+    this.partitionDepthQueue();
+  };
 
-  private readonly checkShadowMaps = (object: THREE.Object3D): void => {
-    const light = object as THREE.Light & { shadow?: THREE.LightShadow };
-    if (light.isLight && light.castShadow && light.shadow && !light.shadow.map) {
-      this.hasUninitializedShadowMap = true;
-    }
+  private readonly copyOpaqueDepth = (): void => {
+    const renderer = this.renderer;
+    const source = this.composer.inputBuffer;
+    // Transmission can render the opaque list into its own target first.
+    if (renderer.getRenderTarget() !== source) return;
+    // Three r184 implements depth-to-depth copies with a NEAREST depth-only
+    // framebuffer blit. Rebind the composer before the next material draws.
+    renderer.copyTextureToTexture(source.depthTexture!, this.depthTarget.depthTexture!);
+    renderer.setRenderTarget(source);
   };
 
   render(): void {
-    this.syncDepth();
-    const ranDepthPass = this.depthUniforms.uHasDepth.value > 0;
-    if (ranDepthPass) {
-      const renderer = this.renderer;
-      const shadow = renderer.shadowMap;
-      const autoUpdate = shadow.autoUpdate;
-      const prevNeedsUpdate = shadow.needsUpdate;
-      this.hasUninitializedShadowMap = false;
-      if (shadow.enabled) this.scene.traverseVisible(this.checkShadowMaps);
-
-      for (let i = 0; i < this.exclusions.length; i++) {
-        this.priorVisibility[i] = this.exclusions[i].visible;
-        this.exclusions[i].visible = false;
-      }
+    this.syncCameraPlanes();
+    if (this.depthBoundary.visible) {
+      this.renderer.initRenderTarget(this.depthTarget);
+      const list = this.renderer.renderLists.get(this.scene, 0);
+      this.originalFinish = list.finish;
+      this.originalSort = list.sort;
+      // Scope the hook to this scene and render call (including error exits).
+      if (this.renderer.sortObjects) list.sort = this.sortDepthQueue;
+      else list.finish = this.finishUnsortedQueue;
       try {
-        this.scene.traverseVisible(this.filterDepthMaterials);
-        // Composer owns regular shadow updates (so transparent shadow casters like Chuchus cast
-        // sun shadows). Only bootstrap an unallocated shadow.map here to keep sampler2DShadow valid.
-        shadow.autoUpdate = false;
-        shadow.needsUpdate = this.hasUninitializedShadowMap;
-        // An unregistered shader can still bind its sampler even if its depth branch is off.
-        this.depthUniforms.tDepth.value = null;
-        this.depthUniforms.uHasDepth.value = 0;
-        renderer.setRenderTarget(this.depthTarget);
-        renderer.clear();
-        renderer.render(this.scene, this.camera);
+        this.composer.render(0);
       } finally {
-        shadow.autoUpdate = autoUpdate;
-        if (prevNeedsUpdate && !this.hasUninitializedShadowMap) shadow.needsUpdate = true;
-        for (let i = 0; i < this.exclusions.length; i++) this.exclusions[i].visible = this.priorVisibility[i];
-        for (let i = 0; i < this.hiddenCount; i++) {
-          this.hiddenMaterials[i]!.visible = true;
-          this.hiddenMaterials[i] = null;
-        }
-        this.hiddenCount = 0;
-        for (let i = 0; i < this.trimCount; i++) {
-          this.hiddenTrim[i]!.visible = true;
-          this.hiddenTrim[i] = null;
-        }
-        this.trimCount = 0;
-        renderer.setRenderTarget(null);
-        this.depthUniforms.tDepth.value = this.depthTarget.depthTexture;
-        this.depthUniforms.uHasDepth.value = 1;
+        list.sort = this.originalSort;
+        list.finish = this.originalFinish;
       }
+    } else {
+      this.composer.render(0);
     }
-    this.composer.render(0);
     if (this.framesLeft > 0 && --this.framesLeft === 0) {
       this.framePulse.clear();
       this.optics.frame.value = 0;
@@ -588,11 +597,12 @@ export class PostPipeline {
   dispose(): void {
     this.depthUniforms.tDepth.value = null;
     this.depthUniforms.uHasDepth.value = 0;
-    const depthTexture = this.depthTarget.depthTexture;
-    this.depthTarget.depthTexture = null;
-    depthTexture?.dispose();
     this.depthTarget.dispose();
-    this.hiddenMaterials.length = 0;
+    this.deferred.length = 0;
+    this.depthBoundary.removeFromParent();
+    this.depthBoundary.dispose();
+    this.depthBoundary.geometry.dispose();
+    this.depthBoundary.material.dispose();
     this.composer.dispose();
   }
 }

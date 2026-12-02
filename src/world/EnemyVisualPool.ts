@@ -119,7 +119,8 @@ class FlinchState implements HitPose {
   pose(e: EnemySnapshot, motion: number): void {
     const ev = this.pending;
     const sin = Math.sin(e.facingAngle), cos = Math.cos(e.facingAngle);
-    if (ev && (!e.isBoss || ev.heavy || ev.crit || ev.damage >= 55)) {
+    const isBigBossHit = ev ? (ev.crit || ev.damage >= Math.max(70, e.maxHp * 0.035)) : false;
+    if (ev && (!e.isBoss || isBigBossHit)) {
       this.age = 0;
       const length = Math.hypot(ev.dirX ?? 0, ev.dirZ ?? 0);
       this.dirX = length > 0.0001 ? (ev.dirX ?? 0) / length : -sin;

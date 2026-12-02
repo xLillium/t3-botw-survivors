@@ -113,6 +113,7 @@ export class Game {
     () => this.render(),
   );
 
+  private static readonly EMPTY_EVENTS: WorldSnapshot['events'] = [];
   private readonly moveVec = new THREE.Vector2();
   private readonly inputIntent: InputIntent = { moveX: 0, moveZ: 0, dashPressed: false };
   private readonly seenEliteIds = new Set<number>();
@@ -120,6 +121,7 @@ export class Game {
   private focusEliteTimer = 0;
   private wasDashing = false;
   private lowHealthIntensity = 0;
+  private nearDeathArmed = true;
   private lastVisualEventsRef: WorldSnapshot['events'] | null = null;
 
   private frame = 0;
@@ -368,6 +370,7 @@ export class Game {
 
   private resetPresentationState(reseed = false): void {
     if (reseed) {
+      this.wallElapsed = 0;
       this.wind.setSeed(this.activeSeed);
       this.world.setSeed(this.activeSeed);
       this.sound.setSeed(this.activeSeed);
@@ -388,6 +391,7 @@ export class Game {
     this.focusEliteTimer = 0;
     this.wasDashing = false;
     this.lowHealthIntensity = 0;
+    this.nearDeathArmed = true;
     this.lastVisualEventsRef = null;
   }
 
@@ -526,11 +530,14 @@ export class Game {
     this.wind.update(dt, animElapsed, p.x, p.z);
     this.vfx.setWind(this.wind.dirX, this.wind.dirZ, this.wind.strength);
 
-    // Deduplicate snapshot events so warmup/static re-renders never double-fire transient flashes
+    // Re-arm near-death white flash once healed safely above the low-health zone
+    const maxHp = Math.max(1, p.maxHp);
+    if (p.hp / maxHp > 0.34) this.nearDeathArmed = true;
+
+    // Deduplicate snapshot events so warmup/static re-renders never double-fire transient flashes or flinches
     const isFreshEvents = snap.events.length > 0 && snap.events !== this.lastVisualEventsRef;
     if (isFreshEvents) {
       this.lastVisualEventsRef = snap.events;
-      const maxHp = Math.max(1, p.maxHp);
       for (let i = 0; i < snap.events.length; i++) {
         const ev = snap.events[i];
         if (ev.type === 'level_up') {
@@ -541,7 +548,8 @@ export class Game {
           this.postPipeline.triggerScreenFlash('evolution');
         } else if (ev.type === 'boss_spawned') {
           this.postPipeline.triggerScreenFlash('boss_spawn');
-        } else if (ev.type === 'player_hurt' && ev.hpRemaining > 0 && ev.hpRemaining / maxHp <= 0.28) {
+        } else if (ev.type === 'player_hurt' && this.nearDeathArmed && ev.hpRemaining > 0 && ev.hpRemaining / maxHp <= 0.28) {
+          this.nearDeathArmed = false;
           this.postPipeline.triggerScreenFlash('near_death');
         }
       }
@@ -612,9 +620,10 @@ export class Game {
     this.postPipeline.setLowHealth(this.lowHealthIntensity, this.sound.getHeartbeatPulse());
     this.postPipeline.update(dt);
     // Pass real dt to world, enemies, pickups, and VFX so spring-back, wildlife, flinch, and pickup pops resolve cleanly
+    const freshEvents = isFreshEvents ? snap.events : Game.EMPTY_EVENTS;
     this.world.update(dt, animElapsed, snap, this.reducedMotion, this.wind);
-    this.enemyPool.update(animElapsed, snap.enemies, snap.events, this.climax, dt, this.reducedMotion);
-    this.pickupPool.update(dt, animElapsed, snap.pickups, snap.events, p.x, p.z, this.reducedMotion);
+    this.enemyPool.update(animElapsed, snap.enemies, freshEvents, this.climax, dt, this.reducedMotion);
+    this.pickupPool.update(dt, animElapsed, snap.pickups, freshEvents, p.x, p.z, this.reducedMotion);
     this.vfx.update(dt, animElapsed, snap, this.reducedMotion, this.camera);
 
     this.cameraRig.update(
@@ -699,6 +708,10 @@ export class Game {
         this.wallElapsed += 1 / 60;
         this.syncVisuals(1 / 60, this.snapshot);
       }
+      // Clear any transient screen flash fired by forced-state spawn events so baseline screenshots stay untinted
+      this.postPipeline.reset();
+      this.postPipeline.setPhase(this.snapshot.sunWarmth, this.climax);
+      this.postPipeline.setLowHealth(this.lowHealthIntensity, this.sound.getHeartbeatPulse());
       this.ui.update(this.snapshot);
       this.render();
       return this.snapshot;
@@ -820,6 +833,8 @@ export class Game {
         this.inputIntent.dashPressed = input?.dashPressed ?? false;
         this.snapshot = this.engine.step(dt, this.inputIntent);
         this.syncVisuals(dt, this.snapshot);
+        this.sound.update(dt, this.snapshot);
+        this.postPipeline.setLowHealth(this.lowHealthIntensity, this.sound.getHeartbeatPulse());
         this.ui.update(this.snapshot);
         this.render();
         return this.snapshot;

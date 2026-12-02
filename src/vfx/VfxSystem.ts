@@ -1867,8 +1867,8 @@ export class VfxSystem {
     this.strips.finish(stepDt, this.seed, animTime, reducedMotion);
     this.updateTransientPools(stepDt, animTime);
     this.updateShapeBatches();
-    // The draft freezes simulation elapsed time. The ring and motes use presentation time.
-    const burstDt = snapshot.phase === 'levelup' ? dt : stepDt;
+    // The draft freezes simulation elapsed time. The ring and motes use clamped presentation time.
+    const burstDt = snapshot.phase === 'levelup' ? Math.min(0.05, Math.max(0, dt)) : stepDt;
     this.glints.update(burstDt, this.px, this.py, this.pz);
     this.smoke.update(stepDt);
     this.rings.update(burstDt, this.px, this.py, this.pz);

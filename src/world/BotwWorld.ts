@@ -676,8 +676,8 @@ export class BotwWorld {
       p.set(e.x, e.z, .55 + e.radius*1.12, p.w + attack*(strength-p.w));
     }
 
-    let last = 2;
-    const bounds = this.windUniforms.uPusherBounds.value.set(Infinity, Infinity, -Infinity, -Infinity);
+    let last = -1;
+    let minX = 1e6, minZ = 1e6, maxX = -1e6, maxZ = -1e6;
     for (let i = 0; i < limit; i++) {
       const p = slots[i], end = ends[i];
       if (i >= 3 && !this.matched[i]) {
@@ -686,11 +686,12 @@ export class BotwWorld {
       }
       if (p.w === 0) continue;
       last = i;
-      bounds.x = Math.min(bounds.x,p.x-p.z,end.x-p.z);
-      bounds.y = Math.min(bounds.y,p.y-p.z,end.y-p.z);
-      bounds.z = Math.max(bounds.z,p.x+p.z,end.x+p.z);
-      bounds.w = Math.max(bounds.w,p.y+p.z,end.y+p.z);
+      minX = Math.min(minX, p.x - p.z, end.x - p.z);
+      minZ = Math.min(minZ, p.y - p.z, end.y - p.z);
+      maxX = Math.max(maxX, p.x + p.z, end.x + p.z);
+      maxZ = Math.max(maxZ, p.y + p.z, end.y + p.z);
     }
+    this.windUniforms.uPusherBounds.value.set(minX, minZ, maxX, maxZ);
     this.windUniforms.uPusherCount.value = last + 1;
   }
 

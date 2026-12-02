@@ -211,11 +211,17 @@ export class SoundEngine {
     }
     if (ctx.state === 'running') {
       this.markUnlocked();
+      this.lastWindLevel = -1;
+      this.applyWind();
     } else {
       ctx
         .resume()
         .then(() => {
-          if (ctx.state === 'running') this.markUnlocked();
+          if (ctx.state === 'running') {
+            this.markUnlocked();
+            this.lastWindLevel = -1;
+            this.applyWind();
+          }
         })
         .catch(() => undefined);
     }
@@ -267,7 +273,8 @@ export class SoundEngine {
     this.applyDuck(phase);
 
     // Hit-stop ducking: music + wind dip fast so the impact reads, then release gently.
-    const stopped = snapshot.hitstopTimer > 0;
+    // Gate on active playing phase so leaving play mid-hitstop (e.g. Warden victory) never latches the duck.
+    const stopped = phase === 'playing' && snapshot.hitstopTimer > 0;
     if (stopped !== this.hitstopDucked) {
       this.hitstopDucked = stopped;
       const now = g.ctx.currentTime;
@@ -622,7 +629,7 @@ export class SoundEngine {
 
   private applyWind(): void {
     const g = this.graph;
-    if (!g || this.disposed) return;
+    if (!g || this.disposed || g.ctx.state !== 'running') return;
     const calm = this.windReduced || this.lowQuality;
     const strength = this.windStrength;
     const gust = this.windGust;
@@ -635,7 +642,9 @@ export class SoundEngine {
     this.lastWindFreq = freq;
     const now = g.ctx.currentTime;
     const tc = calm ? 0.7 : 0.28;
+    g.windGain.gain.cancelScheduledValues(now);
     g.windGain.gain.setTargetAtTime(level, now, tc);
+    g.windBand.frequency.cancelScheduledValues(now);
     g.windBand.frequency.setTargetAtTime(freq, now, tc * 1.4);
   }
 

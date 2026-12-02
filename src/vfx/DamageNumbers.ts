@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { EnemyKind } from '../types/contracts';
 import { createSeededRandom } from '../utils/random';
-import { createBillboardQuadGeometry } from './VfxGeometryAndShaders';
+import { createBillboardQuadGeometry, preparePoolBuffers, uploadPrefix } from './VfxGeometryAndShaders';
 
 /**
  * World-space pooled damage popups rendered in the 3D scene (single instanced
@@ -128,6 +128,28 @@ function buildDigitAtlas(): THREE.Texture {
   return tex;
 }
 
+// Two 32-bit words encode the 64 slots in each spatial bucket. Hash aliases
+// only add candidates; the original distance/rectangle tests decide membership.
+class SlotBuckets {
+  private readonly words = new Uint32Array(128 * 2);
+
+  set(key: number, slot: number, present: boolean): void {
+    const index = (key & 127) * 2 + (slot >>> 5), bit = 1 << (slot & 31);
+    if (present) this.words[index] |= bit;
+    else this.words[index] &= ~bit;
+  }
+
+  mask(key: number, half: number): number {
+    return this.words[(key & 127) * 2 + half];
+  }
+
+  neighbors(key: number, half: number): number {
+    return this.mask(key - 1, half) | this.mask(key, half) | this.mask(key + 1, half);
+  }
+
+  clear(): void { this.words.fill(0); }
+}
+
 export class DamageNumbers {
   public readonly mesh: THREE.Mesh;
 
@@ -141,7 +163,14 @@ export class DamageNumbers {
   private camera?: THREE.Camera;
   private readonly viewCenter = new THREE.Vector3();
   // View-space rectangles divided by eye depth, in the same units as glyph height.
-  private readonly occupiedRows = new Uint8Array(MAX_POPUPS);
+  private readonly layoutX = new SlotBuckets();
+  private readonly layoutY = new SlotBuckets();
+  private readonly anchorX = new SlotBuckets();
+  private readonly anchorZ = new SlotBuckets();
+  private readonly enemyIds = new SlotBuckets();
+  // Each internal node selects the first free slot, or oldest active slot.
+  private readonly winners = new Uint8Array(MAX_POPUPS * 2);
+  private live = 0;
   private readonly layout = new Float32Array(MAX_POPUPS * 4);
   private rng = createSeededRandom(7331);
 
@@ -225,6 +254,7 @@ export class DamageNumbers {
     this.mesh.renderOrder = 50;
     this.mesh.visible = false;
     this.parent.add(this.mesh);
+    preparePoolBuffers(this.mesh);
 
     for (let i = 0; i < MAX_POPUPS; i++) {
       this.popups.push({
@@ -249,6 +279,52 @@ export class DamageNumbers {
         digits: new Uint8Array(MAX_DIGITS),
       });
     }
+    this.resetSlots();
+  }
+
+  private resetSlots(): void {
+    this.live = 0;
+    this.anchorX.clear();
+    this.anchorZ.clear();
+    this.enemyIds.clear();
+    for (let i = 0; i < MAX_POPUPS; i++) this.winners[MAX_POPUPS + i] = i;
+    for (let i = MAX_POPUPS - 1; i > 0; i--) this.winners[i] = this.winners[i * 2];
+  }
+
+  private updateWinner(slot: number): void {
+    for (let i = (MAX_POPUPS + slot) >>> 1; i; i >>>= 1) {
+      this.selectWinner(i);
+    }
+  }
+
+  private selectWinner(i: number): void {
+    const l = this.winners[i * 2], r = this.winners[i * 2 + 1];
+    const left = this.popups[l], right = this.popups[r];
+    this.winners[i] = !left.active || (right.active && left.age >= right.age) ? l : r;
+  }
+
+  private indexAnchor(slot: number, present: boolean): void {
+    const p = this.popups[slot];
+    this.anchorX.set(Math.floor(p.anchorX), slot, present);
+    this.anchorZ.set(Math.floor(p.anchorZ), slot, present);
+    this.enemyIds.set(p.enemyId, slot, present);
+  }
+
+  private mergeTarget(enemyId: number, x: number, z: number): number {
+    const cx = Math.floor(x), cz = Math.floor(z);
+    for (let half = 0; half < 2; half++) {
+      let bits = this.enemyIds.mask(enemyId, half) |
+        (this.anchorX.neighbors(cx, half) & this.anchorZ.neighbors(cz, half));
+      while (bits) {
+        const slot = half * 32 + 31 - Math.clz32(bits & -bits);
+        bits &= bits - 1;
+        const p = this.popups[slot];
+        if (p.sinceHit > MERGE_WINDOW || p.age > p.life * 0.6) continue;
+        const dx = p.anchorX - x, dz = p.anchorZ - z;
+        if (p.enemyId === enemyId || dx * dx + dz * dz <= MERGE_RADIUS_SQ) return slot;
+      }
+    }
+    return -1;
   }
 
   public spawn(
@@ -264,12 +340,9 @@ export class DamageNumbers {
     if (!(damage > 0) || !Number.isFinite(damage)) return;
 
     // 1. Merge into a fresh popup on the same enemy / tight cluster
-    for (let i = 0; i < MAX_POPUPS; i++) {
-      const p = this.popups[i];
-      if (!p.active || p.sinceHit > MERGE_WINDOW || p.age > p.life * 0.6) continue;
-      const dx = p.anchorX - x;
-      const dz = p.anchorZ - z;
-      if (p.enemyId !== enemyId && dx * dx + dz * dz > MERGE_RADIUS_SQ) continue;
+    const target = this.mergeTarget(enemyId, x, z);
+    if (target >= 0) {
+      const p = this.popups[target];
       p.value = Math.min(MAX_VALUE, p.value + damage);
       p.crit = p.crit || crit;
       p.life = p.crit ? CRIT_LIFE : NORMAL_LIFE;
@@ -283,22 +356,10 @@ export class DamageNumbers {
     }
 
     // 2. New popup (steal the oldest when the pool is saturated)
-    let slot: Popup | null = null;
-    let oldestAge = -1;
-    let oldest = this.popups[0];
-    for (let i = 0; i < MAX_POPUPS; i++) {
-      const p = this.popups[i];
-      if (!p.active) {
-        slot = p;
-        break;
-      }
-      if (p.age > oldestAge) {
-        oldestAge = p.age;
-        oldest = p;
-      }
-    }
-    if (!slot) slot = oldest;
-
+    const index = this.winners[1];
+    const slot = this.popups[index];
+    if (slot.active) this.indexAnchor(index, false);
+    else this.live++;
     slot.active = true;
     slot.enemyId = enemyId;
     slot.anchorX = x;
@@ -316,6 +377,8 @@ export class DamageNumbers {
     slot.value = Math.min(MAX_VALUE, damage);
     slot.crit = crit;
     slot.tilt = crit && !reducedMotion ? (this.rng() - 0.5) * 0.24 : 0;
+    this.indexAnchor(index, true);
+    this.updateWinner(index);
     this.writeDigits(slot);
   }
 
@@ -333,22 +396,47 @@ export class DamageNumbers {
     const halfHeight = height * 0.47;
     // Each intersecting rectangle excludes a contiguous run of candidate rows.
     // Reserve room for the entire pop animation so labels stay in their rows as they grow.
-    this.occupiedRows.fill(0);
     const step = height * 1.02;
-    for (let j = 0; j < count * 4; j += 4) {
-      if (x + halfWidth <= this.layout[j] || x - halfWidth >= this.layout[j + 1]) continue;
-      const lo = Math.max(0, Math.ceil((this.layout[j + 2] - halfHeight - y) / step));
-      const hi = Math.min(MAX_POPUPS - 1, Math.floor((this.layout[j + 3] + halfHeight - y) / step));
-      if (hi >= lo) this.occupiedRows.fill(1, lo, hi + 1);
-    }
+    // A label spans at most 0.21 horizontally and 0.06 vertically. Bucket by
+    // left/bottom edge; query a conservative neighborhood and test exact bounds.
+    const left = x - halfWidth, right = x + halfWidth;
+    const column = Math.floor(left * 4);
     let row = 0;
-    while (row < MAX_POPUPS && this.occupiedRows[row]) row++;
+    for (; row < MAX_POPUPS; row += 8) {
+      const minY = y + row * step - halfHeight;
+      const maxY = y + (row + 7) * step + halfHeight;
+      let blocked = 0;
+      for (let half = 0; half < 2 && blocked !== 255; half++) {
+        const columns = this.layoutX.neighbors(column, half);
+        if (!columns) continue;
+        let bands = 0;
+        for (let band = Math.floor((minY - 0.07) * 4); band <= Math.floor(maxY * 4); band++) {
+          bands |= this.layoutY.mask(band, half);
+        }
+        let bits = columns & bands;
+        while (bits && blocked !== 255) {
+          const j = (half * 32 + 31 - Math.clz32(bits & -bits)) * 4;
+          bits &= bits - 1;
+          if (right <= this.layout[j] || left >= this.layout[j + 1]) continue;
+          const lo = Math.max(0, Math.ceil((this.layout[j + 2] - halfHeight - y) / step) - row);
+          const hi = Math.min(7, Math.floor((this.layout[j + 3] + halfHeight - y) / step) - row);
+          if (hi >= lo) blocked |= ((2 << hi) - 1) & (-1 << lo);
+        }
+      }
+      const free = ~blocked & 255;
+      if (free) {
+        row += 31 - Math.clz32(free & -free);
+        break;
+      }
+    }
     const offset = row * step;
     const j = count * 4;
     this.layout[j] = x - halfWidth;
     this.layout[j + 1] = x + halfWidth;
     this.layout[j + 2] = y + offset - halfHeight;
     this.layout[j + 3] = y + offset + halfHeight;
+    this.layoutX.set(Math.floor(this.layout[j] * 4), count, true);
+    this.layoutY.set(Math.floor(this.layout[j + 2] * 4), count, true);
     return offset;
   }
 
@@ -357,16 +445,23 @@ export class DamageNumbers {
     const glyphs = this.glyphAttr.array as Float32Array;
     const styles = this.styleAttr.array as Float32Array;
     let g = 0;
+    const previousLive = this.live;
     let placed = 0;
+    if (this.live && this.camera) {
+      this.layoutX.clear();
+      this.layoutY.clear();
+    }
 
-    for (let i = 0; i < MAX_POPUPS; i++) {
+    for (let i = 0; this.live && i < MAX_POPUPS; i++) {
       const p = this.popups[i];
       if (!p.active) continue;
       p.age += dt;
       p.sinceHit += dt;
       p.popT += dt;
       if (p.age >= p.life) {
+        this.indexAnchor(i, false);
         p.active = false;
+        this.live--;
         continue;
       }
 
@@ -412,18 +507,22 @@ export class DamageNumbers {
       }
     }
 
+    if (this.live !== previousLive) {
+      for (let node = MAX_POPUPS - 1; node > 0; node--) this.selectWinner(node);
+    }
     this.geometry.instanceCount = g;
     this.mesh.visible = g > 0;
     if (g > 0) {
-      this.centerAttr.needsUpdate = true;
-      this.glyphAttr.needsUpdate = true;
-      this.styleAttr.needsUpdate = true;
+      uploadPrefix(this.centerAttr, g);
+      uploadPrefix(this.glyphAttr, g);
+      uploadPrefix(this.styleAttr, g);
     }
   }
 
   public reset(): void {
     this.rng = createSeededRandom(7331);
     for (let i = 0; i < MAX_POPUPS; i++) this.popups[i].active = false;
+    this.resetSlots();
     this.geometry.instanceCount = 0;
     this.mesh.visible = false;
   }
@@ -438,9 +537,7 @@ export class DamageNumbers {
 
   /** Active popup count (diagnostics). */
   public get activeCount(): number {
-    let n = 0;
-    for (let i = 0; i < MAX_POPUPS; i++) if (this.popups[i].active) n++;
-    return n;
+    return this.live;
   }
 
   private writeDigits(p: Popup): void {

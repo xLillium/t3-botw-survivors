@@ -17,6 +17,87 @@ import type { ProceduralVfxTextures } from './ProceduralVfxTextures';
 // Zero-allocation colour helpers
 // ============================================================================
 
+// Three clears updateRanges after each GPU upload. Keep one range per stream so
+// resubmitting a prefix (including several updates before a draw) creates no garbage.
+const prefixRange = Symbol('poolUploadRange');
+type PoolAttribute = THREE.BufferAttribute & { [prefixRange]?: { start: number; count: number } };
+
+function prepareAttribute(attribute: PoolAttribute): void {
+  if (attribute[prefixRange]) return;
+  attribute.setUsage(THREE.DynamicDrawUsage);
+  attribute.addUpdateRange(0, 0);
+  attribute[prefixRange] = attribute.updateRanges[0];
+  attribute.clearUpdateRanges();
+}
+
+export function preparePoolBuffers(root: THREE.Object3D): void {
+  root.traverse(node => {
+    if (!(node instanceof THREE.Mesh)) return;
+    if (node instanceof THREE.InstancedMesh) {
+      // These batch transforms live entirely in instanceMatrix.
+      node.matrixAutoUpdate = false;
+      node.visible = node.count > 0;
+      prepareAttribute(node.instanceMatrix);
+      if (node.instanceColor) prepareAttribute(node.instanceColor);
+    }
+    for (const attr of Object.values(node.geometry.attributes)) {
+      if (attr instanceof THREE.BufferAttribute &&
+          (attr instanceof THREE.InstancedBufferAttribute || attr.usage === THREE.DynamicDrawUsage)) {
+        prepareAttribute(attr);
+      }
+    }
+  });
+}
+
+export function uploadPrefix(attribute: PoolAttribute, count: number): void {
+  if (count === 0) return;
+  const range = attribute[prefixRange]!;
+  range.count = count * attribute.itemSize;
+  attribute.updateRanges[0] = range;
+  attribute.needsUpdate = true;
+}
+
+export function commitInstances(mesh: THREE.InstancedMesh, count: number): void {
+  mesh.count = count;
+  mesh.visible = count > 0;
+  uploadPrefix(mesh.instanceMatrix, count);
+  if (mesh.instanceColor) uploadPrefix(mesh.instanceColor, count);
+}
+
+/**
+ * Expose idle batches for synchronous offscreen rendering. On a cold r184
+ * renderer, draw twice inside the innermost callback: the first main pass
+ * establishes lighting state used by the next shadow pass.
+ */
+export function withPoolWarmup(root: THREE.Object3D, draw: () => void): void {
+  const restore: (() => void)[] = [];
+  try {
+    root.traverse(node => {
+      const visible = node.visible, culled = node.frustumCulled;
+      restore.push(() => { node.visible = visible; node.frustumCulled = culled; });
+      node.visible = true;
+      node.frustumCulled = false;
+      if (node instanceof THREE.InstancedMesh || node instanceof THREE.SkinnedMesh) {
+        // Sorting can cache bounds from a dummy instance or an unposed skeleton.
+        const sphere = node.boundingSphere;
+        restore.push(() => { node.boundingSphere = sphere; });
+      }
+      if (node instanceof THREE.InstancedMesh) {
+        const count = node.count;
+        restore.push(() => { node.count = count; });
+        node.count = Math.max(1, count);
+      } else if (node instanceof THREE.Mesh && node.geometry instanceof THREE.InstancedBufferGeometry) {
+        const geometry = node.geometry, count = geometry.instanceCount;
+        restore.push(() => { geometry.instanceCount = count; });
+        geometry.instanceCount = Math.max(1, count);
+      }
+    });
+    draw();
+  } finally {
+    for (let i = restore.length - 1; i >= 0; i--) restore[i]();
+  }
+}
+
 /** Parses '#rrggbb' without regex/string allocation. */
 export function hexToInt(hex: string): number {
   let n = 0;
@@ -1614,7 +1695,7 @@ export function createFresnelShellMaterial(power = 2.0): THREE.ShaderMaterial {
  */
 export class ShapeBatch {
   readonly mesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
-  private readonly columns: { name: string; attr: THREE.InstancedBufferAttribute }[] = [];
+  private readonly columns: { uniforms: THREE.IUniform[]; attr: THREE.InstancedBufferAttribute }[] = [];
 
   constructor(private readonly sources: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[]) {
     const source = sources[0];
@@ -1634,7 +1715,7 @@ export class ShapeBatch {
       const attr = new THREE.InstancedBufferAttribute(new Float32Array(sources.length * size), size);
       attr.setUsage(THREE.DynamicDrawUsage);
       geometry.setAttribute('i_' + name, attr);
-      this.columns.push({ name, attr });
+      this.columns.push({ uniforms: sources.map(mesh => mesh.material.uniforms[name]), attr });
       const declaration = 'uniform ' + type + ' ' + name + ';';
       vertex = vertex.replace(declaration, '');
       fragment = fragment.replace(declaration, '');
@@ -1659,6 +1740,7 @@ export class ShapeBatch {
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.count = 0;
     this.mesh.visible = false;
+    preparePoolBuffers(this.mesh);
   }
 
   update(): void {
@@ -1669,7 +1751,7 @@ export class ShapeBatch {
       this.mesh.setMatrixAt(count, source.matrixWorld);
       for (let j = 0; j < this.columns.length; j++) {
         const column = this.columns[j];
-        const value = source.material.uniforms[column.name].value;
+        const value = column.uniforms[i].value;
         if (column.attr.itemSize === 3) column.attr.setXYZ(count, value.r, value.g, value.b);
         else column.attr.setX(count, value);
       }
@@ -1678,8 +1760,8 @@ export class ShapeBatch {
     this.mesh.count = count;
     this.mesh.visible = count > 0;
     if (count === 0) return;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    for (let j = 0; j < this.columns.length; j++) this.columns[j].attr.needsUpdate = true;
+    uploadPrefix(this.mesh.instanceMatrix, count);
+    for (let j = 0; j < this.columns.length; j++) uploadPrefix(this.columns[j].attr, count);
   }
 
   dispose(): void {

@@ -1,3 +1,4 @@
+import { commitInstances, preparePoolBuffers, uploadPrefix, withPoolWarmup } from '../vfx/VfxGeometryAndShaders';
 import * as THREE from 'three';
 import { fadeNearLens } from '../vfx/DepthShared';
 import { setBossFramingAnchor } from '../core/CameraRig';
@@ -102,6 +103,7 @@ const MAX_HP_BARS = 36;
 type HitEvent = Extract<GameplayEvent, { type: 'enemy_hit' }>;
 
 class FlinchState implements HitPose {
+  next?: FlinchState;
   id = -1;
   age = 1;
   stepAge = 1;
@@ -153,7 +155,9 @@ export class EnemyVisualPool {
   private readonly swarm: Record<SwarmKind, InstancedEnemies>;
   private readonly pools: Record<'stalker' | 'warden', EnemyRigInstance[]> = { stalker: [], warden: [] };
   private readonly usedCounts = { stalker: 0, warden: 0 };
-  private readonly flinches = new Map<number, FlinchState>();
+  // Rebuild bucket chains from the dense live prefix. Reusing the links avoids
+  // Map tombstones and backing-table growth in sustained hit/expiry churn.
+  private readonly flinches = new Array<FlinchState | undefined>(2048);
   private readonly slots = Array.from({ length: SWARM_CAPACITY * 6 }, () => new FlinchState());
   private activeSlots = 0;
   private lowQuality = false;
@@ -201,11 +205,13 @@ export class EnemyVisualPool {
   private readonly arcOffB = new Float32Array(ARC_POINTS);
   private arcState = 1;
 
+  private warming = false;
   private readonly clip = new THREE.Matrix4();
   private readonly frustum = new THREE.Frustum();
   private readonly previousSceneRender: THREE.Scene['onBeforeRender'];
   private readonly cullSwarm: THREE.Scene['onBeforeRender'] = (renderer, scene, camera, geometry, material, group) => {
     this.previousSceneRender.call(scene, renderer, scene, camera, geometry, material, group);
+    if (this.warming) return;
     const boss = this.usedCounts.warden ? this.pools.warden[0] : this.usedCounts.stalker ? this.pools.stalker[0] : undefined;
     setBossFramingAnchor(camera, boss?.root.position);
     this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(this.root.matrixWorld);
@@ -263,7 +269,7 @@ export class EnemyVisualPool {
     this.shadowMesh = new THREE.InstancedMesh(shadowGeo, shadowMat, MAX_SHADOW_INSTANCES);
     this.shadowMesh.frustumCulled = false;
     this.shadowMesh.renderOrder = 1;
-    this.hideAllInstances(this.shadowMesh, MAX_SHADOW_INSTANCES);
+    this.shadowMesh.count = 0;
     this.root.add(this.shadowMesh);
 
     // 2. Elite Golden Aura Rings (1 draw call)
@@ -309,7 +315,7 @@ export class EnemyVisualPool {
     this.eliteRingMesh = new THREE.InstancedMesh(eliteGeo, this.eliteRingMat, MAX_ELITE_RINGS);
     this.eliteRingMesh.frustumCulled = false;
     this.eliteRingMesh.renderOrder = 2;
-    this.hideAllInstances(this.eliteRingMesh, MAX_ELITE_RINGS);
+    this.eliteRingMesh.count = 0;
     this.root.add(this.eliteRingMesh);
 
     // 3. Minimal Floating HP Bars for Damaged Elites / Mini-Bosses / Boss
@@ -357,6 +363,27 @@ export class EnemyVisualPool {
     for (let i = 0; i < 4; i++) this.allocateLaserSlot();
     this.lungeMesh = this.buildLungeBatch();
     this.volleys = this.buildVolleyBatch();
+    preparePoolBuffers(this.root);
+  }
+
+  public withWarmup(draw: () => void): void {
+    const detached: THREE.Object3D[] = [];
+    const wasWarming = this.warming;
+    this.warming = true;
+    try {
+      for (const kind of BOSSES) {
+        for (const rig of this.pools[kind]) {
+          if (!rig.root.parent) {
+            detached.push(rig.root);
+            this.root.add(rig.root);
+          }
+        }
+      }
+      withPoolWarmup(this.root, draw);
+    } finally {
+      for (const root of detached) this.root.remove(root);
+      this.warming = wasWarming;
+    }
   }
 
   public setLowQuality(enabled: boolean): void {
@@ -364,29 +391,43 @@ export class EnemyVisualPool {
   }
 
   public reset(): void {
-    this.flinches.clear();
+    this.flinches.fill(undefined);
     this.activeSlots = 0;
     this.update(0, [], []);
+  }
+
+  private findFlinch(id: number): FlinchState | undefined {
+    let slot = this.flinches[id & (this.flinches.length - 1)];
+    while (slot && slot.id !== id) slot = slot.next;
+    return slot;
+  }
+
+  private indexFlinch(slot: FlinchState): void {
+    const key = slot.id & (this.flinches.length - 1);
+    slot.next = this.flinches[key];
+    this.flinches[key] = slot;
   }
 
   private updateFlinches(dt: number, events: GameplayEvent[]): void {
     // Dense active prefix; swap expired slots into the free suffix.
     for (let i = this.activeSlots - 1; i >= 0; i--) {
       const slot = this.slots[i];
+      this.flinches[slot.id & (this.flinches.length - 1)] = undefined;
       slot.pending = undefined;
       slot.crit = false;
       slot.age += dt;
       slot.stepAge += dt;
       if (slot.age >= 0.18 && slot.stepAge >= 0.26) {
-        this.flinches.delete(slot.id);
+        slot.next = undefined;
         this.slots[i] = this.slots[--this.activeSlots];
         this.slots[this.activeSlots] = slot;
       }
     }
+    for (let i = 0; i < this.activeSlots; i++) this.indexFlinch(this.slots[i]);
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type !== 'enemy_hit') continue;
-      let slot = this.flinches.get(ev.enemyId);
+      let slot = this.findFlinch(ev.enemyId);
       if (!slot) {
         if (this.activeSlots === this.slots.length) continue;
         slot = this.slots[this.activeSlots++];
@@ -394,7 +435,7 @@ export class EnemyVisualPool {
         slot.age = slot.stepAge = 1;
         slot.pending = undefined;
         slot.crit = false;
-        this.flinches.set(ev.enemyId, slot);
+        this.indexFlinch(slot);
       }
       // Simultaneous hits share one pose. Preserve the heaviest recoil and any crit flash.
       const prior = slot.pending;
@@ -435,7 +476,7 @@ export class EnemyVisualPool {
           : 0;
       const airLift = airRatio > 0 ? Math.sin(airRatio * Math.PI) * (e.isBoss ? 0.55 : 2.35) : 0;
       const bodyY = groundY + airLift;
-      const flinch = this.flinches.get(e.id);
+      const flinch = this.findFlinch(e.id);
       flinch?.pose(e, motion);
       const crit = flinch?.crit ?? false;
       let emitter: THREE.Group | undefined;
@@ -623,21 +664,18 @@ export class EnemyVisualPool {
       }
     }
 
-    this.shadowMesh.count = shadowIdx;
-    this.eliteRingMesh.count = eliteIdx;
-    this.hpBars.count = hpIdx;
-    this.shadowMesh.instanceMatrix.needsUpdate = this.lampCharge.needsUpdate = shadowIdx > 0;
-    this.eliteRingMesh.instanceMatrix.needsUpdate = eliteIdx > 0;
-    this.hpRatios.needsUpdate = hpIdx > 0;
-    this.hpBars.instanceMatrix.needsUpdate = hpIdx > 0;
-    if (this.hpBars.instanceColor) this.hpBars.instanceColor.needsUpdate = hpIdx > 0;
+    commitInstances(this.shadowMesh, shadowIdx);
+    uploadPrefix(this.lampCharge, shadowIdx);
+    commitInstances(this.eliteRingMesh, eliteIdx);
+    commitInstances(this.hpBars, hpIdx);
+    uploadPrefix(this.hpRatios, hpIdx);
 
     // Hide unused telegraph meshes
     this.submitDiscs(this.slams, slamIdx, elapsed);
     for (let i = laserIdx; i < this.laserPool.length; i++) this.laserPool[i].group.visible = false;
-    this.lungeMesh.count = lungeIdx;
+    commitInstances(this.lungeMesh, lungeIdx);
     this.lungeMesh.material.uniforms.uTime.value = elapsed;
-    this.lungeMesh.instanceMatrix.needsUpdate = this.lungeProgress.needsUpdate = lungeIdx > 0;
+    uploadPrefix(this.lungeProgress, lungeIdx);
     this.submitDiscs(this.volleys, volleyIdx, elapsed);
   }
 
@@ -678,16 +716,6 @@ export class EnemyVisualPool {
   private trackMat<T extends THREE.Material>(mat: T): T {
     this.ownedMaterials.push(mat);
     return mat;
-  }
-
-  private hideAllInstances(mesh: THREE.InstancedMesh, count: number): void {
-    this.dummyObj.position.set(0, -30, 0);
-    this.dummyObj.scale.set(0, 0, 0);
-    this.dummyObj.updateMatrix();
-    for (let i = 0; i < count; i++) {
-      mesh.setMatrixAt(i, this.dummyObj.matrix);
-    }
-    mesh.instanceMatrix.needsUpdate = true;
   }
 
   private allocateRig(kind: 'stalker' | 'warden'): EnemyRigInstance {
@@ -744,10 +772,9 @@ export class EnemyVisualPool {
   }
 
   private submitDiscs(batch: DiscBatch, count: number, elapsed: number) {
-    batch.mesh.count = count;
-    batch.mesh.visible = count > 0;
+    commitInstances(batch.mesh, count);
     batch.mesh.material.uniforms.uTime.value = elapsed;
-    batch.mesh.instanceMatrix.needsUpdate = batch.state.needsUpdate = count > 0;
+    uploadPrefix(batch.state, count);
   }
 
   private discBatch(material: THREE.ShaderMaterial): DiscBatch {

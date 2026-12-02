@@ -1,3 +1,4 @@
+import { preparePoolBuffers, uploadPrefix } from '../vfx/VfxGeometryAndShaders';
 import * as THREE from 'three';
 import type { EnemySnapshot } from '../types/contracts';
 import type { BotwToonOptions } from '../utils/toonMaterial';
@@ -386,6 +387,7 @@ export class InstancedEnemies {
         mesh.setColorAt(0, this.eliteColor);
         mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
       }
+      preparePoolBuffers(mesh);
       parent.add(mesh);
       this.meshes.push(mesh);
     }
@@ -432,11 +434,7 @@ export class InstancedEnemies {
       this.meshes[i].count = this.count;
       this.meshes[i].visible = this.count > 0;
     }
-    if (this.count) {
-      this.gait.needsUpdate = this.impact.needsUpdate = this.flinch.needsUpdate = true;
-      this.meshes[0].instanceMatrix.needsUpdate = true;
-      this.meshes[0].instanceColor!.needsUpdate = true;
-    }
+    for (let i = 0; i < this.streams.length; i++) uploadPrefix(this.streams[i], this.count);
     this.submitted = this.count;
     this.count = 0;
   }
@@ -464,8 +462,14 @@ export class InstancedEnemies {
       }
       visible++;
     }
-    for (let j = 0; j < this.meshes.length; j++) this.meshes[j].count = visible;
-    if (dirty) for (let j = 0; j < this.streams.length; j++) this.streams[j].needsUpdate = true;
+    // A later camera can expose an untouched suffix that was never uploaded.
+    if (dirty || visible !== this.meshes[0].count) {
+      for (let j = 0; j < this.streams.length; j++) uploadPrefix(this.streams[j], visible);
+    }
+    for (let j = 0; j < this.meshes.length; j++) {
+      this.meshes[j].count = visible;
+      this.meshes[j].visible = visible > 0;
+    }
   }
 
   dispose() {

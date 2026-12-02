@@ -115,9 +115,9 @@ export function buildStylizedGrassTuftGeometry(): THREE.BufferGeometry {
         acrossZ = Math.cos(yaw);
       const along = blade.root + blade.arc * t * t;
       positions.push(
-        dx * along + acrossX * side * width,
+        dx * along + acrossX * side * width * .73,
         t * blade.height,
-        dz * along + acrossZ * side * width,
+        dz * along + acrossZ * side * width * .73,
       );
       normals.push(
         dx * (0.25 + 0.43 * t) + acrossX * side * 0.26,
@@ -434,6 +434,8 @@ const GRASS_VERTEX_PARS = /* glsl */ `
   attribute vec3 aBladeMeta;   // x = hueTint, y = phase, z = bend stiffness
   attribute vec3 aGroundColor; // linear terrain colour under the root
   uniform float uLowQualityWidthBoost;
+  uniform vec4 uShrineSpill[3];
+  varying float vClearing;
   varying float vMgHeightT;
   varying float vMgWindCrest;
   varying float vMgHueTint;
@@ -472,7 +474,12 @@ const GRASS_VERTEX_MAIN = /* glsl */ `
   vec3 mgC2 = mgInst[2];
   vec3 mgInvSq = 1.0 / max(vec3(dot(mgC0, mgC0), dot(mgC1, mgC1), dot(mgC2, mgC2)), vec3(1e-6));
   vec3 mgOrigin = instanceMatrix[3].xyz;
-  transformed.y *= mix(.64, 1., smoothstep(.32,1.22,distance(mgOrigin.xz,uPushers[0].xy)));
+  vClearing = 0.;
+  for (int i = 0; i < 3; i++) {
+    vec2 d = (mgOrigin.xz-uShrineSpill[i].xy)*uShrineSpill[i].z;
+    vClearing = max(vClearing, uShrineSpill[i].w*(1.-smoothstep(.15,1.,dot(d,d))));
+  }
+  transformed.y *= mix(.40, 1., smoothstep(.34,1.35,distance(mgOrigin.xz,uPushers[0].xy)));
   float mgBladeH = max(0.12, length(mgC1));
 
   // Rolling spring wind + travelling gust wave + per-blade flutter
@@ -523,6 +530,7 @@ const MEADOW_FRAGMENT_PARS = /* glsl */ `
 `;
 
 const GRASS_FRAGMENT_PARS = /* glsl */ `
+  varying float vClearing;
   varying float vMgHeightT;
   varying float vMgWindCrest;
   varying float vMgHueTint;
@@ -549,6 +557,8 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   vec3 tipCol = mix(vec3(.224, .272, .067), vec3(.38, .36, .078), vMgHueTint);
   vec3 albedo = mix(rootCol, midCol, smoothstep(0.0, 0.44, h));
   albedo = mix(albedo, tipCol, smoothstep(0.42, 1.0, h));
+  float bladeDetail = mix(.53, .23, smoothstep(6., 23., camDist)) * (1.-.7*uClimax);
+  albedo = mix(rootCol, albedo, bladeDetail);
 
   // Shared cloud shadows + real directional cast shadows (identical to terrain)
   float cloudSun = uCloudShadowStrength > 0.001
@@ -560,7 +570,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   float NdotL = dot(N, L);
   float bladeLit = smoothstep(-0.22, 0.38, NdotL);
   float groundLit = smoothstep(-0.06, 0.24, L.y);
-  float litStep = mix(groundLit, bladeLit, smoothstep(0.0, 0.35, h)) * mix(0.32, 1.0, dirShadow);
+  float litStep = mix(groundLit, bladeLit, bladeDetail * h) * mix(0.46, 1.0, dirShadow);
 
   vec3 shadowFloor = mix(vec3(0.12, 0.18, 0.26), vec3(0.16, 0.08, 0.11), uClimax);
   vec3 shadowTint = mix(vec3(0.44, 0.55, 0.68), max(uShadowColor * 1.22, shadowFloor), 0.65);
@@ -573,7 +583,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   vec3 col = mix(shadowTone, litTone, litStep) + meadowShadowBounce(dirShadow, uClimax);
 
   // Root occlusion softens through the lower half of the blade.
-  col *= mix(0.78, 1.0, smoothstep(0.0, 0.48, h));
+  col *= mix(0.96, 1.0, smoothstep(0.0, 0.48, h));
 
   // Beer-Lambert chlorophyll transmission when the sun shines through blades
   float bladeThick = mix(0.088, 0.020, h);
@@ -581,22 +591,22 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   float backBase = max(dot(V, -L), 0.0);
   float backWrap = max(dot(-N, L), 0.0) * 0.65 + 0.35 * (backBase * backBase * backBase);
   float sssAmt = (0.62 * backWrap + 0.38 * waveHighlight) * cloudSun * dirShadow * smoothstep(0.08, 0.48, h);
-  col += albedo * chloroTrans * uSunColor * sssAmt;
+  col += albedo * chloroTrans * uSunColor * sssAmt * bladeDetail;
 
   // Gust tip catchlight rolling across the meadow
   col += uRimColor * pow(max(0.0001, h), 2.5) * (0.024 + 0.095 * waveHighlight)
-       * cloudSun * mix(0.45, 1.0, dirShadow);
+       * cloudSun * dirShadow * bladeDetail;
 
   // Warden sunset grade (matches terrain; no Blood Moon blackout)
   if (uClimax > 0.001) {
-    vec3 sunsetGrade = col * vec3(1.12, 0.74, 0.62) + vec3(0.028, 0.009, 0.008) * (0.4 + 0.6 * vMgWindCrest);
-    float tipCatch = smoothstep(.72, .98, h) * smoothstep(-.30, .58, NdotL);
-    sunsetGrade += vec3(1.66,.71,.12) * tipCatch * (.42 + .58 * dirShadow);
-    col = mix(col, sunsetGrade, uClimax * 0.52);
+    float wash = dot(rootCol, vec3(.30,.58,.12)) * (.63+.37*cloudSun*dirShadow);
+    vec3 twilight = vec3(.025,.015,.033) + wash*vec3(.44,.16,.37);
+    col = mix(col, twilight*(.90+.20*h), uClimax);
   }
 
   // Strictly sub-bloom base clamp, then apply dynamic VFX point lights
   col = clamp(col, vec3(0.0), vec3(0.92));
+  col *= mix(vec3(1.), vec3(.42,.56,.58), vClearing);
   vec3 viewN = normalize((viewMatrix * vec4(N, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
   outgoingLight = min(col + evalMeadowPointLights(viewN, albedo), vec3(0.98));
   #include <opaque_fragment>
@@ -1103,7 +1113,7 @@ export class MeadowGrass {
       const clump = valueNoise2D(x * 0.55 + 3.3, z * 0.55 - 1.2);
       const bank = valueNoise2D(x * 0.13, z * 0.16) + 0.21 * (1 - Math.abs(pathT * 2 - 1));
       let height = 0.26 + 0.3 * bank + 0.19 * clump + 0.14 * rng();
-      height *= (1 - 0.68 * pathT) * (1 - 0.45 * wornT);
+      height *= (1 - 0.86 * pathT) * (1 - 0.58 * wornT);
       height *= 0.8 + 0.2 * smoothstep(9.0, 11.5, r);
       // Broad tufts so neighbouring clumps overlap into one continuous carpet
       const width = (1.02 + rng() * 0.46) * (1 + 0.2 * smoothstep(30, 46, r));

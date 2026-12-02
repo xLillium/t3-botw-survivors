@@ -54,6 +54,11 @@ export interface BotwToonOptions {
   rimColor?: THREE.ColorRepresentation;
   rimStrength?: number;
   rimPower?: number;
+  shadowTint?: THREE.ColorRepresentation;
+  shadowTintStrength?: number;
+  hairSpecColor?: THREE.ColorRepresentation;
+  hairSpecStrength?: number;
+  vertexColors?: boolean;
   soft?: boolean;
   side?: THREE.Side;
   transparent?: boolean;
@@ -74,6 +79,7 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
     side: opts.side ?? THREE.FrontSide,
     transparent: opts.transparent ?? false,
     opacity: opts.opacity ?? 1,
+    vertexColors: opts.vertexColors ?? false,
   });
 
   const rimColor = new THREE.Color(opts.rimColor ?? '#fff1be');
@@ -81,7 +87,7 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
   const rimPower = opts.rimPower ?? 2.6;
 
   // The shader is identical across palettes. Three uploads uniforms per material.
-  mat.customProgramCacheKey = () => 'botw_cel_rim_v2';
+  mat.customProgramCacheKey = () => 'botw_cel_rim_v3';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRimColor = { value: rimColor };
     shader.uniforms.uRimStrength = { value: rimStrength };
@@ -89,6 +95,10 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
     shader.uniforms.uClimax = climaxRim;
     shader.uniforms.uCoralRim = coralRim;
     shader.uniforms.uClimaxRimBoost = { value: opts.climaxRimBoost ?? 0 };
+    shader.uniforms.uShadowTint = { value: new THREE.Color(opts.shadowTint ?? '#d97e46') };
+    shader.uniforms.uShadowTintStrength = { value: THREE.MathUtils.clamp(opts.shadowTintStrength ?? 0, 0, 1) };
+    shader.uniforms.uHairSpecColor = { value: new THREE.Color(opts.hairSpecColor ?? '#ffe6ad') };
+    shader.uniforms.uHairSpecStrength = { value: THREE.MathUtils.clamp(opts.hairSpecStrength ?? 0, 0, 1) };
 
     shader.fragmentShader = `
       uniform vec3 uRimColor;
@@ -97,6 +107,10 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
       uniform float uClimax;
       uniform vec3 uCoralRim;
       uniform float uClimaxRimBoost;
+      uniform vec3 uShadowTint;
+      uniform float uShadowTintStrength;
+      uniform vec3 uHairSpecColor;
+      uniform float uHairSpecStrength;
     ` + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
@@ -107,6 +121,24 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
       float rimStrength = uRimStrength + uClimax * uClimaxRimBoost;
       vec3 rimLight = mix(uRimColor, uCoralRim, uClimax) * rim * rimStrength;
       vec3 diffuseLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+      if (uShadowTintStrength > 0.0 || uHairSpecStrength > 0.0) {
+        // Divide out albedo so a dark strand in sunlight still takes a highlight.
+        const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+        float surfaceLuma = dot(diffuseLight, luma);
+        float illumination = surfaceLuma / max(0.0001, dot(diffuseColor.rgb, luma));
+        float shadow = 1.0 - smoothstep(0.22, 0.82, illumination);
+        vec3 tinted = uShadowTint * (surfaceLuma / max(0.0001, dot(uShadowTint, luma)));
+        diffuseLight = mix(diffuseLight, tinted, shadow * uShadowTintStrength);
+        if (uHairSpecStrength > 0.0) {
+          vec3 up = viewMatrix[1].xyz;
+          vec3 n = normalize(normal + vec3(1e-5));
+          // A narrow latitude across the locks, sliding with the reflected view.
+          float latitude = dot(reflect(-botwViewDir, n), up);
+          float band = 1.0 - smoothstep(0.055, 0.23, abs(latitude - 0.48));
+          float crown = smoothstep(0.02, 0.48, dot(n, up));
+          diffuseLight += uHairSpecColor * (band * crown * (1.0 - shadow) * uHairSpecStrength);
+        }
+      }
       diffuseLight += rimLight * mix(0.35, 1.0, smoothstep(-0.35, 0.75, normal.y));
       // Reserve HDR headroom for emissive radiance. Keep the surface hue at the ceiling.
       diffuseLight /= max(1.0, max(diffuseLight.r, max(diffuseLight.g, diffuseLight.b)));
@@ -116,6 +148,89 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
     );
   };
 
+  return mat;
+}
+
+/** Weld directions only. UV seam vertices retain their topology and skin weights. */
+export function computeSmoothOutlineNormals(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const hull = source.clone();
+  for (const name of Object.keys(hull.attributes)) {
+    if (!['position', 'normal', 'skinIndex', 'skinWeight'].includes(name)) hull.deleteAttribute(name);
+  }
+  hull.morphAttributes = {};
+  const positions = hull.getAttribute('position');
+  if (!hull.hasAttribute('normal')) hull.computeVertexNormals();
+  const normals = hull.getAttribute('normal');
+  const smooth = new THREE.Float32BufferAttribute(new Float32Array(positions.count * 3), 3);
+  const groups = new Map<string, { sum: THREE.Vector3; first: THREE.Vector3 }>();
+  const directions: THREE.Vector3[] = [];
+  const seen = new Set<string>();
+  const n = new THREE.Vector3();
+  const quantize = (v: number) => Math.round(v * 10000);
+  for (let i = 0; i < positions.count; i++) {
+    const key = [positions.getX(i), positions.getY(i), positions.getZ(i)].map(quantize).join(',');
+    n.fromBufferAttribute(normals, i).normalize();
+    let group = groups.get(key);
+    if (!group) {
+      group = { sum: new THREE.Vector3(), first: n.clone() };
+      groups.set(key, group);
+    }
+    directions.push(group.sum);
+    // Tessellating one face into more triangles must not pull the corner toward it.
+    const directionKey = key + '/' + [n.x, n.y, n.z].map(quantize).join(',');
+    if (!seen.has(directionKey)) {
+      seen.add(directionKey);
+      group.sum.add(n);
+      if (group.first.lengthSq() === 0) group.first.copy(n);
+    }
+  }
+  for (const { sum, first } of groups.values()) {
+    // At a two-sided seam, opposite normals can cancel exactly.
+    if (sum.lengthSq() < 1e-12) sum.copy(first);
+    sum.normalize();
+  }
+  directions.forEach((v, i) => smooth.setXYZ(i, v.x, v.y, v.z));
+  hull.setAttribute('normal', smooth);
+  return hull;
+}
+
+export interface DistanceOutlineOptions {
+  color?: THREE.ColorRepresentation;
+  width?: number;
+  refDistance?: number;
+  minScale?: number;
+  maxScale?: number;
+  depthBias?: number;
+}
+
+export function createDistanceScaledOutlineMaterial(opts: DistanceOutlineOptions = {}): THREE.MeshBasicMaterial {
+  const mat = new THREE.MeshBasicMaterial({ color: opts.color ?? '#312825', side: THREE.BackSide, fog: true });
+  const minScale = Math.max(0, opts.minScale ?? 0.4);
+  mat.customProgramCacheKey = () => 'botw_dist_outline_v1';
+  mat.onBeforeCompile = shader => {
+    shader.uniforms.uOutlineWidth = { value: Math.max(0, opts.width ?? 0.006) };
+    shader.uniforms.uOutlineRefDist = { value: Math.max(0.0001, opts.refDistance ?? 4) };
+    shader.uniforms.uOutlineMinScale = { value: minScale };
+    shader.uniforms.uOutlineMaxScale = { value: Math.max(minScale, opts.maxScale ?? 3) };
+    shader.uniforms.uOutlineDepthBias = { value: Math.max(0, opts.depthBias ?? 0.0008) };
+    // r184 meshbasic guards its *entire* normal pipeline. Enable it for plain
+    // meshes too so both variants use the stock bone, instance and normal matrices.
+    shader.vertexShader = `
+      uniform float uOutlineWidth, uOutlineRefDist, uOutlineMinScale, uOutlineMaxScale, uOutlineDepthBias;
+    ` + shader.vertexShader.replace('#if defined ( USE_ENVMAP ) || defined ( USE_SKINNING )', '#if 1')
+      .replace('#include <project_vertex>', THREE.ShaderChunk.project_vertex.replace(
+        'gl_Position = projectionMatrix * mvPosition;',
+        `
+        // defaultnormal_vertex flips the normal for BackSide lighting. Extrude outward.
+        vec3 outward = normalize(-transformedNormal + vec3(1e-5));
+        float camDist = max(0.35, -mvPosition.z);
+        float distScale = clamp(pow(max(0.0001, camDist / uOutlineRefDist), 0.72), uOutlineMinScale, uOutlineMaxScale);
+        mvPosition.xyz += outward * (uOutlineWidth * distScale);
+        mvPosition.z -= uOutlineDepthBias * distScale;
+        gl_Position = projectionMatrix * mvPosition;
+        `,
+      ));
+  };
   return mat;
 }
 

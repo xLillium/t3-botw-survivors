@@ -51,7 +51,7 @@ async function cacheFirst(request) {
   return response;
 }
 
-async function staleWhileRevalidate(request) {
+async function staleWhileRevalidate(event, request) {
   const cache = await caches.open(CACHE);
   const cached = await cache.match(request);
   const networkPromise = fetch(request)
@@ -60,7 +60,10 @@ async function staleWhileRevalidate(request) {
       return response;
     })
     .catch(() => null);
-  if (cached) return cached;
+  if (cached) {
+    event.waitUntil(networkPromise);
+    return cached;
+  }
   return (await networkPromise) ?? Response.error();
 }
 
@@ -72,6 +75,6 @@ self.addEventListener('fetch', event => {
   if (request.mode === 'navigate') event.respondWith(navigate(request));
   else if (url.pathname.startsWith('/assets/')) event.respondWith(cacheFirst(request));
   else if (url.pathname.startsWith('/icons/') || url.pathname === '/manifest.webmanifest') {
-    event.respondWith(staleWhileRevalidate(request));
+    event.respondWith(staleWhileRevalidate(event, request));
   }
 });

@@ -13,12 +13,14 @@ export class HeroCameraRig {
   // Closer, slightly lower 3/4 heroic survivors offset (~90-100px hero height at 720p)
   private readonly baseOffset = new THREE.Vector3(0, 8.9, 10.9);
   private readonly desiredCameraPos = new THREE.Vector3();
+  private readonly coarsePointerQuery: MediaQueryList | null;
 
   private currentFov = 42;
   private currentZoom = 1.0;
   private trauma = 0;
 
   constructor(private readonly camera: THREE.PerspectiveCamera) {
+    this.coarsePointerQuery = typeof window !== 'undefined' ? window.matchMedia?.('(pointer: coarse)') ?? null : null;
     this.camera.fov = 42;
     this.camera.near = 0.2;
     this.camera.far = 260;
@@ -139,7 +141,7 @@ export class HeroCameraRig {
     if (
       this.camera.aspect > 1.95 &&
       window.innerHeight <= 600 &&
-      window.matchMedia?.('(pointer: coarse)').matches
+      this.coarsePointerQuery?.matches
     ) {
       return 1 - Math.min(0.07, (this.camera.aspect - 1.95) * 0.25);
     }

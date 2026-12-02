@@ -360,4 +360,62 @@ test.describe('Mobile PWA, Landscape UX & Responsive UI', () => {
       await context.close();
     }
   });
+
+  test('android mobile: dismissed install falls back to Fullscreen instead of re-firing beforeinstallprompt', async ({ browser }) => {
+    const { defaultBrowserType: _dbt, ...pixel } = devices['Pixel 5'];
+    const context = await browser.newContext({
+      ...pixel,
+      viewport: { width: 851, height: 393 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    const { consoleErrors, pageErrors } = attachErrorCollector(page);
+
+    try {
+      await page.addInitScript(() => {
+        localStorage.setItem('wildsong.pwa.installDismissed', '1');
+      });
+
+      await page.goto('/');
+      await page.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 8);
+
+      // Stub requestFullscreen on <html> and fire a simulated beforeinstallprompt after load
+      // on a return visit where installDismissed is already persisted.
+      await page.evaluate(() => {
+        const w = window as unknown as { __fsCalls: number; __promptCalls: number };
+        w.__fsCalls = 0;
+        w.__promptCalls = 0;
+        document.documentElement.requestFullscreen = async () => {
+          w.__fsCalls += 1;
+        };
+        const ev = new Event('beforeinstallprompt', { cancelable: true }) as Event & {
+          prompt?: () => Promise<void>;
+          userChoice?: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+        };
+        ev.prompt = async () => {
+          w.__promptCalls += 1;
+        };
+        ev.userChoice = Promise.resolve({ outcome: 'dismissed' });
+        window.dispatchEvent(ev);
+      });
+
+      const titleFsBtn = page.locator('.ws-title__link--device');
+      await expect(titleFsBtn).toBeVisible();
+      await expect(titleFsBtn).toContainText('Fullscreen');
+      await titleFsBtn.click();
+
+      const counts = await page.evaluate(() => ({
+        fs: (window as unknown as { __fsCalls?: number }).__fsCalls ?? 0,
+        prompt: (window as unknown as { __promptCalls?: number }).__promptCalls ?? 0,
+      }));
+      expect(counts.prompt).toBe(0);
+      expect(counts.fs).toBe(1);
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
 });

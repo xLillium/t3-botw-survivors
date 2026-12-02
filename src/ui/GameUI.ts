@@ -1375,16 +1375,18 @@ export class GameUI {
   private runDeviceAction(action: string): void {
     const m = this.mobile;
     switch (action) {
-      case 'install-app':
+      case 'install-app': {
         this.callbacks.onUiSound?.('click');
-        if (m.canInstallPrompt && this.callbacks.onRequestInstall) {
+        const allowInstall = !m.isStandalone && !m.installDismissed;
+        if (allowInstall && m.canInstallPrompt && this.callbacks.onRequestInstall) {
           this.callbacks.onRequestInstall();
-        } else if (m.isIosSafari && !m.isStandalone) {
+        } else if (allowInstall && m.isIosSafari) {
           this.openInstallGuide();
         } else if (m.canFullscreen && !m.isStandalone) {
           this.callbacks.onToggleFullscreen?.();
         }
         return;
+      }
       case 'fullscreen':
         if (!this.callbacks.onToggleFullscreen) return;
         this.callbacks.onUiSound?.('click');

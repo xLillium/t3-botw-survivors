@@ -11,7 +11,7 @@
 <p>
   <a href="https://t3-botw-survivors.vercel.app"><img src="https://img.shields.io/badge/▶%20Play%20Live-Browser%20%26%20Phone-4CE8D6?style=for-the-badge&labelColor=0D1922" alt="Play Live in Browser and Phone" /></a>
   <a href="https://t3-botw-survivors.vercel.app/?showcase=hero"><img src="https://img.shields.io/badge/Hero%20Studio-3D%20Viewer-E6C87A?style=for-the-badge&labelColor=0D1922" alt="Open Aelion 3D Hero Studio" /></a>
-  <a href="https://raw.githubusercontent.com/xLillium/t3-botw-survivors/media/wildsong-launch-1080p.mp4"><img src="https://img.shields.io/badge/60s%20Launch%20Film-1080p%20MP4-F47359?style=for-the-badge&labelColor=0D1922" alt="Watch 60s 1080p Launch Film" /></a>
+  <a href="https://github.com/xLillium/t3-botw-survivors/blob/media/wildsong-launch-1080p.mp4"><img src="https://img.shields.io/badge/60s%20Launch%20Film-1080p%20MP4-F47359?style=for-the-badge&labelColor=0D1922" alt="Watch 60s 1080p Launch Film" /></a>
 </p>
 
 <p>
@@ -24,8 +24,8 @@
 
 <br />
 
-<a href="https://raw.githubusercontent.com/xLillium/t3-botw-survivors/media/wildsong-launch-1080p.mp4">
-  <img src="https://raw.githubusercontent.com/xLillium/t3-botw-survivors/media/wildsong-launch-preview.gif" alt="WILDSONG: Echoes of the Ruins — 60-second launch film preview showing Aelion, Meadow Awakening, Ancient Shrines, 6 Evolved Relics, Ancient Warden Boss, Desktop Web and Mobile Touch" width="780" />
+<a href="https://github.com/xLillium/t3-botw-survivors/blob/media/wildsong-launch-1080p.mp4">
+  <img src="https://github.com/xLillium/t3-botw-survivors/blob/media/wildsong-launch-preview.gif?raw=true" alt="WILDSONG: Echoes of the Ruins — 60-second launch film preview showing Aelion, Meadow Awakening, Ancient Shrines, 6 Evolved Relics, Ancient Warden Boss, Desktop Web and Mobile Touch" width="780" />
 </a>
 
 <p>
@@ -194,7 +194,7 @@ Open **http://127.0.0.1:5188** to play (or **http://127.0.0.1:5188/?showcase=her
 <details>
 <summary>Launch film audio &amp; media credits</summary>
 
-- **Full 1080p MP4 (26.5 MB, H.264 + AAC):** [wildsong-launch-1080p.mp4](https://raw.githubusercontent.com/xLillium/t3-botw-survivors/media/wildsong-launch-1080p.mp4)
+- **Full 1080p MP4 (26.5 MB, H.264 + AAC):** [wildsong-launch-1080p.mp4](https://github.com/xLillium/t3-botw-survivors/blob/media/wildsong-launch-1080p.mp4)
 - **Music:** *"A New Life"* by Eugenio Mininni ([Mixkit Free Music Licence](https://mixkit.co/free-stock-music/discover/a-new-life/))
 - **Sound Effects:** Kenney *Interface Sounds* &amp; *RPG Audio* ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)), Mixkit *Modern technology select* &amp; *Paper quick slice* ([Mixkit SFX Free Licence](https://mixkit.co/license/#sfxFree))
 - **Footage &amp; Visuals:** Original real-time WebGL recordings captured directly from *WILDSONG: Echoes of the Ruins*

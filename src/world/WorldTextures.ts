@@ -97,44 +97,81 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // 4. Subtle dry wheel-track aggregate hints along radial trails (main ochre path & watercolor edge live in GLSL)
-  for (const direction of MEADOW_TRAILS) {
+  // Paint within the same world-space trails used by the grass mask. Interrupted
+  // ruts, soft banks of damp earth, and light grit stay registered at every LOD.
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(pxPerMeter, pxPerMeter);
+  for (let lane = 0; lane <= MEADOW_TRAILS.length; lane++) {
+    const ring = lane === MEADOW_TRAILS.length;
+    const dir = MEADOW_TRAILS[lane] ?? 0;
+    const at = (t: number, offset: number): [number, number] => {
+      if (ring) {
+        const a = t * Math.PI * 2;
+        const r = 29.5 + 3.2 * Math.sin(3 * a + 0.65) + 1.1 * Math.cos(5 * a - 1.1) + offset;
+        return [r * Math.cos(a), r * Math.sin(a)];
+      }
+      const r = 9.35 + t * 38.3,
+        a = meadowTrailAngle(dir, r);
+      return [r * Math.cos(a) - offset * Math.sin(a), r * Math.sin(a) + offset * Math.cos(a)];
+    };
     ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(pxPerMeter, pxPerMeter);
     const trail = new Path2D();
+    const steps = ring ? 290 : 84;
     for (const side of [-1, 1]) {
-      for (let i = 0; i <= 88; i++) {
-        const r = 9.4 + (side < 0 ? i : 88 - i) * 0.42;
-        const a = meadowTrailAngle(direction, r);
-        const w = side * (1.72 + 0.34 * Math.sin(r * 0.53 + direction) + rng() * 0.38);
-        const x = Math.cos(a) * r - Math.sin(a) * w;
-        const z = Math.sin(a) * r + Math.cos(a) * w;
-        if (side < 0 && i === 0) trail.moveTo(x, z);
+      for (let j = 0; j <= steps; j++) {
+        const t = (side < 0 ? j : steps - j) / steps;
+        const w = (ring ? 1.14 : 1.69) + 0.21 * Math.sin(t * 46 + dir) + rng() * 0.43;
+        const [x, z] = at(t, side * w);
+        if (side < 0 && j === 0) trail.moveTo(x, z);
         else trail.lineTo(x, z);
       }
     }
     trail.closePath();
-    ctx.fillStyle = 'rgba(156,126,78,0.34)';
+    ctx.fillStyle = ring ? 'rgba(144,112,72,0.41)' : 'rgba(157,122,75,0.60)';
     ctx.fill(trail);
     ctx.clip(trail);
-    for (let i = 0; i < 1200; i++) {
-      const r = 9.4 + rng() * 38;
-      const a = meadowTrailAngle(direction, r);
-      const offset = (rng() - 0.5) * 4.6;
-      const x = r * Math.cos(a) - offset * Math.sin(a);
-      const z = r * Math.sin(a) + offset * Math.cos(a);
-      const rut = Math.abs(Math.abs(offset) - 0.70) < 0.26;
-      ctx.strokeStyle = rut ? 'rgba(188,152,98,.36)' : i % 3 ? 'rgba(110,88,58,.20)' : 'rgba(182,162,118,.34)';
-      const len = 0.08 + rng() * (rut ? 1.1 : 0.45);
-      ctx.lineWidth = 0.024 + rng() * 0.095;
-      ctx.beginPath();
-      ctx.moveTo(x, z);
-      ctx.lineTo(x + Math.cos(a + 0.19) * len, z + Math.sin(a + 0.19) * len);
-      ctx.stroke();
+    for (let i = 0; i < (ring ? 510 : 145); i++) {
+      const t = rng(),
+        offset = (rng() - 0.5) * 3.9;
+      const [x, z] = at(t, offset);
+      const radius = 0.18 + rng() * 0.89;
+      const wash = ctx.createRadialGradient(x, z, 0, x, z, radius);
+      wash.addColorStop(0, Math.abs(offset) > 0.88 ? 'rgba(77,75,46,.78)' : 'rgba(210,172,111,.68)');
+      wash.addColorStop(1, 'rgba(124,101,63,0)');
+      ctx.fillStyle = wash;
+      ctx.fillRect(x - radius, z - radius, 2 * radius, 2 * radius);
+    }
+    // Wheel and foot wear cuts short arcs into the trail. Keep the centre ridge.
+    for (let i = 0; i < (ring ? 235 : 92); i++) {
+      const t = rng(),
+        side = rng() < 0.5 ? -1 : 1;
+      const offset = side * (0.62 + 0.13 * Math.sin(t * 31) + rng() * 0.16);
+      const run = (0.6 + rng() * 2.9) / (ring ? 188 : 38.3);
+      for (let lip = 0; lip < 2; lip++) {
+        ctx.beginPath();
+        for (let j = 0; j <= 4; j++) {
+          const [x, z] = at(t + (run * j) / 4, offset + lip * 0.095);
+          if (!j) ctx.moveTo(x, z);
+          else ctx.lineTo(x, z);
+        }
+        ctx.lineWidth = lip ? 0.068 : 0.13;
+        ctx.strokeStyle = lip ? 'rgba(207,174,115,.35)' : 'rgba(89,65,41,.37)';
+        ctx.stroke();
+      }
+    }
+    for (let i = 0; i < (ring ? 6000 : 1550); i++) {
+      const [x, z] = at(rng(), (rng() - 0.5) * 4.5);
+      const w = 0.024 + rng() * rng() * 0.105,
+        h = w * (0.35 + rng() * 0.48);
+      ctx.fillStyle = 'rgba(78,67,48,.46)';
+      ctx.fillRect(x, z, w, h * 1.6);
+      ctx.fillStyle = i % 3 ? 'rgba(189,167,122,.63)' : 'rgba(218,201,158,.68)';
+      ctx.fillRect(x - w * 0.1, z - h * 0.46, w * 0.85, h);
     }
     ctx.restore();
   }
+  ctx.restore();
 
   // 5. Outer Cliff Rim Limestone & Moss Border (radius 44..64m)
   const rimInner = 44.5 * pxPerMeter;
@@ -201,7 +238,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   // mineral strokes, occasional hairline fissures and creeping moss/lichen along outer joints.
   const courses = [0.02, 1.92, 3.08, 4.55, 6.05, 7.68, 9.24, 10.12];
   const blocks = [6, 12, 16, 20, 24, 28, 32];
-  const stone = ['#aea286', '#b5a88b', '#a89d81', '#b2a588', '#b7ac91', '#afa489'];
+  const stone = ['#ada48c', '#b7ab8e', '#a59f89', '#b4a58c', '#beb399', '#aaa48c'];
   for (let row = 0; row < blocks.length; row++) {
     const n = blocks[row];
     const step = Math.PI * 2 / n;
@@ -220,10 +257,19 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
       ctx.clip(slab);
       ctx.fillStyle = stone[Math.floor(rng() * stone.length)];
       ctx.fill(slab);
+      // Subtle cloudy iron and water stains span part of each porous flag.
+      const stainR = 0.4 + rng() * 1.2;
+      const stainX = Math.cos(mid) * (r0 + r1) * 0.5,
+        stainZ = Math.sin(mid) * (r0 + r1) * 0.5;
+      const stain = ctx.createRadialGradient(stainX, stainZ, 0, stainX, stainZ, stainR);
+      stain.addColorStop(0, row > 3 ? 'rgba(82,89,61,.38)' : 'rgba(126,103,71,.34)');
+      stain.addColorStop(1, 'rgba(126,103,71,0)');
+      ctx.fillStyle = stain;
+      ctx.fill(slab);
       ctx.save();
-      ctx.translate(0.048, 0.065);
+      ctx.translate(0.046, 0.082);
       ctx.strokeStyle = 'rgba(232,217,182,.72)';
-      ctx.lineWidth = 0.085;
+      ctx.lineWidth = 0.14;
       ctx.stroke(slab);
       ctx.restore();
       ctx.strokeStyle = 'rgba(84,78,56,.52)';
@@ -348,30 +394,71 @@ export function createRuinsStoneTexture(): THREE.CanvasTexture {
     ctx.fill();
   }
 
-  // Carved horizontal stone block courses & flutes
-  ctx.strokeStyle = 'rgba(92, 86, 72, 0.42)';
-  ctx.lineWidth = 2;
-  for (let y = 32; y < size; y += 48) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(size, y);
-    ctx.stroke();
+  // Staggered ashlar courses. Chips break the upper lip of each joint;
+  // paired offsets describe a lit bevel above the shaded mortar groove.
+  const rows = [0, 61, 131, 189, size];
+  const seams = [
+    [22, 131],
+    [82, 210],
+    [11, 107, 198],
+    [61, 182],
+  ];
+  for (let row = 0; row < 4; row++) {
+    const top = rows[row],
+      bottom = rows[row + 1];
+    const bed = new Path2D();
+    bed.moveTo(0, top);
+    for (let x = 8; x < size; x += 8) bed.lineTo(x, top + (rng() - 0.5) * 2.8);
+    bed.lineTo(size, top);
+    const joints = new Path2D(bed);
+    for (const left of seams[row]) {
+      const tilt = (rng() - 0.5) * 4;
+      joints.moveTo(left, top);
+      joints.lineTo(left + tilt, top + (bottom - top) * 0.49);
+      joints.lineTo(left + tilt - 1, bottom);
+      // Shallow parallel tooth-chisel marks weather out before the next joint.
+      for (let k = 0; k < 9; k++) {
+        const x = left + 5 + k * 2.7,
+          y = top + 7 + rng() * 5;
+        ctx.strokeStyle = k % 2 ? 'rgba(228,216,185,.50)' : 'rgba(114,103,78,.31)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + 2 + rng() * 3, y + 3 + rng() * 4);
+        ctx.stroke();
+      }
+      for (let i = 0; i < 30; i++) {
+        const t = rng(),
+          y = top + t * (bottom - top),
+          x = left + tilt * t + (rng() - 0.5) * 8;
+        ctx.fillStyle = i % 3 ? 'rgba(103,112,73,.53)' : 'rgba(156,159,115,.67)';
+        ctx.fillRect(x, y, 1 + rng() * 4, 1 + rng() * 6);
+      }
+    }
+    ctx.save();
+    ctx.translate(1.4, 2.0);
+    ctx.strokeStyle = 'rgba(235,224,196,.75)';
+    ctx.lineWidth = 3.4;
+    ctx.stroke(joints);
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(108,105,82,.70)';
+    ctx.lineWidth = 3.5;
+    ctx.stroke(joints);
+    ctx.strokeStyle = 'rgba(83,83,67,.74)';
+    ctx.lineWidth = 1.25;
+    ctx.stroke(joints);
+    for (let i = 0; i < 50; i++) {
+      const x = rng() * size,
+        y = top + rng() * 4,
+        w = 1 + rng() * 6;
+      ctx.fillStyle = i % 3 ? 'rgba(129,134,91,.58)' : 'rgba(91,101,65,.58)';
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + w, y - 2);
+      ctx.lineTo(x + w * 0.4, y + 2 + rng() * 4);
+      ctx.fill();
+    }
   }
-  ctx.strokeStyle = 'rgba(242, 236, 218, 0.35)';
-  ctx.lineWidth = 1.5;
-  for (let y = 34; y < size; y += 48) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(size, y);
-    ctx.stroke();
-  }
-
-  // Mossy base & crown tinting
-  const mossTop = ctx.createLinearGradient(0, 0, 0, 58);
-  mossTop.addColorStop(0, 'rgba(105, 121, 82, 0.24)');
-  mossTop.addColorStop(1, 'rgba(98, 152, 62, 0)');
-  ctx.fillStyle = mossTop;
-  ctx.fillRect(0, 0, size, 58);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

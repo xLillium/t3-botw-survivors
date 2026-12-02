@@ -22,7 +22,7 @@ import {
 /**
  * Lush BotW-style meadow carpet: one instanced draw call of curved, tapered,
  * wide-based grass tufts that melt into the terrain colour at their roots,
- * plus three wildflower species swaying in the same rolling spring wind and
+ * plus meadow herbs and seed heads swaying in the same rolling spring wind and
  * parting around the hero and enemies through WILDSONG's 16-slot pushers.
  *
  * All placement is deterministic (createSeededRandom) and both quality tiers
@@ -38,8 +38,8 @@ export interface MeadowGrassOptions {
 
 const TAU = Math.PI * 2;
 
-export const HIGH_GRASS_COUNT = 26000;
-export const LOW_GRASS_COUNT = 13800;
+export const HIGH_GRASS_COUNT = 39200;
+export const LOW_GRASS_COUNT = 18400;
 const PLAZA_RIM_TARGET = 280;
 const PLAZA_CRACK_TARGET = 370;
 const MEADOW_SPARE_FACTOR = 1.12;
@@ -73,7 +73,8 @@ const F_Y = 1;
 const F_Z = 2;
 const F_ROT_Y = 3;
 const F_SCALE = 4;
-const F_STRIDE = 5;
+const F_HABIT = 5;
+const F_STRIDE = 6;
 
 const PLAZA_CRACK_MOSS = new THREE.Color(0.142, 0.188, 0.048);
 
@@ -90,71 +91,74 @@ function clamp01(v: number): number {
 // Geometry
 // ============================================================================
 
-/**
- * 3 fuller fanned, curved, tapered blades per tuft (4 rows / 7 verts / 5 tris
- * per blade = 15 tris per tuft). Wide bases, V-fold outward normals and
- * skyward roots so tufts read as soft painterly clumps, not spikes.
- * Unit height: the tallest blade is 1.0, instance scale Y sets metres.
- */
+/** Two long ribbon blades and two shorter folded blades, with two fine shoots emerging from the crown. */
 export function buildStylizedGrassTuftGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  const bladeConfigs = [
-    { rotY: 0.0, lean: 0.17, width: 0.195, height: 1.0, offsetX: -0.074, offsetZ: 0.012 },
-    { rotY: 2.12, lean: 0.22, width: 0.18, height: 0.9, offsetX: 0.076, offsetZ: 0.044 },
-    { rotY: 4.16, lean: 0.15, width: 0.165, height: 0.8, offsetX: 0.004, offsetZ: -0.072 },
+  // Independent roots and alternating twists open the canopy without a hole in the crown.
+  const blades = [
+    { yaw: 0.3, root: 0.078, width: 0.091, height: 1.0, arc: 0.27, twist: 0.56 },
+    { yaw: 2.4, root: 0.11, width: 0.095, height: 0.84, arc: 0.35, twist: -0.42 },
+    { yaw: 4.1, root: 0.125, width: 0.087, height: 0.67, arc: 0.33, twist: 0.67 },
+    { yaw: 5.5, root: 0.065, width: 0.073, height: 0.78, arc: 0.21, twist: -0.61 },
   ];
-
-  let vertOffset = 0;
-  for (const cfg of bladeConfigs) {
-    const c = Math.cos(cfg.rotY);
-    const s = Math.sin(cfg.rotY);
-    const pushVert = (
-      lx: number,
-      ly: number,
-      lz: number,
-      u: number,
-      v: number,
-      nx: number,
-      ny: number,
-      nz: number,
-    ): void => {
-      positions.push(lx * c + lz * s + cfg.offsetX, ly, -lx * s + lz * c + cfg.offsetZ);
-      uvs.push(u, v);
-      const nLen = Math.hypot(nx, ny, nz) || 1;
-      const ux = nx / nLen;
-      const uy = ny / nLen;
-      const uz = nz / nLen;
-      normals.push(ux * c + uz * s, uy, -ux * s + uz * c);
+  for (const [i, blade] of blades.entries()) {
+    const base = positions.length / 3;
+    const dx = Math.cos(blade.yaw),
+      dz = Math.sin(blade.yaw);
+    const vertex = (t: number, side: number, width: number) => {
+      const yaw = blade.yaw + t * blade.twist;
+      const acrossX = -Math.sin(yaw),
+        acrossZ = Math.cos(yaw);
+      const along = blade.root + blade.arc * t * t;
+      positions.push(
+        dx * along + acrossX * side * width,
+        t * blade.height,
+        dz * along + acrossZ * side * width,
+      );
+      normals.push(
+        dx * (0.25 + 0.43 * t) + acrossX * side * 0.26,
+        0.94 - t * 0.34,
+        dz * (0.25 + 0.43 * t) + acrossZ * side * 0.26,
+      );
+      uvs.push(0.5 + 0.5 * side, t);
     };
+    vertex(0, -1, blade.width * 0.84);
+    vertex(0, 1, blade.width * 0.84);
+    vertex(0.51, -1, blade.width * 0.68);
+    if (i < 2) {
+      vertex(0.48, 1, blade.width * 0.71);
+      vertex(1, 0, 0);
+      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 2, base + 3, base + 4);
+    } else {
+      vertex(1, 0, 0);
+      indices.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+    }
+  }
 
-    const h = cfg.height;
-    const w0 = cfg.width * 0.5;
-    const w1 = cfg.width * 0.39;
-    const w2 = cfg.width * 0.2;
-    // Outward lean follows a soft quadratic arc so blades curve, not kink
-    const lean = cfg.lean * h;
-
-    // Row 0: root (skyward normal so the base shades like the ground)
-    pushVert(-w0, 0, 0, 0, 0, -0.22, 0.92, 0.3);
-    pushVert(w0, 0, 0, 1, 0, 0.22, 0.92, 0.3);
-    // Row 1: lower body with V-fold across width
-    pushVert(-w1, h * 0.36, lean * 0.16, 0, 0.36, -0.32, 0.78, 0.52);
-    pushVert(w1, h * 0.36, lean * 0.16, 1, 0.36, 0.32, 0.78, 0.52);
-    // Row 2: upper body
-    pushVert(-w2, h * 0.72, lean * 0.56, 0, 0.72, -0.28, 0.62, 0.72);
-    pushVert(w2, h * 0.72, lean * 0.56, 1, 0.72, 0.28, 0.62, 0.72);
-    // Row 3: tapered tip
-    pushVert(0, h, lean, 0.5, 1.0, 0.0, 0.52, 0.85);
-
-    const o = vertOffset;
-    indices.push(o, o + 1, o + 2, o + 1, o + 3, o + 2);
-    indices.push(o + 2, o + 3, o + 4, o + 3, o + 5, o + 4);
-    indices.push(o + 4, o + 5, o + 6);
-    vertOffset += 7;
+  // Narrow new shoots break up the large fans at the portrait camera distance.
+  for (const yaw of [1.32, 3.35]) {
+    const base = positions.length / 3;
+    const dx = Math.cos(yaw),
+      dz = Math.sin(yaw);
+    const reach = yaw < 2 ? 0.32 : 0.17;
+    positions.push(
+      dx * 0.15 - dz * 0.053,
+      0,
+      dz * 0.15 + dx * 0.053,
+      dx * 0.15 + dz * 0.053,
+      0,
+      dz * 0.15 - dx * 0.053,
+      dx * reach + dz * 0.11,
+      yaw < 2 ? 0.69 : 0.93,
+      dz * reach - dx * 0.11,
+    );
+    normals.push(dx * 0.24, 0.93, dz * 0.24, dx * 0.24, 0.93, dz * 0.24, dx * 0.56, 0.68, dz * 0.56);
+    uvs.push(0, 0, 1, 0, 0.5, 1);
+    indices.push(base, base + 1, base + 2);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -280,6 +284,148 @@ function buildWildflowerGeometry(shape: FlowerShape): THREE.BufferGeometry {
   return geo;
 }
 
+type DetailForm = 'spikes' | 'rosettes' | 'pebbles';
+type Point = [number, number, number];
+
+/** Folded leaves, seed husks and lobed leaflets all have a raised midrib.
+ * Alternate poses share indices: oat panicles open and droop, and dry leaves
+ * settle against the soil. Each pair can be submitted as a single instance batch. */
+function buildDetailGeometry(form: DetailForm, alternate = false): THREE.BufferGeometry {
+  const pos: number[] = [],
+    uv: number[] = [],
+    indices: number[] = [];
+  const vertex = (x: number, y: number, z: number, part: number) => {
+    uv.push(part, clamp01(y / (form === 'spikes' ? 0.91 : 0.14)));
+    pos.push(x, y, z);
+    return pos.length / 3 - 1;
+  };
+  const leaf = (
+    root: Point,
+    angle: number,
+    length: number,
+    width: number,
+    rise: number,
+    fold: number,
+    part: number,
+    lobed = false,
+  ) => {
+    const dx = Math.cos(angle),
+      dz = Math.sin(angle);
+    const v = (along: number, across: number, lift: number) =>
+      vertex(root[0] + dx * along - dz * across, root[1] + lift, root[2] + dz * along + dx * across, part);
+    const a = v(0, 0, 0);
+    const b = v(length * 0.61, width, rise * 0.65);
+    if (form === 'spikes') {
+      const d = v(length * 0.45, -width, rise * 0.56 + fold);
+      const tip = v(length, 0, rise);
+      indices.push(a, b, d, b, tip, d);
+      return;
+    }
+    const c = v(length * 0.52, 0, rise * 0.72 + fold);
+    const d = v(length * 0.6, -width, rise * 0.56);
+    // A clover blade ends in two rounded lobes with a central notch.
+    const tipL = v(length * 0.96, width * (lobed ? 0.63 : 0.16), rise);
+    const notch = v(length * (lobed ? 0.83 : 1.06), 0, rise - fold * 0.2);
+    const tipR = v(length, -width * (lobed ? 0.62 : 0.12), rise * 0.97);
+    indices.push(a, b, c, a, c, d, b, tipL, c, tipL, notch, c, c, notch, tipR, c, tipR, d);
+  };
+
+  if (form === 'spikes') {
+    // A three-sided culm follows the head; whorls stay attached in both poses.
+    const drift = alternate ? 0.23 : 0.053;
+    const axis = (t: number): Point => [drift * t * t, t * 0.91, 0.04 * t * t];
+    for (let row = 0; row <= 4; row++) {
+      const t = row / 4,
+        [x, y, z] = axis(t);
+      for (let j = 0; j < 3; j++) {
+        const a = (j * TAU) / 3;
+        const r = 0.012 * (1 - 0.66 * t);
+        vertex(x + r * Math.cos(a), y, z + r * Math.sin(a), 0);
+        if (row > 0) {
+          const lo = (row - 1) * 3 + j,
+            next = (row - 1) * 3 + ((j + 1) % 3);
+          indices.push(lo, lo + 3, next, next, lo + 3, next + 3);
+        }
+      }
+    }
+    for (let i = 0; i < 3; i++)
+      leaf(axis(0.13 + i * 0.12), i * 2.39, 0.14 + i * 0.025, 0.021, 0.17 - i * 0.033, 0.012, 0);
+    for (let i = 0; i < 12; i++) {
+      const t = 0.56 + i * 0.038;
+      const a = i * 2.4;
+      const root = axis(t);
+      const taper = 1.22 - 0.049 * i;
+      const reach = alternate ? 0.15 * taper : 0.058 * taper;
+      const rise = alternate ? -0.053 : 0.069;
+      // Pendulous grains on short awns vs closely spaced upright lavender calyces.
+      leaf(root, a, reach, alternate ? 0.015 : 0.026, rise, 0.015, 1);
+    }
+  } else if (form === 'rosettes') {
+    // A moss cushion rises just to the clover petioles. In the litter pose the
+    // cushion shrinks back into the soil, leaving the curled leaves on top.
+    const crown = vertex(0, alternate ? 0 : 0.072, 0, 0);
+    for (let j = 0; j < 5; j++) {
+      const angle = (j * TAU) / 5;
+      const radius = alternate ? 0.028 : 0.15 + 0.03 * Math.cos(j * 2.4);
+      vertex(Math.cos(angle) * radius, -0.024, Math.sin(angle) * radius, 0);
+    }
+    for (let j = 0; j < 5; j++) indices.push(crown, 1 + ((j + 1) % 5), 1 + j);
+    for (let stem = 0; stem < 2; stem++) {
+      const yaw = stem * 2.39 + 0.2;
+      for (let lobe = -1; lobe <= 1; lobe++) {
+        const a = yaw + lobe * 1.63;
+        const reach = alternate ? 0.07 + (lobe + 1) * 0.085 : 0.095;
+        const x = Math.cos(yaw) * reach,
+          z = Math.sin(yaw) * reach;
+        const y = alternate ? 0.024 : 0.038 + 0.01 * stem;
+        leaf(
+          [x, y, z],
+          a,
+          alternate ? 0.16 : 0.095,
+          alternate ? 0.031 : 0.046,
+          alternate ? 0.009 : 0.046,
+          alternate ? 0.014 : 0.021,
+          stem === 0 ? 0.5 : 1,
+          !alternate,
+        );
+      }
+    }
+  } else {
+    // Inset skirt, broken shoulder and off-centre crown of a water-worn chip.
+    const sides = 6;
+    for (let row = 0; row < 3; row++) {
+      for (let j = 0; j < sides; j++) {
+        const a = (j * TAU) / sides;
+        const r = [0.93, 1, 0.61][row] * (1 + 0.13 * Math.sin(j * 13.7));
+        const y = [-0.048, 0.039, 0.094][row] + 0.01 * Math.cos(j * 2.4);
+        vertex(Math.cos(a) * r * 0.2 + row * 0.009, y, Math.sin(a) * r * 0.12, row === 0 ? 0 : 1);
+        if (row > 0) {
+          const lo = (row - 1) * sides + j,
+            next = (row - 1) * sides + ((j + 1) % sides);
+          indices.push(lo, lo + sides, next, next, lo + sides, next + sides);
+        }
+      }
+    }
+    const crown = vertex(0.036, 0.116, 0.013, 1);
+    for (let j = 0; j < sides; j++) indices.push(2 * sides + j, crown, 2 * sides + ((j + 1) % sides));
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  // UV y encodes vertical light falloff; swaying uses physical height.
+  if (!alternate && form !== 'pebbles') {
+    const other = buildDetailGeometry(form, true);
+    const dest = other.getAttribute('position');
+    const delta = pos.map((v, i) => dest.array[i] - v);
+    geo.setAttribute('aHabitOffset', new THREE.Float32BufferAttribute(delta, 3));
+    geo.setAttribute('aHabitNormal', other.getAttribute('normal'));
+    other.dispose();
+  }
+  return geo;
+}
+
 // ============================================================================
 // Shaders
 // ============================================================================
@@ -298,15 +444,27 @@ const GRASS_VERTEX_PARS = /* glsl */ `
   ${MEADOW_PARTING_GLSL}
 `;
 
+// These batches span the whole plateau. Skip wind, wakes and shadow transforms for
+// off-screen instances. The clip margin encloses the tallest plant at full bend.
+const CULL_OFFSCREEN_TUFT = /* glsl */ `
+  vec4 tuftClip = projectionMatrix * (modelViewMatrix * vec4(instanceMatrix[3].xyz, 1.0));
+  vec2 tuftMargin = 2.6 * (vec2(projectionMatrix[0][0], projectionMatrix[1][1]) + 1.0);
+  if (any(greaterThan(abs(tuftClip.xy), vec2(tuftClip.w) + tuftMargin))) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+`;
+
 const GRASS_VERTEX_MAIN = /* glsl */ `
   #include <begin_vertex>
+  ${CULL_OFFSCREEN_TUFT}
   float mgH = clamp(uv.y, 0.0, 1.0);
   vMgHeightT = mgH;
   vMgHueTint = aBladeMeta.x;
   vMgGroundColor = aGroundColor;
 
   // Low quality widens blades a touch so a sparser carpet still reads continuous
-  transformed.x *= 1.0 + (uLowQualityWidthBoost - 1.0) * (1.0 - mgH * 0.15);
+  transformed.xz *= 1.0 + (uLowQualityWidthBoost - 1.0) * (1.0 - mgH * 0.15);
 
   mat3 mgInst = mat3(instanceMatrix);
   vec3 mgC0 = mgInst[0];
@@ -319,7 +477,7 @@ const GRASS_VERTEX_MAIN = /* glsl */ `
   // Rolling spring wind + travelling gust wave + per-blade flutter
   vec2 mgWind = evalMeadowSpringWind(mgOrigin.xz, aBladeMeta.y * 0.15915494);
   float mgGust = mgWind.y;
-  float mgFlutter = sin(uTime * 5.2 + aBladeMeta.y * 6.2831853) * (0.045 + 0.14 * mgGust)
+  float mgFlutter = sin(uTime * 5.2 + aBladeMeta.y) * (0.045 + 0.14 * mgGust)
                   * clamp(uWindStrength, 0.0, 1.5);
   float mgTotal = (mgWind.x + mgFlutter) * aBladeMeta.z;
   vMgWindCrest = clamp(mgGust * 0.82 + mgWind.x * 0.25, 0.0, 1.0);
@@ -386,8 +544,8 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
 
   // Root takes the exact ground colour, rich emerald-olive body, sunlit golden-chartreuse tips
   vec3 rootCol = vMgGroundColor * 0.98;
-  vec3 midCol = mix(vec3(0.148, 0.214, 0.036), vec3(0.228, 0.284, 0.048), vMgHueTint);
-  vec3 tipCol = mix(vec3(0.320, 0.376, 0.056), vec3(0.455, 0.462, 0.072), vMgHueTint);
+  vec3 midCol = mix(vec3(0.104, 0.183, 0.044), vec3(0.238, 0.295, 0.067), vMgHueTint);
+  vec3 tipCol = mix(vec3(0.255, 0.349, 0.084), vec3(0.465, 0.448, 0.114), vMgHueTint);
   vec3 albedo = mix(rootCol, midCol, smoothstep(0.0, 0.44, h));
   albedo = mix(albedo, tipCol, smoothstep(0.42, 1.0, h));
 
@@ -414,8 +572,8 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   litTone = mix(shadowTone * 1.10, litTone, mix(0.44, 1.0, cloudSun));
   vec3 col = mix(shadowTone, litTone, litStep);
 
-  // Gentle turf-base occlusion (stays close to 1.0 at soil line so roots melt seamlessly into ground)
-  col *= mix(0.94, 1.0, smoothstep(0.0, 0.25, h));
+  // Root occlusion softens through the lower half of the blade.
+  col *= mix(0.78, 1.0, smoothstep(0.0, 0.48, h));
 
   // Beer-Lambert chlorophyll transmission when the sun shines through blades
   float bladeThick = mix(0.088, 0.020, h);
@@ -443,6 +601,13 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
 `;
 
 const FLOWER_VERTEX_PARS = /* glsl */ `
+  attribute float aHabit;
+  #ifdef MEADOW_ALTERNATE_FORM
+    attribute vec3 aHabitOffset;
+    attribute vec3 aHabitNormal;
+  #endif
+  uniform float uSway;
+  varying float vHabit;
   varying float vFlHeightT;
   varying float vFlPart;
   varying float vFlCrest;
@@ -454,9 +619,16 @@ const FLOWER_VERTEX_PARS = /* glsl */ `
 
 const FLOWER_VERTEX_MAIN = /* glsl */ `
   #include <begin_vertex>
+  ${CULL_OFFSCREEN_TUFT}
   float flH = clamp(uv.y, 0.0, 1.0);
   vFlHeightT = flH;
   vFlPart = uv.x;
+  vHabit = aHabit;
+  vec3 plantNormal = normal;
+  #ifdef MEADOW_ALTERNATE_FORM
+    transformed += aHabitOffset * aHabit;
+    plantNormal = mix(normal, aHabitNormal, aHabit);
+  #endif
 
   mat3 flInst = mat3(instanceMatrix);
   vec3 flC0 = flInst[0];
@@ -477,18 +649,20 @@ const FLOWER_VERTEX_MAIN = /* glsl */ `
   float flFlat = flTele.z;
   vec2 flAmp = (uWindDir * ((flWind.x + flFlutter) * 0.42 * flScale) + flPart.xy * 0.45) * (1.0 - flFlat * 0.85)
              + flTele.xy * (0.28 * flFlat * flScale);
-  float flBend = flH * flH;
+  float flBend = flH * flH * uSway;
   vec2 flDisp = flAmp * flBend;
   vec3 flDispW = vec3(flDisp.x, -(length(flDisp) * 0.26 + flPart.z * 0.12 * flBend) * (1.0 - flFlat * 0.85), flDisp.y);
   transformed.y *= 1.0 - 0.96 * flFlat;
   transformed += vec3(dot(flDispW, flC0), dot(flDispW, flC1), dot(flDispW, flC2)) * flInvSq;
 
-  vFlNormal = normalize(mat3(modelMatrix) * (flInst * (normal * flInvSq)) + vec3(0.0, 1e-5, 0.0));
+  vFlNormal = normalize(mat3(modelMatrix) * (flInst * (plantNormal * flInvSq)) + vec3(0.0, 1e-5, 0.0));
   vFlWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
 `;
 
 const FLOWER_FRAGMENT_PARS = /* glsl */ `
   uniform vec3 uPetalColor;
+  uniform vec3 uAlternateColor;
+  varying float vHabit;
   uniform vec3 uCenterColor;
   uniform vec3 uStemColor;
   varying float vFlHeightT;
@@ -510,7 +684,9 @@ const FLOWER_FRAGMENT_MAIN = /* glsl */ `
   float isCenter = step(0.25, vFlPart) * (1.0 - isPetal);
   vec3 stem = uStemColor * mix(0.78, 1.0, smoothstep(0.0, 0.5, vFlHeightT));
   vec3 albedo = mix(stem, uCenterColor, isCenter);
-  albedo = mix(albedo, uPetalColor, isPetal);
+  vec3 blade = mix(uPetalColor, uAlternateColor, vHabit);
+  albedo = mix(albedo, blade, isPetal);
+  albedo *= mix(0.72, 1.06, smoothstep(0.0, 0.82, vFlHeightT));
 
   float cloudSun = uCloudShadowStrength > 0.001
     ? mix(1.0, sampleBotwCloudSun(vFlWorldPos.xz, uWindScroll), uCloudShadowStrength)
@@ -567,7 +743,8 @@ interface FlowerSpecies {
   name: string;
   count: number;
   seed: number;
-  shape: FlowerShape;
+  shape: FlowerShape | DetailForm;
+  alternate?: string;
   petal: string;
   center: string;
   stem: string;
@@ -579,18 +756,18 @@ interface FlowerSpecies {
 const FLOWER_SPECIES: readonly FlowerSpecies[] = [
   {
     name: 'SilentPrincess',
-    count: 75,
+    count: 210,
     seed: 30811,
     shape: { stemH: 0.58, petals: 5, innerR: 0.034, tipR: 0.13, petalHalfAngle: 0.42, petalLift: 0.06, centerR: 0.03 },
-    petal: '#a9c2ba',
-    center: '#3e7872',
+    petal: '#d3e6dc',
+    center: '#77a9aa',
     stem: '#566a2e',
     minScale: 0.95,
     maxScale: 1.18,
   },
   {
     name: 'Buttercup',
-    count: 105,
+    count: 330,
     seed: 30827,
     shape: { stemH: 0.52, petals: 5, innerR: 0.024, tipR: 0.086, petalHalfAngle: 0.5, petalLift: 0.045, centerR: 0.022 },
     petal: '#c6ad58',
@@ -601,7 +778,7 @@ const FLOWER_SPECIES: readonly FlowerSpecies[] = [
   },
   {
     name: 'Poppy',
-    count: 70,
+    count: 156,
     seed: 30841,
     shape: { stemH: 0.56, petals: 4, innerR: 0.03, tipR: 0.118, petalHalfAngle: 0.62, petalLift: 0.036, centerR: 0.026 },
     petal: '#b5664b',
@@ -609,6 +786,23 @@ const FLOWER_SPECIES: readonly FlowerSpecies[] = [
     stem: '#566a2e',
     minScale: 0.9,
     maxScale: 1.1,
+  },
+  {
+    name: 'OxeyeDaisy', count: 390, seed: 31917,
+    shape: { stemH: 0.44, petals: 9, innerR: 0.021, tipR: 0.092, petalHalfAngle: 0.20, petalLift: 0.018, centerR: 0.028 },
+    petal: '#dddcc4', center: '#bb994d', stem: '#667643', minScale: 0.86, maxScale: 1.21,
+  },
+  {
+    name: 'LavenderAndWildOats', count: 1260, seed: 33692, shape: 'spikes',
+    petal: '#a392bc', alternate: '#bdab76', center: '#897b69', stem: '#677447', minScale: 0.77, maxScale: 1.19,
+  },
+  {
+    name: 'CloverAndLeafLitter', count: 1820, seed: 41172, shape: 'rosettes',
+    petal: '#769052', alternate: '#99824e', center: '#757a45', stem: '#596c3c', minScale: 0.73, maxScale: 1.42,
+  },
+  {
+    name: 'TrailPebbles', count: 1350, seed: 41807, shape: 'pebbles',
+    petal: '#aa9e83', alternate: '#7c796b', center: '#817c66', stem: '#635f4c', minScale: 0.32, maxScale: 0.92,
   },
 ];
 
@@ -668,7 +862,7 @@ export class MeadowGrass {
       ...(uniforms as unknown as Record<string, THREE.IUniform>),
       uLowQualityWidthBoost: this.widthBoost,
     };
-    this.grassMaterial.customProgramCacheKey = () => 'wildsong_meadow_grass_v2';
+    this.grassMaterial.customProgramCacheKey = () => 'wildsong_meadow_grass_v3';
     this.grassMaterial.onBeforeCompile = (shader) => {
       injectMeadowShader(
         shader,
@@ -690,15 +884,20 @@ export class MeadowGrass {
     // ------------------------------------------------------------ flowers
     const flowerMeshes: THREE.InstancedMesh[] = [];
     for (const species of FLOWER_SPECIES) {
-      const geo = buildWildflowerGeometry(species.shape);
+      const form = species.shape;
+      const geo = typeof form === 'string' ? buildDetailGeometry(form) : buildWildflowerGeometry(form);
+      geo.setAttribute('aHabit', new THREE.InstancedBufferAttribute(new Float32Array(species.count), 1));
       const mat = new THREE.MeshToonMaterial({ color: '#ffffff', side: THREE.DoubleSide, fog: true });
       const flowerUniforms: Record<string, THREE.IUniform> = {
         ...(uniforms as unknown as Record<string, THREE.IUniform>),
         uPetalColor: { value: new THREE.Color(species.petal) },
+        uAlternateColor: { value: new THREE.Color(species.alternate ?? species.petal) },
+        uSway: { value: form === 'rosettes' ? 0.024 : form === 'pebbles' ? 0 : 1 },
         uCenterColor: { value: new THREE.Color(species.center) },
         uStemColor: { value: new THREE.Color(species.stem) },
       };
-      mat.customProgramCacheKey = () => 'wildsong_meadow_flower_v2';
+      if (geo.hasAttribute('aHabitOffset')) mat.defines = { ...mat.defines, MEADOW_ALTERNATE_FORM: 1 };
+      mat.customProgramCacheKey = () => 'wildsong_meadow_botanicals_v3';
       mat.onBeforeCompile = (shader) => {
         injectMeadowShader(
           shader,
@@ -710,7 +909,7 @@ export class MeadowGrass {
         );
       };
       const mesh = new THREE.InstancedMesh(geo, mat, species.count);
-      mesh.name = `Wildflower_${species.name}`;
+      mesh.name = typeof form === 'string' ? species.name : `Wildflower_${species.name}`;
       mesh.frustumCulled = false;
       mesh.castShadow = false;
       mesh.receiveShadow = true;
@@ -737,7 +936,7 @@ export class MeadowGrass {
       const z = d[o + C_Z];
       if (!this.isClear(x, z, GRASS_FOOTPRINT)) continue;
       dummy.position.set(x, d[o + C_Y], z);
-      dummy.rotation.set(d[o + C_TILT_X], d[o + C_ROT_Y], d[o + C_TILT_Z]);
+      dummy.rotation.set(d[o + C_TILT_X], d[o + C_ROT_Y], d[o + C_TILT_Z], 'XYZ');
       dummy.scale.set(d[o + C_SCALE_XZ], d[o + C_SCALE_Y], d[o + C_SCALE_XZ]);
       dummy.updateMatrix();
       this.grassMesh.setMatrixAt(placed, dummy.matrix);
@@ -759,17 +958,36 @@ export class MeadowGrass {
       const mesh = this.flowerMeshes[s];
       const slots = this.flowerSlots[s];
       const cap = FLOWER_SPECIES[s].count;
+      const habit = mesh.geometry.getAttribute('aHabit') as THREE.InstancedBufferAttribute;
+      const form = FLOWER_SPECIES[s].shape;
+      const groundDetail = form === 'rosettes' || form === 'pebbles';
       let count = 0;
       for (let o = 0; o < slots.length && count < cap; o += F_STRIDE) {
         const x = slots[o + F_X];
         const z = slots[o + F_Z];
         if (!this.isClear(x, z, FLOWER_FOOTPRINT)) continue;
         dummy.position.set(x, slots[o + F_Y], z);
-        dummy.rotation.set(0, slots[o + F_ROT_Y], 0);
+        dummy.rotation.set(0, slots[o + F_ROT_Y], 0, 'XYZ');
+        if (groundDetail) {
+          // Apply local yaw first, then tilt the whole patch to the terrain.
+          dummy.rotation.set(
+            -Math.atan((getTerrainHeight(x, z + 0.12) - getTerrainHeight(x, z - 0.12)) / 0.24),
+            slots[o + F_ROT_Y],
+            Math.atan((getTerrainHeight(x + 0.12, z) - getTerrainHeight(x - 0.12, z)) / 0.24),
+            'ZXY',
+          );
+        }
+        habit.setX(count, slots[o + F_HABIT]);
         dummy.scale.setScalar(slots[o + F_SCALE]);
+        if (form === 'pebbles') {
+          dummy.scale.z *= 0.66 + 0.55 * slots[o + F_HABIT];
+          dummy.scale.y *= 0.73 + 0.19 * Math.cos(slots[o + F_ROT_Y]);
+        }
+        if (form === 'spikes' && !this.isClear(x, z, 2.2)) dummy.scale.y *= 1.14;
         dummy.updateMatrix();
         mesh.setMatrixAt(count++, dummy.matrix);
       }
+      habit.needsUpdate = true;
       this.flowerAvailable[s] = count;
       mesh.instanceMatrix.needsUpdate = true;
     }
@@ -849,7 +1067,7 @@ export class MeadowGrass {
       out[o + C_TILT_Z] = (rng() - 0.5) * 0.16;
       out[o + C_SCALE_XZ] = scaleXZ;
       out[o + C_SCALE_Y] = scaleY;
-      out[o + C_HUE] = clamp01(huePatch * 0.72 + tone * 0.18 + rng() * 0.1 + hueBias);
+      out[o + C_HUE] = clamp01((huePatch - 0.5) * 0.82 + tone * 0.84 + rng() * 0.16 + hueBias);
       out[o + C_PHASE] = rng() * TAU;
       out[o + C_STIFF] = 0.72 + rng() * 0.55;
       out[o + C_GR] = ground.r;
@@ -872,20 +1090,21 @@ export class MeadowGrass {
       const z = Math.sin(theta) * r;
       if (r < 10.8 && samplePlazaMask(x, z) > 0.74) continue;
       const path = sampleDirtPathMask(x, z);
-      if (path > 0.44) continue;
+      if (path > 0.84) continue;
       const worn = sampleWornPatchMask(x, z);
-      if (worn > 0.54) continue;
-      const pathT = smoothstep(0.16, 0.44, path);
-      const wornT = smoothstep(0.12, 0.54, worn);
+      if (worn > 0.83) continue;
+      const pathT = smoothstep(0.1, 0.78, path);
+      const wornT = smoothstep(0.12, 0.8, worn);
       // Feather the carpet edge so paths and worn patches have soft broken borders
-      if (rng() < pathT * 0.45 + wornT * 0.4) continue;
+      if (rng() < Math.max(pathT * 0.9, wornT * 0.76)) continue;
 
       const clump = valueNoise2D(x * 0.55 + 3.3, z * 0.55 - 1.2);
-      let height = 0.46 + 0.23 * (clump * 0.55 + rng() * 0.45);
+      const bank = valueNoise2D(x * 0.13, z * 0.16) + 0.21 * (1 - Math.abs(pathT * 2 - 1));
+      let height = 0.26 + 0.3 * bank + 0.19 * clump + 0.14 * rng();
       height *= (1 - 0.5 * pathT) * (1 - 0.45 * wornT);
       height *= 0.8 + 0.2 * smoothstep(9.0, 11.5, r);
       // Broad tufts so neighbouring clumps overlap into one continuous carpet
-      const width = (1.22 + rng() * 0.36) * (1 + 0.2 * smoothstep(30, 46, r));
+      const width = (1.02 + rng() * 0.46) * (1 + 0.2 * smoothstep(30, 46, r));
       const y = getTerrainHeight(x, z);
       computeMeadowGroundColor(x, z, y, tmp, path, worn);
       write(meadow, meadowCount++, x, z, width, height, 0, tmp);
@@ -986,44 +1205,57 @@ export class MeadowGrass {
     return { data, count: total };
   }
 
-  /** Clustered bouquets in the open meadow, away from trails and worn earth. */
+  /** Elliptical drifts follow meadow banks; leaf litter collects in sheltered
+   * seams and stones collect on exposed soil. The same seeds feed both tiers. */
   private generateFlowerSlots(species: FlowerSpecies, arenaRadius: number): Float32Array {
     const rng = createSeededRandom(species.seed);
-    const target = Math.ceil(species.count * 1.3);
+    const target = Math.ceil(species.count * 1.46);
     const slots = new Float32Array(target * F_STRIDE);
+    const form = species.shape;
+    const ground = form === 'rosettes' || form === 'pebbles';
     let count = 0;
-    let attempts = 0;
-    let cx = 0;
-    let cz = 0;
-    let clusterLeft = 0;
-    while (count < target && attempts < target * 30) {
-      attempts++;
-      if (clusterLeft <= 0) {
-        const a = rng() * TAU;
-        const rad = 11.8 + rng() * Math.max(1, arenaRadius - 13.5);
-        cx = Math.cos(a) * rad;
-        cz = Math.sin(a) * rad;
-        clusterLeft = 5 + Math.floor(rng() * 4);
-        if (sampleDirtPathMask(cx, cz) > 0.3 || sampleWornPatchMask(cx, cz) > 0.3) {
-          clusterLeft = 0;
+    for (let attempt = 0; count < target && attempt < target * 12; attempt++) {
+      const alongJoint = ground && rng() < (form === 'rosettes' ? 0.031 : 0.008);
+      const a = rng() * TAU;
+      const r = alongJoint
+        ? PLAZA_COURSES[3 + Math.floor(rng() * 4)]
+        : Math.sqrt(110 + rng() * (arenaRadius * arenaRadius - 110));
+      const cx = Math.cos(a) * r,
+        cz = Math.sin(a) * r;
+      const path = sampleDirtPathMask(cx, cz),
+        worn = sampleWornPatchMask(cx, cz);
+      const verge = Math.max(path, worn);
+      const pocket = valueNoise2D(cx * 0.21, cz * 0.17);
+      if (form === 'pebbles' && !alongJoint && verge < 0.22) continue;
+      if (form === 'rosettes' && !alongJoint && verge < 0.08 && pocket < 0.61) continue;
+      if (form === 'spikes' && (verge > 0.7 || (verge < 0.04 && r > 13 && pocket < 0.69))) continue;
+      if (!ground && form !== 'spikes' && verge > 0.35) continue;
+
+      const dry = form === 'spikes' ? rng() < 0.59 : rng() < (alongJoint ? 0.41 : 0.33);
+      const heading = alongJoint ? a + Math.PI * 0.5 : rng() * TAU;
+      const dx = Math.cos(heading),
+        dz = Math.sin(heading);
+      const reach = 0.48 + rng() * 1.9;
+      const cluster = 4 + Math.floor(rng() * (form === 'spikes' ? 16 : 12));
+      for (let j = 0; j < cluster && count < target; j++) {
+        const along = (rng() + rng() - 1) * reach;
+        const across = (rng() + rng() - 1) * (alongJoint && form === 'rosettes' ? 0.18 : 0.94);
+        const x = cx + dx * along - dz * across,
+          z = cz + dz * along + dx * across;
+        const radius = Math.hypot(x, z);
+        if (radius > arenaRadius - 0.35 || (!ground && radius < 10.1)) continue;
+        const localPath = sampleDirtPathMask(x, z);
+        if (!ground && localPath > 0.66) continue;
+        if (form === 'pebbles' && !alongJoint && Math.max(localPath, sampleWornPatchMask(x, z)) < 0.09)
           continue;
-        }
+        const o = count++ * F_STRIDE;
+        slots[o + F_X] = x;
+        slots[o + F_Y] = getTerrainHeight(x, z) - (form === 'pebbles' ? 0.018 : 0.012);
+        slots[o + F_Z] = z;
+        slots[o + F_ROT_Y] = rng() * TAU;
+        slots[o + F_SCALE] = species.minScale + rng() * (species.maxScale - species.minScale);
+        slots[o + F_HABIT] = form === 'pebbles' ? rng() : Number(dry);
       }
-      clusterLeft--;
-      const spread = 0.4 + rng() * 1.4;
-      const ang = rng() * TAU;
-      const x = cx + Math.cos(ang) * spread;
-      const z = cz + Math.sin(ang) * spread;
-      const r = Math.hypot(x, z);
-      if (r < 10.8 || r > arenaRadius - 0.6) continue;
-      if (sampleDirtPathMask(x, z) > 0.35 || sampleWornPatchMask(x, z) > 0.4) continue;
-      const o = count * F_STRIDE;
-      slots[o + F_X] = x;
-      slots[o + F_Y] = getTerrainHeight(x, z) - 0.02;
-      slots[o + F_Z] = z;
-      slots[o + F_ROT_Y] = rng() * TAU;
-      slots[o + F_SCALE] = species.minScale + rng() * (species.maxScale - species.minScale);
-      count++;
     }
     return slots.subarray(0, count * F_STRIDE);
   }

@@ -13,7 +13,6 @@ import {
   type HitPose,
 } from './EnemyRigs';
 import { InstancedEnemies, SWARM_CAPACITY, type SwarmKind } from './InstancedEnemies';
-import { getSharedContactShadowTexture } from './WorldTextures';
 
 interface DiscBatch {
   mesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
@@ -94,7 +93,7 @@ const engravings = /* glsl */ `
   }
 `;
 
-const MAX_SHADOW_INSTANCES = 240;
+const MAX_SHADOW_INSTANCES = SWARM_CAPACITY * 6;
 const MAX_ELITE_RINGS = 40;
 const MAX_HP_BARS = 36;
 
@@ -197,6 +196,16 @@ export class EnemyVisualPool {
   private readonly arcOffB = new Float32Array(ARC_POINTS);
   private arcState = 1;
 
+  private readonly clip = new THREE.Matrix4();
+  private readonly frustum = new THREE.Frustum();
+  private readonly previousSceneRender: THREE.Scene['onBeforeRender'];
+  private readonly cullSwarm: THREE.Scene['onBeforeRender'] = (renderer, scene, camera, geometry, material, group) => {
+    this.previousSceneRender.call(scene, renderer, scene, camera, geometry, material, group);
+    this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(this.root.matrixWorld);
+    this.frustum.setFromProjectionMatrix(this.clip);
+    for (let i = 0; i < SWARM_KINDS.length; i++) this.swarm[SWARM_KINDS[i]].cull(this.frustum);
+  };
+
   constructor(private readonly scene: THREE.Scene) {
     this.root.name = 'EnemyVisualPool';
     this.scene.add(this.root);
@@ -208,20 +217,34 @@ export class EnemyVisualPool {
       keese: new InstancedEnemies('keese', this.geomBank, this.root),
       lizal: new InstancedEnemies('lizal', this.geomBank, this.root),
     };
+    this.previousSceneRender = scene.onBeforeRender;
+    scene.onBeforeRender = this.cullSwarm;
     for (let i = 0; i < 2; i++) this.allocateRig('stalker');
     this.allocateRig('warden');
 
-    // 1. Contact Ground Shadows (1 draw call for up to 240 enemies)
-    const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(1.0, 1.0));
+    // One terrain-conforming footprint batch. The dense center anchors the feet,
+    // while the wider penumbra fades out into the meadow.
+    const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(1, 1, 2, 2));
     shadowGeo.rotateX(-Math.PI * 0.5);
-    const shadowMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        map: getSharedContactShadowTexture(),
-        transparent: true,
-        opacity: 0.85,
-        depthWrite: false,
-      }),
-    );
+    const shadowMat = this.trackMat(new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      vertexShader: `
+        varying vec2 vGroundUv;
+        ${groundProjection}
+        void main(){
+          vGroundUv=uv*2.0-1.0;
+          gl_Position=projectWarning(modelMatrix*instanceMatrix*vec4(position,1.0));
+        }`,
+      fragmentShader: `
+        varying vec2 vGroundUv;
+        void main(){
+          float r=dot(vGroundUv,vGroundUv);
+          float alpha=0.26*(1.0-smoothstep(0.0,0.22,r))+0.32*(1.0-smoothstep(0.04,1.0,r));
+          gl_FragColor=vec4(0.027,0.046,0.065,alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    }));
     this.shadowMesh = new THREE.InstancedMesh(shadowGeo, shadowMat, MAX_SHADOW_INSTANCES);
     this.shadowMesh.frustumCulled = false;
     this.shadowMesh.renderOrder = 1;
@@ -402,6 +425,7 @@ export class EnemyVisualPool {
       const flinch = this.flinches.get(e.id);
       flinch?.pose(e, motion);
       const crit = flinch?.crit ?? false;
+      let emitter: THREE.Group | undefined;
       if (e.kind === 'stalker' || e.kind === 'warden') {
         const idx = this.usedCounts[e.kind];
         let rig = this.pools[e.kind][idx];
@@ -417,6 +441,7 @@ export class EnemyVisualPool {
           this.usedCounts[e.kind]++;
           if (!rig.root.parent) this.root.add(rig.root);
           rig.root.visible = true;
+          emitter = rig.eyeShutter;
           animateEnemyRig(rig, e, elapsed, bodyY, climax, crit, flinch, motion);
         }
       } else {
@@ -432,9 +457,9 @@ export class EnemyVisualPool {
               ? 2.6
               : Math.max(0.95, e.radius * 2.25) * (e.isElite ? 1.22 : 1.0)) *
           Math.max(0.55, 1 - airLift * 0.16);
-        this.dummyObj.position.set(e.x, groundY + 0.025, e.z);
-        this.dummyObj.rotation.set(0, 0, 0);
-        this.dummyObj.scale.setScalar(shadowDiameter);
+        this.dummyObj.position.set(e.x + (flinch?.offsetX ?? 0), groundY, e.z + (flinch?.offsetZ ?? 0));
+        this.dummyObj.rotation.set(0, e.facingAngle, 0);
+        this.dummyObj.scale.set(shadowDiameter, 1, shadowDiameter * (e.kind === 'lizal' ? 1.28 : 0.84));
         this.dummyObj.updateMatrix();
         this.shadowMesh.setMatrixAt(shadowIdx++, this.dummyObj.matrix);
       }
@@ -496,12 +521,13 @@ export class EnemyVisualPool {
           const slot = this.laserPool[laserIdx++];
           slot.group.visible = true;
 
-          const eyeHeight = e.kind === 'stalker' ? 1.88 : 1.65;
           const tx = e.telegraphTargetX;
           const tz = e.telegraphTargetZ;
           const ty = getTerrainHeight(tx, tz);
 
-          this.tmpStart.set(e.x + Math.sin(e.facingAngle) * 0.49, groundY + eyeHeight + Math.sin(elapsed * 3.8 + e.id) * 0.05, e.z + Math.cos(e.facingAngle) * 0.49);
+          // Use the animated socket, including target yaw, recoil and airborne displacement.
+          if (emitter) emitter.localToWorld(this.tmpStart.set(0, 0, 0.13));
+          else this.tmpStart.set(e.x, bodyY + 1.65, e.z);
           this.tmpEnd.set(tx, ty + 0.12, tz);
           this.tmpDir.subVectors(this.tmpEnd, this.tmpStart);
           const len = Math.max(0.25, this.tmpDir.length());
@@ -603,6 +629,7 @@ export class EnemyVisualPool {
   }
 
   public dispose(): void {
+    if (this.scene.onBeforeRender === this.cullSwarm) this.scene.onBeforeRender = this.previousSceneRender;
     this.root.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) obj.dispose();
     });

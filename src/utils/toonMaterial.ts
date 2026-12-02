@@ -60,6 +60,8 @@ export interface BotwToonOptions {
   hairSpecStrength?: number;
   vertexColors?: boolean;
   soft?: boolean;
+  jellyGlaze?: boolean;
+  ancientStone?: boolean;
   side?: THREE.Side;
   transparent?: boolean;
   opacity?: number;
@@ -87,7 +89,8 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
   const rimPower = opts.rimPower ?? 2.6;
 
   // The shader is identical across palettes. Three uploads uniforms per material.
-  mat.customProgramCacheKey = () => 'botw_cel_rim_v3';
+  if (opts.jellyGlaze) mat.defines = { ...mat.defines, JELLY_GLAZE: 1 };
+  mat.customProgramCacheKey = () => opts.ancientStone ? 'botw_weathered_stone_v1' : 'botw_cel_rim_v4';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRimColor = { value: rimColor };
     shader.uniforms.uRimStrength = { value: rimStrength };
@@ -99,6 +102,43 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
     shader.uniforms.uShadowTintStrength = { value: THREE.MathUtils.clamp(opts.shadowTintStrength ?? 0, 0, 1) };
     shader.uniforms.uHairSpecColor = { value: new THREE.Color(opts.hairSpecColor ?? '#ffe6ad') };
     shader.uniforms.uHairSpecStrength = { value: THREE.MathUtils.clamp(opts.hairSpecStrength ?? 0, 0, 1) };
+
+    if (opts.ancientStone) {
+      // The batched boss carries bind-pose coordinates. Mineral veins stay on each
+      // plate through turret yaw, shell recoil and the independent shoulder motion.
+      shader.vertexShader = 'varying vec3 vQuarry; varying float vLedge;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', `
+          #include <begin_vertex>
+          vQuarry = position;
+          vLedge = normal.y;
+        `);
+      shader.fragmentShader = `
+        varying vec3 vQuarry;
+        varying float vLedge;
+        float stoneHash(vec2 p) {
+          vec3 q = fract(vec3(p.xyx)*vec3(0.1031,0.1030,0.0973));
+          q += dot(q,q.yzx+33.33);
+          return fract((q.x+q.y)*q.z);
+        }
+        float stoneWash(vec2 p) {
+          vec2 cell=floor(p), t=fract(p);
+          t=t*t*(3.0-2.0*t);
+          return mix(mix(stoneHash(cell),stoneHash(cell+vec2(1,0)),t.x),
+                     mix(stoneHash(cell+vec2(0,1)),stoneHash(cell+1.0),t.x),t.y);
+        }
+      ` + shader.fragmentShader.replace('#include <color_fragment>', `
+        #include <color_fragment>
+        vec2 face = vQuarry.xz + vQuarry.y*vec2(0.57,-0.83);
+        float pools = stoneWash(face*4.6);
+        float flecks = stoneWash(face*28.0+vec2(11.9,-4.3));
+        float vein = abs(pools + 0.13*flecks - 0.52);
+        float crack = (1.0-smoothstep(0.01,0.028+fwidth(pools),vein))*smoothstep(0.3,0.7,flecks);
+        diffuseColor.rgb *= (0.76+0.35*pools+0.16*flecks)*(1.0-0.42*crack);
+        float lichen = smoothstep(0.45,0.74,pools+0.18*flecks)*smoothstep(0.32,0.82,vLedge);
+        diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.065,0.11,0.045),
+          vec3(0.24,0.28,0.105),flecks),0.72*lichen);
+      `);
+    }
 
     shader.fragmentShader = `
       uniform vec3 uRimColor;
@@ -139,6 +179,18 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
           diffuseLight += uHairSpecColor * (band * crown * (1.0 - shadow) * uHairSpecStrength);
         }
       }
+      // Warm the lit plane on monster materials, keeping ink and shaded recesses cool.
+      float sunFace = smoothstep(0.14, 0.62, dot(normal, viewMatrix[1].xyz));
+      diffuseLight *= mix(vec3(1.0), vec3(1.12,1.035,0.94), sunFace*uClimaxRimBoost);
+      #ifdef JELLY_GLAZE
+        // The soft shoulder and narrow specular crest follow both curvature and camera.
+        vec3 sun = normalize(mat3(viewMatrix)*vec3(-0.45,0.80,0.39));
+        float halfDot = max(0.0,dot(normal,normalize(sun+botwViewDir)));
+        float shoulder = smoothstep(0.83,0.95,halfDot);
+        float glint = smoothstep(0.965,0.994,halfDot);
+        diffuseLight += shoulder*vec3(0.025,0.16,0.17) + glint*vec3(0.36,0.59,0.53);
+        diffuseColor.a = clamp(diffuseColor.a-0.16*ndv + 0.20*rim + 0.14*glint,0.0,1.0);
+      #endif
       diffuseLight += rimLight * mix(0.35, 1.0, smoothstep(-0.35, 0.75, normal.y));
       // Reserve HDR headroom for emissive radiance. Keep the surface hue at the ceiling.
       diffuseLight /= max(1.0, max(diffuseLight.r, max(diffuseLight.g, diffuseLight.b)));

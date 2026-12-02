@@ -29,22 +29,50 @@ function flockMesh(species: Species, count: number, step: THREE.Uniform<number>)
       const neck = pt(0,.21,.18), chest = pt(.094,.13,.06), back = pt(0,.23,-.025);
       const rump = pt(.043,.13,-.17), belly = pt(0,.065,-.035);
       const brow = pt(.061,.255,.16), crown = pt(0,.28,.13);
-      face(chest, neck, back, '#727e79'); face(chest, back, rump, '#637373');
-      face(chest, rump, belly, '#b7b398'); face(chest, belly, neck, '#d2c8a9');
-      face(neck, brow, chest, '#ada78c'); face(brow, crown, back, '#5e6b6b');
-      face(chest, brow, back, '#727c74'); face(brow, neck, pt(0,.21,.25), '#a89268');
-      face(pt(0,.15,-.10), rump, pt(.08,.14,-.33), '#586869');
-      const root = pt(0,.18,.045), elbow = pt(.22,.202,.04), tip = pt(.42,.18,-.075);
-      const trailing = pt(.19,.178,-.125), inner = pt(0,.169,-.12);
-      face(root, elbow, trailing, '#81918d', true); face(root, trailing, inner, '#717f7b', true);
-      face(elbow, tip, trailing, '#566965', true);
-      if (species === 'hawk') {
-        for (let primary = 0; primary < 5; primary++) {
-          const u = primary / 5;
-          face(pt(.24 + u * .14, .19, .04 - u * .09), pt(.50 + u * .08, .18, -.045 - u * .16),
-            pt(.26 + u * .12, .18, -.055 - u * .08), '#534f4a', true);
+      const hawk = species === 'hawk';
+      face(chest, neck, back, hawk ? '#af783e' : '#81745d');
+      face(chest, back, rump, hawk ? '#82472e' : '#766b59');
+      face(chest, rump, belly, '#caab7e'); face(chest, belly, neck, '#e1c59a');
+      face(neck, brow, chest, '#c6a575'); face(brow, crown, back, '#80583a');
+      face(chest, brow, back, '#a17247'); face(brow, neck, pt(0, .21, .25), '#a78043');
+      face(brow, pt(.061, .239, .181), pt(.065, .24, .163), '#352b24');
+
+      // Rounded leading edge and vaulted coverts. Short secondaries overlap
+      // along the back of the arm; the long outer primaries separate at the tips.
+      const wingPoint = (u: number, chord: number) => {
+        const camber = Math.sin(Math.PI * u);
+        const sweep = .082 - .16 * u * u;
+        const width = .12 * (1. - u) + .106 * camber;
+        return pt(.045 + .38 * u, .172 + .075 * camber + .031 * Math.sin(Math.PI * chord),
+          sweep - width * chord);
+      };
+      for (let j = 0; j < 8; j++) {
+        const u = j / 8, next = (j + 1) / 8;
+        for (let k = 0; k < 3; k++) {
+          const left = wingPoint(u, k / 3), right = wingPoint(next, k / 3);
+          const aft = wingPoint(u, (k + 1) / 3), far = wingPoint(next, (k + 1) / 3);
+          const shade = k === 0 ? '#d0a161' : k === 1 ? '#a77140' : '#87563a';
+          face(left, right, aft, shade, true); face(aft, right, far, shade, true);
         }
-        face(pt(0, .15, -.14), pt(.14, .14, -.38), pt(0, .13, -.32), '#8f7660');
+      }
+      // Each vane has a convex quill and a swept, unequal pair of webs.
+      const feather = (x: number, y: number, z: number, dx: number, dz: number, width: number, wing: boolean) => {
+        const root = pt(x, y, z), tip = pt(x + dx, y - .041, z + dz);
+        const len = Math.hypot(dx, dz), nx = width * dz / len, nz = -width * dx / len;
+        const shaft = pt(x + dx * .53, y + .012, z + dz * .53);
+        const outside = pt(x + dx * .60 + nx, y - .010, z + dz * .60 + nz);
+        const inside = pt(x + dx * .56 - nx * .76, y - .014, z + dz * .56 - nz * .76);
+        face(root, outside, shaft, '#ac8154', wing); face(root, shaft, inside, '#845535', wing);
+        face(shaft, outside, tip, '#64452f', wing); face(shaft, tip, inside, '#4e392e', wing);
+      };
+      for (let j = 0; j < 9; j++) {
+        const u = j / 8;
+        feather(.085 + u * .285, .183 + .053 * Math.sin(Math.PI * u), .010 - .067 * u,
+          .043 + u * u * (hawk ? .22 : .13), -.148 - .065 * Math.sin(Math.PI * u), .035, true);
+      }
+      for (let j = 0; j < 4; j++) {
+        const u = j / 3;
+        feather(.014 * u, .150 + .008 * u, -.095, .116 * u, -.29 + .047 * u, .029, false);
       }
     } else if (species === 'dragonfly') {
       const base = pt(.012, .012, .06);

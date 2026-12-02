@@ -9,5 +9,6 @@ test-results
 playwright-report
 *.log
 cook
+cook-archive
 .unlazy
 .t3-orch

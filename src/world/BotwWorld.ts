@@ -31,24 +31,7 @@ import {
   sampleWornPatchMask,
   type MeadowSharedUniforms,
 } from './MeadowShaders';
-
-interface GrassSlot {
-  x: number;
-  y: number;
-  z: number;
-  rotY: number;
-  scaleXZ: number;
-  scaleY: number;
-  tiltX: number;
-}
-
-interface FlowerSlot {
-  x: number;
-  y: number;
-  z: number;
-  rotY: number;
-  scale: number;
-}
+import { MeadowGrass } from './MeadowGrass';
 
 interface DecorSite {
   sector: number;
@@ -72,47 +55,6 @@ interface MoteSlot {
   dayColor: THREE.Color;
 }
 
-const FOLIAGE_WIND = /* glsl */ `
-  uniform float uTime, uWindStrength;
-  uniform vec2 uWindDir;
-  uniform vec4 uGustWave;
-  float localGust(vec3 worldPos) {
-    float d = (dot(worldPos.xz, uWindDir) - uGustWave.x) * uGustWave.y;
-    float gust = uGustWave.z * exp(-d * d);
-    return gust;
-  }
-  vec2 foliageBreeze(vec2 anchor, float gust) {
-    float ripple = sin(dot(anchor,uWindDir)*.46 - uTime*1.65 + .42*sin(anchor.y*.31));
-    return uWindDir * ((.16 + .17*ripple)*uWindStrength + .38*gust);
-  }
-  // Each plant has its own yaw and scale. Convert metres into its local basis.
-  vec2 plantLocal(vec2 push) {
-    vec2 x = instanceMatrix[0].xz, z = instanceMatrix[2].xz;
-    return vec2(dot(push,x)/max(.001,dot(x,x)), dot(push,z)/max(.001,dot(z,z)));
-  }
-`;
-const FOLIAGE_PARTING = /* glsl */ `
-  uniform vec4 uPushers[16], uPusherBounds;
-  uniform vec2 uWakeEnds[16];
-  uniform int uPusherCount;
-  vec3 plantParting(vec2 anchor) {
-    vec3 strongest = vec3(0.);
-    if (any(lessThan(anchor,uPusherBounds.xy)) || any(greaterThan(anchor,uPusherBounds.zw))) return strongest;
-    for (int i=0; i<uPusherCount; i++) {
-      vec4 p = uPushers[i];
-      vec2 delta = anchor - p.xy, trail = uWakeEnds[i] - p.xy;
-      float along = clamp(dot(delta,trail)/max(.0001,dot(trail,trail)),0.,1.);
-      delta -= trail*along;
-      float r2 = dot(delta,delta);
-      if (r2 >= p.z*p.z) continue;
-      float dist = sqrt(r2);
-      float bend = (1.-smoothstep(.0,p.z,dist))*p.w*(1.-.78*along);
-      if (bend > strongest.z) strongest = vec3(delta/max(.12,dist)*bend,bend);
-    }
-    return strongest;
-  }
-`;
-const GRASS_COUNT = 9200;
 const SHRINE_COUNT = 3;
 const TAU = Math.PI * 2;
 
@@ -179,9 +121,6 @@ function turned(profile: number[][], sides: number, flutes = 0, depth = 0) {
   return geo;
 }
 
-const SILENT_PRINCESS_COUNT = 75;
-const BUTTERCUP_COUNT = 105;
-const POPPY_COUNT = 70;
 const MAX_POTS = 64;
 const MOTE_COUNT = 68;
 
@@ -302,19 +241,9 @@ export class BotwWorld {
   private readonly ruinPerches: THREE.Vector3[] = [];
   private lowQuality = false;
 
-  private readonly grassMesh: THREE.InstancedMesh;
-  private grassLimit = GRASS_COUNT;
+  private readonly meadowGrass: MeadowGrass;
   private fernLimit = 160;
   private availableFerns = 0;
-  private availableGrass = 0;
-  private readonly grassSlots: GrassSlot[] = [];
-
-  private readonly silentPrincessMesh: THREE.InstancedMesh;
-  private readonly silentPrincessSlots: FlowerSlot[] = [];
-  private readonly buttercupMesh: THREE.InstancedMesh;
-  private readonly buttercupSlots: FlowerSlot[] = [];
-  private readonly poppyMesh: THREE.InstancedMesh;
-  private readonly poppySlots: FlowerSlot[] = [];
 
   // Ruins & Shrines
   private readonly obstaclesGroup = new THREE.Group();
@@ -520,15 +449,13 @@ export class BotwWorld {
     // 5. Build Rolling Meadow Terrain, Central Sun Dial Relief, & Outer Cliff Rim Stones
     this.buildTerrainAndPlaza();
 
-    // 6. Build Wind-Rippling Instanced Grass & 3 Wildflower Species
-    this.grassMesh = this.buildInstancedGrass();
-    this.root.add(this.grassMesh);
-
-    const flowers = this.buildWildflowers();
-    this.silentPrincessMesh = flowers.silentPrincess;
-    this.buttercupMesh = flowers.buttercup;
-    this.poppyMesh = flowers.poppy;
-    this.root.add(this.silentPrincessMesh, this.buttercupMesh, this.poppyMesh);
+    // 6. Build Continuous Lush Grass Carpet, Plaza Crack Tufts & 3 Wildflower Species
+    this.meadowGrass = new MeadowGrass({
+      uniforms: this.meadowUniforms,
+      arenaRadius: ARENA_RADIUS,
+      isClearForDecor: (x, z, footprint) => this.clearForDecor(x, z, footprint),
+    });
+    this.root.add(this.meadowGrass.group);
 
     // 7. Ruins & Interactive Shrines containers
     this.root.add(this.obstaclesGroup);
@@ -600,12 +527,12 @@ export class BotwWorld {
 
     mergeStaticChildren(this.obstaclesGroup);
     // Re-apply foliage placement culling around obstacle footprints
-    this.refreshFoliageMatrices();
+    this.meadowGrass.refreshPlacement((x, z, footprint) => this.clearForDecor(x, z, footprint));
     this.placePerimeter();
   }
 
   public getDepthPrepassExclusions(): THREE.Object3D[] {
-    return [this.grassMesh, this.silentPrincessMesh, this.buttercupMesh, this.poppyMesh];
+    return this.meadowGrass.getDepthPrepassExclusions();
   }
 
   public setQuality(quality: 'high' | 'low'): void {
@@ -617,9 +544,8 @@ export class BotwWorld {
     this.wildlife.setQuality(this.lowQuality);
     this.moteMesh.count = this.lowQuality ? 24 : MOTE_COUNT;
     this.lastAshMix = -1;
-    this.grassLimit = quality === 'low' ? 1800 : GRASS_COUNT;
+    this.meadowGrass.setQuality(quality);
     this.fernLimit = quality === 'low' ? 36 : 160;
-    this.grassMesh.count = Math.min(this.grassLimit, this.availableGrass);
     this.ferns.count = Math.min(this.fernLimit, this.availableFerns);
     const size = quality === 'low' ? 1024 : 2048;
     const shadow = this.sunLight.shadow;
@@ -650,7 +576,7 @@ export class BotwWorld {
       m.x = m.ox;
       m.z = m.oz;
     }
-    this.wildlife.setHabitat(this.grassMesh, this.crowns, this.ruinPerches);
+    this.wildlife.setHabitat(this.meadowGrass.grassMesh, this.crowns, this.ruinPerches);
   }
 
   private updatePushers(dt: number, snapshot: WorldSnapshot, calm: boolean): void {
@@ -867,6 +793,8 @@ export class BotwWorld {
 
   public dispose(): void {
     this.wildlife.dispose();
+    this.meadowGrass.dispose();
+    this.root.remove(this.meadowGrass.group);
     this.root.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) obj.dispose();
     });
@@ -1901,7 +1829,7 @@ export class BotwWorld {
     this.availableFerns = this.ferns.count;
     this.ferns.count = Math.min(this.fernLimit, this.availableFerns);
     this.applyDecorSites(this.fenceSites, this.fences);
-    this.wildlife.setHabitat(this.grassMesh, this.crowns, this.ruinPerches);
+    this.wildlife.setHabitat(this.meadowGrass.grassMesh, this.crowns, this.ruinPerches);
   }
 
   private applyDecorSites(sites: DecorSite[], mesh: THREE.InstancedMesh): void {
@@ -1917,281 +1845,6 @@ export class BotwWorld {
     mesh.instanceMatrix.needsUpdate = true;
   }
 
-  private buildInstancedGrass(): THREE.InstancedMesh {
-    const tuftGeo = this.trackGeo(this.createGrassTuftGeometry());
-    const grassMat = this.trackMat(
-      createBotwToonMaterial({
-        color: '#ffffff',
-        soft: true,
-        side: THREE.DoubleSide,
-        rimColor: '#a5b382',
-        rimStrength: 0.055,
-        rimPower: 2.5,
-      }),
-    );
-
-    const baseCompile = grassMat.onBeforeCompile.bind(grassMat);
-    grassMat.customProgramCacheKey = () => 'wildsong_grass_drift_2';
-    grassMat.onBeforeCompile = (shader, renderer) => {
-      baseCompile(shader, renderer);
-      Object.assign(shader.uniforms, this.windUniforms);
-      shader.vertexShader = FOLIAGE_WIND + FOLIAGE_PARTING + 'varying float vBladeHeight, vCrest;\n' +
-        shader.vertexShader.replace('#include <begin_vertex>', `
-          #include <begin_vertex>
-          vBladeHeight = uv.y;
-          vec3 anchor = instanceMatrix[3].xyz;
-          float gust = localGust(anchor);
-          vCrest = .18 + .82*gust;
-          vec3 part = plantParting(anchor.xz);
-          vec2 offset = foliageBreeze(anchor.xz, gust) + part.xy*.62;
-          transformed.xz += plantLocal(offset)*uv.y*uv.y;
-          transformed.y -= (part.z*.18 + gust*.065)*uv.y*uv.y;
-        `);
-      shader.fragmentShader = 'varying float vBladeHeight, vCrest;\n' +
-        shader.fragmentShader.replace('#include <color_fragment>', `
-          #include <color_fragment>
-          diffuseColor.rgb *= mix(vec3(.48,.62,.65),vec3(1.20,1.13,.91),
-                                  smoothstep(.0,.93,vBladeHeight));
-          diffuseColor.rgb += vec3(.046,.039,.006)*vCrest*vBladeHeight*vBladeHeight;
-        `);
-    };
-
-    const mesh = new THREE.InstancedMesh(tuftGeo, grassMat, GRASS_COUNT);
-    mesh.name = 'WindBentMeadow';
-    mesh.castShadow = false;
-    mesh.receiveShadow = true;
-
-    const rng = createSeededRandom(12049);
-    const grassColors = [
-      new THREE.Color('#75834a'),
-      new THREE.Color('#83904d'),
-      new THREE.Color('#959449'),
-      new THREE.Color('#708046'),
-      new THREE.Color('#969755'),
-    ];
-
-    // The spare candidates fill obstacle cutouts. Both quality tiers use
-    // prefixes of the same scattered sequence, uniformly covering the plateau.
-    while (this.grassSlots.length < GRASS_COUNT * 1.12) {
-      const r = Math.sqrt(rng()) * (ARENA_RADIUS + 0.4);
-      if (r < 10.28) continue;
-      const theta = rng() * TAU;
-      const x = Math.cos(theta) * r, z = Math.sin(theta) * r;
-      const drift = Math.sin(x * 0.41 + 1.6 * Math.sin(z * 0.21)) * Math.cos(z * 0.32 - x * 0.13);
-      if (rng() > 0.66 + drift * 0.33) continue;
-      if (r < 46 && MEADOW_TRAILS.some(a => Math.abs(THREE.MathUtils.euclideanModulo(
-        theta - meadowTrailAngle(a, r) + Math.PI, TAU) - Math.PI) * r < 1.65) && rng() < 0.94) continue;
-      const i = this.grassSlots.length;
-      this.grassSlots.push({
-        x, y: getTerrainHeight(x, z), z, rotY: rng() * TAU,
-        scaleXZ: 0.94 + rng() * 0.77, scaleY: 0.65 + rng() * 0.62 + drift * 0.14,
-        tiltX: (rng() - 0.5) * 0.18,
-      });
-      if (i < GRASS_COUNT) {
-        this.tmpColorA.copy(grassColors[i % grassColors.length]).multiplyScalar(0.94 + rng() * 0.16);
-        mesh.setColorAt(i, this.tmpColorA);
-      }
-    }
-
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    this.applyGrassMatrices(mesh);
-    return mesh;
-  }
-
-  private createGrassTuftGeometry(): THREE.BufferGeometry {
-    // 3 curved, tapered grass blades arranged in a lush 3D tuft (24 triangles total)
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-
-    const bladeCount = 3;
-    const segs = 3;
-
-    for (let b = 0; b < bladeCount; b++) {
-      const yaw = (b / bladeCount) * Math.PI * 2 + (b === 1 ? 0.35 : -0.2);
-      const cosY = Math.cos(yaw);
-      const sinY = Math.sin(yaw);
-      const offsetR = 0.080;
-      const bladeHeight = b === 0 ? 0.56 : b === 1 ? 0.46 : 0.41;
-      const baseHalfW = 0.061;
-      const curveOut = 0.19 + b * 0.032;
-
-      const baseVertex = positions.length / 3;
-
-      for (let s = 0; s <= segs; s++) {
-        const t = s / segs;
-        const y = t * bladeHeight;
-        const droop = t * t * curveOut;
-        const halfW = baseHalfW * (1.0 - t * 0.92);
-
-        const cx = cosY * (offsetR + droop);
-        const cz = sinY * (offsetR + droop);
-        const perpX = -sinY;
-        const perpZ = cosY;
-
-        positions.push(cx - perpX * halfW, y, cz - perpZ * halfW);
-        positions.push(cx + perpX * halfW, y, cz + perpZ * halfW);
-
-        const ny = 0.72;
-        normals.push(cosY * 0.68, ny, sinY * 0.68);
-        normals.push(cosY * 0.68, ny, sinY * 0.68);
-
-        uvs.push(0, t);
-        uvs.push(1, t);
-      }
-
-      for (let s = 0; s < segs; s++) {
-        const row = baseVertex + s * 2;
-        indices.push(row, row + 1, row + 2, row + 1, row + 3, row + 2);
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geo.setIndex(indices);
-    return geo;
-  }
-
-  private buildWildflowers() {
-    const flowerGeo = this.trackGeo(this.createWildflowerGeometry());
-
-    const makeWindFlowerMat = (
-      color: string,
-      emissive: string,
-      emissiveIntensity: number,
-      cacheId: string,
-    ) => {
-      const mat = this.trackMat(
-        createBotwToonMaterial({
-          color,
-          emissive,
-          emissiveIntensity,
-          side: THREE.DoubleSide,
-          rimColor: '#ffffff',
-          rimStrength: 0.35,
-          soft: true,
-        }),
-      );
-      const baseCompile = mat.onBeforeCompile.bind(mat);
-      mat.customProgramCacheKey = () => `botw_flower_${cacheId}`;
-      mat.onBeforeCompile = (shader, renderer) => {
-        baseCompile(shader, renderer);
-        Object.assign(shader.uniforms, this.windUniforms);
-        shader.vertexShader = FOLIAGE_WIND + FOLIAGE_PARTING + shader.vertexShader.replace(
-          '#include <begin_vertex>', `#include <begin_vertex>
-          vec3 anchor = instanceMatrix[3].xyz;
-          float gust = localGust(anchor);
-          vec3 part = plantParting(anchor.xz);
-          float height = clamp(position.y/.405,0.,1.);
-          transformed.xz += plantLocal(foliageBreeze(anchor.xz,gust)*.65 + part.xy*.35)*height*height;
-          transformed.y -= (.10*part.z + .035*gust)*height*height;
-        `);
-      };
-      return mat;
-    };
-
-    // Low-contrast BotW meadow blossoms so decor never competes with pickups or projectiles
-    const silentPrincessMat = makeWindFlowerMat('#a9c2ba', '#3e7872', 0.08, 'silent_princess');
-    const buttercupMat = makeWindFlowerMat('#c6ad58', '#5e4b16', 0.04, 'buttercup');
-    const poppyMat = makeWindFlowerMat('#b5664b', '#4d1f14', 0.04, 'poppy');
-
-    const silentPrincess = new THREE.InstancedMesh(
-      flowerGeo,
-      silentPrincessMat,
-      SILENT_PRINCESS_COUNT,
-    );
-    const buttercup = new THREE.InstancedMesh(flowerGeo, buttercupMat, BUTTERCUP_COUNT);
-    const poppy = new THREE.InstancedMesh(flowerGeo, poppyMat, POPPY_COUNT);
-
-    const rng = createSeededRandom(30811);
-    const populateFlowerCluster = (count: number, slots: FlowerSlot[], minScale: number, maxScale: number) => {
-      let clusterX = 0;
-      let clusterZ = 0;
-      for (let i = 0; i < count; i++) {
-        if (i % 7 === 0) {
-          const ang = rng() * Math.PI * 2;
-          const rad = 11.8 + rng() * (ARENA_RADIUS - 13.5);
-          clusterX = Math.cos(ang) * rad;
-          clusterZ = Math.sin(ang) * rad;
-        }
-        const x = clusterX + (rng() - 0.5) * 4.2;
-        const z = clusterZ + (rng() - 0.5) * 4.2;
-        const r = Math.hypot(x, z);
-        const clampedScale = r > 10.6 && r < ARENA_RADIUS ? minScale + rng() * (maxScale - minScale) : 0;
-        slots.push({
-          x,
-          y: getTerrainHeight(x, z),
-          z,
-          rotY: rng() * Math.PI * 2,
-          scale: clampedScale,
-        });
-      }
-    };
-
-    populateFlowerCluster(SILENT_PRINCESS_COUNT, this.silentPrincessSlots, 0.65, 0.92);
-    populateFlowerCluster(BUTTERCUP_COUNT, this.buttercupSlots, 0.58, 0.86);
-    populateFlowerCluster(POPPY_COUNT, this.poppySlots, 0.62, 0.88);
-
-    this.applyFlowerMatrices(silentPrincess, this.silentPrincessSlots);
-    this.applyFlowerMatrices(buttercup, this.buttercupSlots);
-    this.applyFlowerMatrices(poppy, this.poppySlots);
-
-    return { silentPrincess, buttercup, poppy };
-  }
-
-  private createWildflowerGeometry(): THREE.BufferGeometry {
-    // Slender stem + 5-petal star blossom cup facing skyward
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const indices: number[] = [];
-
-    const stemH = 0.34;
-    // Thin vertical stem ribbon
-    positions.push(-0.018, 0, 0, 0.018, 0, 0, -0.014, stemH, 0.02, 0.014, stemH, 0.02);
-    normals.push(0, 0.4, 0.9, 0, 0.4, 0.9, 0, 0.4, 0.9, 0, 0.4, 0.9);
-    indices.push(0, 1, 2, 1, 3, 2);
-
-    // 5 cupped star petals around blossom center
-    const centerIdx = positions.length / 3;
-    positions.push(0, stemH + 0.01, 0.02);
-    normals.push(0, 1, 0);
-
-    const petals = 5;
-    for (let p = 0; p < petals; p++) {
-      const a = (p / petals) * Math.PI * 2;
-      const aL = a - 0.36;
-      const aR = a + 0.36;
-      const innerR = 0.085;
-      const tipR = 0.165;
-
-      const idx0 = positions.length / 3;
-      positions.push(
-        Math.cos(aL) * innerR,
-        stemH + 0.035,
-        0.02 + Math.sin(aL) * innerR,
-        Math.cos(aR) * innerR,
-        stemH + 0.035,
-        0.02 + Math.sin(aR) * innerR,
-        Math.cos(a) * tipR,
-        stemH + 0.065,
-        0.02 + Math.sin(a) * tipR,
-      );
-      normals.push(0, 0.95, 0.1, 0, 0.95, 0.1, 0, 0.92, 0.15);
-
-      indices.push(centerIdx, idx0 + 1, idx0);
-      indices.push(idx0, idx0 + 1, idx0 + 2);
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-    geo.setIndex(indices);
-    return geo;
-  }
-
   private isInsideObstacle(x: number, z: number, margin: number): boolean {
     for (let i = 0; i < this.cachedObstacles.length; i++) {
       const o = this.cachedObstacles[i];
@@ -2201,45 +1854,6 @@ export class BotwWorld {
       if (dx * dx + dz * dz < r * r) return true;
     }
     return false;
-  }
-
-  private applyGrassMatrices(mesh: THREE.InstancedMesh): void {
-    let count = 0;
-    for (let i = 0; i < this.grassSlots.length && count < GRASS_COUNT; i++) {
-      const g = this.grassSlots[i];
-      if (!this.clearForDecor(g.x, g.z, 0.38)) continue;
-      this.dummyObj.position.set(g.x, g.y - 0.02, g.z);
-      this.dummyObj.rotation.set(g.tiltX, g.rotY, 0);
-      this.dummyObj.scale.set(g.scaleXZ, g.scaleY, g.scaleXZ);
-      this.dummyObj.updateMatrix();
-      mesh.setMatrixAt(count++, this.dummyObj.matrix);
-    }
-    this.availableGrass = count;
-    mesh.count = Math.min(this.grassLimit, count);
-    mesh.frustumCulled = false;
-    mesh.instanceMatrix.needsUpdate = true;
-  }
-
-  private applyFlowerMatrices(mesh: THREE.InstancedMesh, slots: FlowerSlot[]): void {
-    mesh.count = 0;
-    for (let i = 0; i < slots.length; i++) {
-      const f = slots[i];
-      if (f.scale <= 0 || !this.clearForDecor(f.x, f.z, 0.34)) continue;
-      this.dummyObj.position.set(f.x, f.y - 0.01, f.z);
-      this.dummyObj.rotation.set(0, f.rotY, 0);
-      this.dummyObj.scale.setScalar(f.scale);
-      this.dummyObj.updateMatrix();
-      mesh.setMatrixAt(mesh.count++, this.dummyObj.matrix);
-    }
-    mesh.frustumCulled = false;
-    mesh.instanceMatrix.needsUpdate = true;
-  }
-
-  private refreshFoliageMatrices(): void {
-    this.applyGrassMatrices(this.grassMesh);
-    this.applyFlowerMatrices(this.silentPrincessMesh, this.silentPrincessSlots);
-    this.applyFlowerMatrices(this.buttercupMesh, this.buttercupSlots);
-    this.applyFlowerMatrices(this.poppyMesh, this.poppySlots);
   }
 
   // ============================================================================
@@ -2660,7 +2274,7 @@ export class BotwWorld {
     }
     if (moved) {
       this.shrineSites.fill(NaN, count * 3);
-      this.refreshFoliageMatrices();
+      this.meadowGrass.refreshPlacement((x, z, footprint) => this.clearForDecor(x, z, footprint));
       this.placePerimeter();
       this.shrineTowers.instanceMatrix.needsUpdate = true;
       this.shrineGlyphs.instanceMatrix.needsUpdate = true;

@@ -30,6 +30,11 @@ export interface HeroMotionInput {
    * heroic 3/4 twist with the glowing Relic Blade carried diagonally up through the frame.
    */
   portraitPose?: number;
+  /**
+   * Hero Studio only (0..1): fierce focused brows and narrowed lids on the idle clip (face and
+   * bust close-ups), without the bust stance.
+   */
+  portraitFocus?: number;
 }
 
 export type ShowcaseClipId =
@@ -533,6 +538,7 @@ export class AelionAnimator {
   private castFlashDuration = 0;
   private castFlashTime = 0;
   private portraitWeight = 0;
+  private portraitFocus = 0;
   private snapNextPose = false;
 
   constructor(private readonly rig: AelionRig) {
@@ -693,6 +699,8 @@ export class AelionAnimator {
     resetPose(this.targetPose);
 
     this.portraitWeight = input.forcedClip === 'idle' ? clamp(input.portraitPose ?? 0, 0, 1) : 0;
+    this.portraitFocus = input.forcedClip === 'idle'
+      ? Math.max(this.portraitWeight, clamp(input.portraitFocus ?? 0, 0, 1)) : 0;
     if (input.forcedClip) {
       const t = input.forcedClipTime ?? elapsed;
       const previousTime = this.lastClip === input.forcedClip && t >= this.lastClipTime
@@ -1905,7 +1913,9 @@ export class AelionAnimator {
 
     // The held portrait glance never catches a half-blink; the lids settle into a focused squint.
     if (pw > 0) blinkAmount = blinkAmount * (1 - pw) + 0.16 * pw;
-    this.rig.setFaceExpression(expression, blinkAmount, this.gazeX, this.gazeY);
+    this.rig.setFaceExpression(expression, blinkAmount, this.gazeX, this.gazeY, this.portraitFocus);
+    // The empty back scabbard tucks behind the shoulder blades in the bust portrait.
+    this.rig.setScabbardTuck(pw);
   }
 
   private applyPoseToBones(p: HeroPose): void {

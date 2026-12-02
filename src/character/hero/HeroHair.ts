@@ -128,10 +128,10 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
       // Finer tapered points: the last third narrows into a needle-sharp anime strand tip.
       widthProfile: (t) => (0.8 + 0.2 * smoothstep(0, 0.2, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.75)), 1.3),
       thicknessProfile: (t) => (0.82 + 0.18 * smoothstep(0, 0.15, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.5)), 0.9),
-      // Warm-ochre roots fading into sunlit honey-gold tips.
-      rootColor: dark ? '#7A4E16' : '#93601E',
-      midColor: dark ? '#D2AE72' : '#F5DDAA',
-      tipColor: dark ? '#F4D9A2' : '#FFF6DC',
+      // Golden-ochre roots, honey-gold mids and cream-gold sunlit tips (golden blond, not orange).
+      rootColor: dark ? '#86621F' : '#A07628',
+      midColor: dark ? '#D2AE68' : '#EDCE8E',
+      tipColor: dark ? '#F0D394' : '#FBEBC2',
       strands: opts?.strands ?? 1.4,
     });
     const mesh = new THREE.Mesh(geo, dark ? mats.hairDarkMat : mats.hairMat);
@@ -555,9 +555,9 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
       // Narrow pinch right at tie (t=0), lush flare at t=0.25..0.5, crisp tapered tips at t=1!
       widthProfile: (t) => (0.48 + 0.68 * Math.sin(Math.min(1, t * 1.45) * Math.PI * 0.65)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.5)), 0.72),
       thicknessProfile: (t) => (0.55 + 0.55 * Math.sin(Math.min(1, t * 1.4) * Math.PI * 0.65)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.4)), 0.78),
-      rootColor: dark ? '#80541A' : '#966520',
-      midColor: dark ? '#D8B57C' : '#F7E2B4',
-      tipColor: dark ? '#F4D9A2' : '#FFF9E4',
+      rootColor: dark ? '#8A6222' : '#A2782C',
+      midColor: dark ? '#D4B270' : '#EFD296',
+      tipColor: dark ? '#F0D394' : '#FCEDC8',
       strands: 1,
     });
 

@@ -39,6 +39,7 @@ export interface HeroHeadBuildResult {
  */
 export class HeroFaceController {
   private lastExpr: HeroExpression | null = null;
+  private lastIntensity = -1;
 
   constructor(
     private readonly eyePivotL: THREE.Group,
@@ -59,8 +60,13 @@ export class HeroFaceController {
     this.update('cheerful', 0, 0, 0);
   }
 
-  update(expression: HeroExpression, blinkAmount: number, gazeX: number, gazeY: number): void {
+  /**
+   * `intensity` (0..1) is the Hero Studio portrait focus: the brows knit low and steep toward the
+   * bridge and the lids narrow into a fierce, determined glare (ref 10-combat-bow).
+   */
+  update(expression: HeroExpression, blinkAmount: number, gazeX: number, gazeY: number, intensity = 0): void {
     const blink = Math.max(0, Math.min(1, blinkAmount));
+    const focus = Math.max(0, Math.min(1, intensity));
     const isWince = expression === 'wince';
 
     // Real 3D eyeball gaze rotation inside the orbital sockets
@@ -83,7 +89,7 @@ export class HeroFaceController {
             : isWince
               ? 0.96
               : 0;
-    const lidClose = Math.min(1, Math.max(blink, exprLidDrop));
+    const lidClose = Math.min(1, Math.max(blink, exprLidDrop + focus * 0.12));
     const upperAngle = -0.54 + lidClose * 0.88;
     this.upperLidL.rotation.x = upperAngle;
     this.upperLidR.rotation.x = upperAngle;
@@ -94,7 +100,7 @@ export class HeroFaceController {
         ? 0.02
         : isWince
           ? 0.22
-          : blink * 0.14;
+          : blink * 0.14 + focus * 0.05;
     this.lowerLidL.rotation.x = 0.08 - lowerRise;
     this.lowerLidR.rotation.x = 0.08 - lowerRise;
 
@@ -102,8 +108,9 @@ export class HeroFaceController {
     this.winceSquintGroup.visible = isWince;
 
     // 3D Eyebrow position & tilt per expression
-    if (expression !== this.lastExpr) {
+    if (expression !== this.lastExpr || focus !== this.lastIntensity) {
       this.lastExpr = expression;
+      this.lastIntensity = focus;
 
       let browY = 0.0815;
       let browTilt = -0.16; // confident heroic brow, angled in toward the bridge
@@ -127,11 +134,18 @@ export class HeroFaceController {
         browTilt = 0.19;
       }
 
-      this.browL.position.set(0.0365, browY, 0.0872 + browZ);
-      this.browL.rotation.set(0.03, 0.25, browTilt);
+      // Fierce focus: the inner heads knit low toward the bridge and the tails sweep up into a
+      // determined V (the arched ribbon's tail otherwise droops into a soft, worried look).
+      browY -= focus * 0.0018;
+      browTilt += (0.2 - browTilt) * focus;
+      browZ += focus * 0.0016;
+      const browX = 0.0365 - focus * 0.0018;
 
-      this.browR.position.set(-0.0365, browY, 0.0872 + browZ);
-      this.browR.rotation.set(0.03, -0.25, -browTilt);
+      this.browL.position.set(browX, browY, 0.0872 + browZ);
+      this.browL.rotation.set(0.03 + focus * 0.08, 0.25, browTilt);
+
+      this.browR.position.set(-browX, browY, 0.0872 + browZ);
+      this.browR.rotation.set(0.03 + focus * 0.08, -0.25, -browTilt);
 
       this.mouthNeutral.visible = expression === 'determined' || expression === 'exhausted';
       this.mouthSmile.visible = expression === 'cheerful' || (expression === 'triumphant' && !this.mouthGrin);

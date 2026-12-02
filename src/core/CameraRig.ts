@@ -6,6 +6,14 @@ const TITLE_EYE_Y = 1.78;
 const TITLE_FOCUS_Y = 1.25;
 const PORTRAIT_DISTANCE = 0.90;
 
+// The enemy pool supplies the articulated boss root for each gameplay camera.
+// Keeping the link camera-local also isolates the shared renderer's hero showcase.
+const bossAnchors = new WeakMap<THREE.Camera, THREE.Vector3>();
+export function setBossFramingAnchor(camera: THREE.Camera, anchor?: THREE.Vector3): void {
+  if (anchor) bossAnchors.set(camera, anchor);
+  else bossAnchors.delete(camera);
+}
+
 /**
  * Heroic 3/4 Action-Adventure Camera Rig for WILDSONG.
  * Follows Aelion smoothly over rolling terrain with subtle directional look-ahead,
@@ -110,13 +118,19 @@ export class HeroCameraRig {
     this.lookAhead.z += (targetLookZ - this.lookAhead.z) * lookAlpha;
 
     // Reserve room below the boss HUD for the Stalker turret and the Warden visor.
-    const bossHeadroom = hasBoss && this.camera.aspect >= 1 ? 1 : 0;
-    this.targetPos.set(playerX + this.lookAhead.x, groundY + 1 + bossHeadroom, playerZ + this.lookAhead.z - 0.75 * bossHeadroom);
+    const portrait = this.camera.aspect < 1;
+    const bossHeadroom = hasBoss ? 1.75 : 0;
+    const boss = hasBoss && portrait ? bossAnchors.get(this.camera) : undefined;
+    // Portrait has little lateral room. Track the midpoint along X, with a cap
+    // so distant spawns never pull the hero outside the playable view.
+    const biasX = boss ? THREE.MathUtils.clamp((boss.x - playerX) * 0.46, -3.1, 3.1) : 0;
+    this.targetPos.set(playerX + this.lookAhead.x * (boss ? 0.35 : 1) + biasX,
+      groundY + 1 + bossHeadroom, playerZ + this.lookAhead.z - 1.28 * bossHeadroom);
     this.smoothFocus.lerp(this.targetPos, 1 - Math.exp(-9.5 * safeDt));
 
     // Subtle zoom-out as enemy count rises + boss framing + portrait breathing room
     const swarmZoom = THREE.MathUtils.clamp((enemyCount - 12) / 85, 0, 1) * 0.14;
-    const bossZoom = hasBoss ? 0.13 : 0.0;
+    const bossZoom = hasBoss ? (portrait ? 0.24 : 0.16) : 0;
     const desiredZoom = this.framingDistance() + swarmZoom + bossZoom;
     this.currentZoom += (desiredZoom - this.currentZoom) * (1 - Math.exp(-2.6 * safeDt));
 

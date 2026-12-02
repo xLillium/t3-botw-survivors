@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { setBossFramingAnchor } from '../core/CameraRig';
 import {
   getTerrainHeight,
   type GameplayEvent,
@@ -203,6 +204,8 @@ export class EnemyVisualPool {
   private readonly previousSceneRender: THREE.Scene['onBeforeRender'];
   private readonly cullSwarm: THREE.Scene['onBeforeRender'] = (renderer, scene, camera, geometry, material, group) => {
     this.previousSceneRender.call(scene, renderer, scene, camera, geometry, material, group);
+    const boss = this.usedCounts.warden ? this.pools.warden[0] : this.usedCounts.stalker ? this.pools.stalker[0] : undefined;
+    setBossFramingAnchor(camera, boss?.root.position);
     this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(this.root.matrixWorld);
     this.frustum.setFromProjectionMatrix(this.clip);
     for (let i = 0; i < SWARM_KINDS.length; i++) this.swarm[SWARM_KINDS[i]].cull(this.frustum);
@@ -246,10 +249,10 @@ export class EnemyVisualPool {
         varying float vLamp;
         void main(){
           float r=dot(vGroundUv,vGroundUv);
-          float alpha=0.26*(1.0-smoothstep(0.0,0.22,r))+0.32*(1.0-smoothstep(0.04,1.0,r));
+          float alpha=0.37*(1.0-smoothstep(0.12,0.37,r))+0.32*(1.0-smoothstep(0.16,1.0,r));
           vec2 footprint = (vGroundUv - vec2(0.0,-0.43))*vec2(2.4,2.1);
           float lamp = vLamp * exp(-2.2*dot(footprint,footprint));
-          vec3 shade = mix(vec3(0.027,0.046,0.065),vec3(0.026,0.93,1.08),lamp);
+          vec3 shade = mix(vec3(0.031,0.036,0.014),vec3(0.026,0.93,1.08),lamp);
           gl_FragColor=vec4(shade,max(alpha,lamp*0.68));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -465,7 +468,7 @@ export class EnemyVisualPool {
             ? 3.6
             : e.kind === 'stalker'
               ? 5.3
-              : Math.max(0.95, e.radius * 2.25) * (e.isElite ? 1.22 : 1.0)) *
+              : Math.max(1.06, e.radius * 2.52) * (e.isElite ? 1.22 : 1.0)) *
           Math.max(0.55, 1 - airLift * 0.16);
         this.dummyObj.position.set(e.x + (flinch?.offsetX ?? 0), groundY, e.z + (flinch?.offsetZ ?? 0));
         this.dummyObj.rotation.set(0, e.facingAngle, 0);
@@ -573,7 +576,7 @@ export class EnemyVisualPool {
           // c) Eye-socket plasma charge core + rotating SDF reticle
           slot.eyeMesh.position.copy(this.tmpStart);
           const eyeU = slot.eyeMat.uniforms;
-          eyeU.uSize.value = (0.5 + swell * 0.62) * (1 - pinch * 0.42) * (1 + heat * 0.45);
+          eyeU.uSize.value = (0.58 + swell * 0.81) * (1 - pinch * 0.42) * (1 + heat * 0.45);
           eyeU.uSwell.value = swell;
           eyeU.uPinch.value = pinch;
           eyeU.uHeat.value = heat;
@@ -1111,7 +1114,7 @@ export class EnemyVisualPool {
             float tickArc = abs(seg-0.92)*2.0943951*r;
             float tick = band(tickArc, 0.03, aa)*band(abs(r-(ringR-0.15)), 0.06, aa);
             float tickInk = band(tickArc, 0.06, aa)*band(abs(r-(ringR-0.15)), 0.09, aa);
-            float halo = exp(-r*3.2)*0.38*uSwell;
+            float halo = exp(-r*2.9)*0.54*uSwell;
 
             vec3 col = vec3(0.16,1.3,1.65);
             float a = halo;
@@ -1344,7 +1347,11 @@ export class EnemyVisualPool {
             vec3 col = mix(vec3(0.10, 1.52, 1.62), vec3(1.9, 0.66, 0.12), amberLine);
             col = mix(col, vec3(2.2, 3.4, 3.4), pin);
             float alpha = max(max(0.83 * amberLine, pin), filament * (0.36 + 0.52 * scan));
-            alpha = max(alpha, (0.014 + 0.026 * scan) * inside(x - 0.46));
+            float interior = inside(x - 0.462);
+            vec3 tint = mix(vec3(0.035, 0.68, 0.88), vec3(1.1, 0.41, 0.055),
+                            smoothstep(0.56, 1.0, vProgress) * (0.45 + x));
+            col = mix(tint, col, max(amberLine, max(pin, filament)));
+            alpha = max(alpha, (0.18 + 0.06 * scan * scan) * interior);
             gl_FragColor = vec4(col, alpha);
           }
         `,

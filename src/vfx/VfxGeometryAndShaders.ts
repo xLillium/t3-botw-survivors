@@ -529,7 +529,7 @@ export function createWindSlashMaterial(
 
       void main() {
         float arcMask = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
-        float tipFade = pow(max(0.0001, arcMask), 0.75);
+        float tipFade = pow(max(0.0001, arcMask), 1.36);
         float innerEdge = clamp(1.0 - uFill, 0.0, 0.85);
 
         // Thin continuous nib, two broken bristle marks and a translucent wash.
@@ -544,13 +544,16 @@ export function createWindSlashMaterial(
         float head = uHead < 0.0 ? 0.0 : exp(-abs(vUv.x - uHead) * 9.0);
         vec3 pigment = mix(uRimColor, uBodyColor, 0.28 + 0.52 * step(0.49, ink.r));
         float strokeLength = smoothstep(0.06, 0.30, vUv.x) * (1.0 - smoothstep(0.69, 0.98, vUv.x));
-        vec3 edge = mix(uBodyColor, uCoreColor, 0.32 + 0.52 * head) * min(2.8, uIntensity + head);
+        vec3 edge = mix(uBodyColor, uCoreColor, 0.08 + 0.28 * head) * min(2.8, uIntensity + head);
         vec3 col = mix(pigment, edge, max(nib, 0.48 * bristle));
-        float coverage = max(nib, max(wash * (0.18 + 0.22 * ink.r), 0.38 * bristle));
+        float coverage = max(nib, max(wash * (0.13 + 0.19 * ink.r), 0.38 * bristle));
         float swept = mix(1.0, smoothstep(0.07,0.58,head), uSweepFocus);
         float alpha = coverage * tipFade * uOpacity * strokeLength * swept;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(min(vec3(3.2), col), clamp(alpha, 0.0, 1.0));
+        // Preserve the colored edge when the climax grade compresses highlights.
+        float peak = max(0.001, max(col.r, max(col.g, col.b)));
+        vec3 chroma = col / peak;
+        gl_FragColor = vec4(chroma * chroma * min(peak, 2.7), clamp(alpha, 0.0, 1.0));
       }
     `,
   });
@@ -594,6 +597,37 @@ export function createSlashBackingMaterial(darkHex: string): THREE.ShaderMateria
         gl_FragColor = vec4(uColor, clamp(a, 0.0, 1.0));
       }
     `,
+  });
+}
+
+// A single open cylinder integrates a bright narrow core inside a softer plasma envelope.
+// Looking along the emitter axis changes the projected length, but preserves the cross section.
+export function createGuardianBeamMaterial(depth: DepthSharedUniforms): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { ...depth, uEnergy: { value: 1 } },
+    vertexShader: `
+      varying vec3 vNormal, vEye, vAxis;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vEye = -mv.xyz;
+        vNormal = normalMatrix * normal;
+        vAxis = normalize(modelViewMatrix[1].xyz + vec3(1e-5));
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      ${DEPTH_FADE_GLSL}
+      varying vec3 vNormal, vEye, vAxis;
+      uniform float uEnergy;
+      void main() {
+        vec3 across = normalize(vEye - vAxis * dot(vEye, vAxis) + vec3(1e-5));
+        float chord = clamp(dot(normalize(vNormal + vec3(1e-5)), across), 0.0, 1.0);
+        float radiusSq = 1.0 - chord * chord;
+        float core = exp(-30.0 * radiusSq);
+        float halo = exp(-4.2 * radiusSq) * chord;
+        vec3 radiance = vec3(0.018, 1.45, 2.85) * halo + vec3(3.2, 3.6, 3.8) * core;
+        gl_FragColor = vec4(radiance, uEnergy * smoothstep(0.0, 0.22, getSceneDepthDiff()));
+      }`,
   });
 }
 
@@ -1340,13 +1374,13 @@ export function createGustWallMaterial(colorHex: string, coreHex: string, textur
         float wake = abs(fract(h * 2.0 + 0.32 * sin(angle * 2.0 + uTime) + 0.12 * ink.r) - 0.5);
         float fibers = (1.0 - smoothstep(0.025, 0.035 + aa, wake)) * step(0.38, ink.g);
         float lip = (1.0 - smoothstep(0.025, 0.05 + aa, h)) * smoothstep(-0.2, 0.55, cos(angle * uDensity - uTime));
-        float wash = (0.15 + 0.06 * step(0.54, ink.r)) * smoothstep(0.0, 0.24, crest - h);
+        float wash = (0.09 + 0.04 * step(0.54, ink.r)) * smoothstep(0.0, 0.24, crest - h);
         float rim = max(cut * taper, lip * (0.36 + 0.64 * graze));
-        float env = smoothstep(0.0, 0.10, prog) * (1.0 - smoothstep(0.38, 1.0, prog));
+        float env = smoothstep(0.0, 0.10, prog) * (1.0 - smoothstep(0.28, 0.76, prog));
         float soft = mix(0.45, 1.0, smoothstep(0.0, 0.18, getSceneDepthDiff()));
         float a = max(rim, max(wash * taper, fibers * 0.30)) * env * uOpacity * soft;
         if (a < 0.01) discard;
-        vec3 col = mix(uColor * 0.72, mix(uColor, uCoreColor, 0.54), rim) * min(uIntensity, 1.38);
+        vec3 col = mix(uColor * 0.72, mix(uColor, uCoreColor, 0.23), rim) * min(uIntensity, 1.38);
         gl_FragColor = vec4(min(col, vec3(1.5)), clamp(a, 0.0, 1.0));
       }
     `,

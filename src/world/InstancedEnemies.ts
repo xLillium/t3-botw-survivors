@@ -323,7 +323,7 @@ export class InstancedEnemies {
             vRim=rimPalette; vSurface=surface; vHit=impactState.xz;`,
           );
         shader.fragmentShader =
-          surfaceVaryings +
+          '#define ' + kind.toUpperCase() + '\n' + surfaceVaryings +
           shader.fragmentShader
             .replace(
               '#include <normal_fragment_begin>',
@@ -342,6 +342,13 @@ export class InstancedEnemies {
             else {
               vec3 radiance = vEmission.rgb;
               if (vSurface.y>1.5) radiance=mix(radiance,vec3(1.0,0.105,0.093)*max(radiance.r,max(radiance.g,radiance.b)),uClimax);
+              // Keep three distinct value planes on skin and scales at swarm distance.
+              #if defined(BOKO) || defined(LIZAL)
+                float sunPlane = dot(normal, normalize(mat3(viewMatrix) * vec3(-0.49, 0.80, 0.34)));
+                float band = 0.88 + 0.12 * smoothstep(0.05, 0.11, sunPlane)
+                                 + 0.10 * smoothstep(0.61, 0.67, sunPlane);
+                outgoingLight *= mix(1.0, band, max(0.0, vSurface.x));
+              #endif
               outgoingLight+=radiance*(vEmission.w+(vSurface.y>1.5 ? 4.4*uClimax : 0.0));
             }
             float flash=vHit.x*vHit.x*vHit.x;
@@ -394,7 +401,7 @@ export class InstancedEnemies {
     // Write the scaled yaw basis directly into the shared instance matrix.
     const matrix = this.meshes[0].instanceMatrix.array;
     const offset = i * 16;
-    const size = 0.91 + 0.20 * enemyNoise(e.id ^ 0x62ef);
+    const size = (0.91 + 0.20 * enemyNoise(e.id ^ 0x62ef)) * (e.kind === 'keese' ? 1 : 1.12);
     const cos = Math.cos(e.facingAngle) * size;
     const sin = Math.sin(e.facingAngle) * size;
     matrix[offset + 5] = size;

@@ -80,13 +80,13 @@ class PhaseGradeEffect extends Effect {
         float value = dot(scene, vec3(0.30, 0.59, 0.11));
         vec3 plum = mix(vec3(0.010, 0.003, 0.014), vec3(0.052, 0.015, 0.044),
                         smoothstep(0.015, 0.25, value));
-        plum += vec3(0.29, 0.105, 0.20) * value;
+        plum += vec3(0.30, 0.088, 0.215) * value;
         float lit = smoothstep(0.35, 0.94, value);
-        plum += lit * vec3(0.16, 0.052, 0.046);
+        plum += lit * vec3(0.18, 0.047, 0.060);
         // Keep scarlet edges, blue cloth, moss and molten gold spectrally distinct.
         float cool = smoothstep(0.04, 0.42, (max(scene.g,scene.b)-scene.r)/max(peak,0.01));
         float ember = smoothstep(0.50, 0.82, (scene.r-scene.g)/max(peak,0.01))
-                    * smoothstep(0.50, 1.15, peak);
+                    * smoothstep(0.35, 0.98, peak);
         float gold = smoothstep(0.24, 0.52, scene.g/max(peak,0.01))
                    * smoothstep(0.65, 1.15, peak);
         float luminous = max(max(smoothstep(0.86, 1.65, peak), cyan), max(ember, gold));
@@ -271,6 +271,8 @@ export class PostPipeline {
   private priorVisibility: boolean[] = [];
   private readonly hiddenMaterials: (THREE.Material | null)[] = [];
   private hiddenCount = 0;
+  private readonly hiddenTrim: (THREE.SkinnedMesh | null)[] = [];
+  private trimCount = 0;
   private readonly composer: EffectComposer;
   private readonly optics = new ImpactOpticalEffect();
   private reducedMotion = false;
@@ -496,13 +498,20 @@ export class PostPipeline {
   private hideMaterial(material: THREE.Material): void {
     const transmissive = (material as THREE.MeshPhysicalMaterial).transmission > 0;
     // The opaque mesh already supplies depth through decorative ink hulls.
-    if (material.visible && (material.transparent || transmissive || material.userData.inkOutline)) {
+    if (material.visible && (material.transparent || transmissive || !material.depthTest || !material.depthWrite || material.userData.inkOutline)) {
       this.hiddenMaterials[this.hiddenCount++] = material;
       material.visible = false;
     }
   }
 
   private readonly filterDepthMaterials = (object: THREE.Object3D): void => {
+    // Faces, armor and cloth provide contact depth. Their layered lids, irises
+    // and emissive inlays follow the same skeleton and sit on that surface.
+    if (object instanceof THREE.SkinnedMesh && !object.castShadow && !object.receiveShadow && !object.children.length) {
+      this.hiddenTrim[this.trimCount++] = object;
+      object.visible = false;
+      return;
+    }
     const material = (object as THREE.Mesh).material;
     if (Array.isArray(material)) {
       for (let i = 0; i < material.length; i++) this.hideMaterial(material[i]);
@@ -554,6 +563,11 @@ export class PostPipeline {
           this.hiddenMaterials[i] = null;
         }
         this.hiddenCount = 0;
+        for (let i = 0; i < this.trimCount; i++) {
+          this.hiddenTrim[i]!.visible = true;
+          this.hiddenTrim[i] = null;
+        }
+        this.trimCount = 0;
         renderer.setRenderTarget(null);
         this.depthUniforms.tDepth.value = this.depthTarget.depthTexture;
         this.depthUniforms.uHasDepth.value = 1;

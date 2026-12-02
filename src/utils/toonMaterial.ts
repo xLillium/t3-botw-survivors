@@ -183,13 +183,11 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
       float sunFace = smoothstep(0.14, 0.62, dot(normal, viewMatrix[1].xyz));
       diffuseLight *= mix(vec3(1.0), vec3(1.12,1.035,0.94), sunFace*uClimaxRimBoost);
       #ifdef JELLY_GLAZE
-        // The soft shoulder and narrow specular crest follow both curvature and camera.
-        vec3 sun = normalize(mat3(viewMatrix)*vec3(-0.45,0.80,0.39));
-        float halfDot = max(0.0,dot(normal,normalize(sun+botwViewDir)));
-        float shoulder = smoothstep(0.83,0.95,halfDot);
-        float glint = smoothstep(0.965,0.994,halfDot);
-        diffuseLight += shoulder*vec3(0.025,0.16,0.17) + glint*vec3(0.36,0.59,0.53);
-        diffuseColor.a = clamp(diffuseColor.a-0.16*ndv + 0.20*rim + 0.14*glint,0.0,1.0);
+        // A broad turquoise light well gives the jelly depth through its translucent shell.
+        float well = smoothstep(0.24, 0.93, ndv);
+        float sky = smoothstep(-0.35, 0.72, dot(normal, viewMatrix[1].xyz));
+        diffuseLight += vec3(0.004, 0.098, 0.11) * well * (0.45 + 0.55 * sky);
+        diffuseColor.a = clamp(diffuseColor.a - 0.19 * well + 0.07 * rim, 0.0, 1.0);
       #endif
       diffuseLight += rimLight * mix(0.35, 1.0, smoothstep(-0.35, 0.75, normal.y));
       // Reserve HDR headroom for emissive radiance. Keep the surface hue at the ceiling.

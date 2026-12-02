@@ -31,8 +31,8 @@ const GLYPH_ADVANCE = 0.5; // in glyph-height units
 const MERGE_WINDOW = 0.18;
 const MERGE_RADIUS_SQ = 0.85 * 0.85;
 const POP_TIME = 0.13;
-const NORMAL_LIFE = 0.67;
-const CRIT_LIFE = 0.86;
+const NORMAL_LIFE = 0.55;
+const CRIT_LIFE = 0.74;
 // Glyph cell height as a fraction of view depth (~37px cell / ~25px digit at 720p; crits ~45% larger).
 const NORMAL_SIZE = 0.034;
 const CRIT_SIZE = 0.058;
@@ -304,7 +304,7 @@ export class DamageNumbers {
     slot.anchorX = x;
     slot.anchorZ = z;
     slot.x = x + ((enemyId & 1) ? 0.46 : -0.46) + (this.rng() - 0.5) * 0.4;
-    slot.y = groundY + anchorHeight(enemyKind) + (this.rng() - 0.5) * 0.2;
+    slot.y = groundY + anchorHeight(enemyKind) + 0.42 + (enemyId % 3) * 0.14 + this.rng() * 0.10;
     slot.z = z + (this.rng() - 0.5) * 0.3;
     slot.vx = reducedMotion ? 0 : (this.rng() - 0.5) * 1.0;
     slot.vy = reducedMotion ? 0.35 : crit ? 2.7 : 2.15;
@@ -384,7 +384,7 @@ export class DamageNumbers {
       const pop = reducedMotion ? 1 : p.popFrom + (1 - p.popFrom) * easeOutBack(popK);
       const offset = this.placeLabel(p, placed++);
       const stacked = offset > 0;
-      const fadeK = smooth01(p.life * (stacked ? 0.22 : 0.52), p.life, p.age);
+      const fadeK = smooth01(p.life * (stacked ? 0.17 : 0.42), p.life, p.age);
       const fadeIn = smooth01(0, 0.035, p.age + (p.popFrom > 0.5 ? 0.035 : 0));
       const alpha = fadeIn * (1 - fadeK);
       const magnitude = 1 + Math.min(0.09, (p.digitCount - 1) * 0.025);

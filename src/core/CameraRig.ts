@@ -4,7 +4,7 @@ import { getTerrainHeight } from '../types/contracts';
 const TITLE_DIST = 5.7;
 const TITLE_EYE_Y = 1.78;
 const TITLE_FOCUS_Y = 1.25;
-const PORTRAIT_DISTANCE = 0.90;
+const PORTRAIT_DISTANCE = 0.82;
 
 // The enemy pool supplies the articulated boss root for each gameplay camera.
 // Keeping the link camera-local also isolates the shared renderer's hero showcase.
@@ -130,7 +130,7 @@ export class HeroCameraRig {
 
     // Subtle zoom-out as enemy count rises + boss framing + portrait breathing room
     const swarmZoom = THREE.MathUtils.clamp((enemyCount - 12) / 85, 0, 1) * 0.14;
-    const bossZoom = hasBoss ? (portrait ? 0.24 : 0.16) : 0;
+    const bossZoom = hasBoss ? (portrait ? 0.33 : 0.16) : 0;
     const desiredZoom = this.framingDistance() + swarmZoom + bossZoom;
     this.currentZoom += (desiredZoom - this.currentZoom) * (1 - Math.exp(-2.6 * safeDt));
 

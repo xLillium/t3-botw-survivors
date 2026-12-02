@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fadeNearLens } from '../vfx/DepthShared';
 import { setBossFramingAnchor } from '../core/CameraRig';
 import {
   getTerrainHeight,
@@ -163,8 +164,9 @@ export class EnemyVisualPool {
     .setUsage(THREE.DynamicDrawUsage);
   private readonly eliteRingMesh: THREE.InstancedMesh;
   private readonly eliteRingMat: THREE.ShaderMaterial;
-  private readonly hpBgMesh: THREE.InstancedMesh;
-  private readonly hpFillMesh: THREE.InstancedMesh;
+  private readonly hpBars: THREE.InstancedMesh;
+  private readonly hpRatios = new THREE.InstancedBufferAttribute(new Float32Array(MAX_HP_BARS), 1)
+    .setUsage(THREE.DynamicDrawUsage);
 
   // World-space diegetic telegraph pools
   private readonly telegraphGroup = new THREE.Group();
@@ -249,7 +251,7 @@ export class EnemyVisualPool {
         varying float vLamp;
         void main(){
           float r=dot(vGroundUv,vGroundUv);
-          float alpha=0.37*(1.0-smoothstep(0.12,0.37,r))+0.32*(1.0-smoothstep(0.16,1.0,r));
+          float alpha=0.52*(1.0-smoothstep(0.18,0.32,r))+0.30*(1.0-smoothstep(0.22,1.0,r));
           vec2 footprint = (vGroundUv - vec2(0.0,-0.43))*vec2(2.4,2.1);
           float lamp = vLamp * exp(-2.2*dot(footprint,footprint));
           vec3 shade = mix(vec3(0.031,0.036,0.014),vec3(0.026,0.93,1.08),lamp);
@@ -311,36 +313,34 @@ export class EnemyVisualPool {
     this.root.add(this.eliteRingMesh);
 
     // 3. Minimal Floating HP Bars for Damaged Elites / Mini-Bosses / Boss
-    const hpBgGeo = this.trackGeo(new THREE.PlaneGeometry(1.26, 0.16));
-    const hpBgMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: '#1b1614',
-        transparent: true,
-        opacity: 0.85,
-        depthTest: false,
-      }),
-    );
-    this.hpBgMesh = new THREE.InstancedMesh(hpBgGeo, hpBgMat, MAX_HP_BARS);
-    this.hpBgMesh.frustumCulled = false;
-    this.hpBgMesh.renderOrder = 20;
-
-    // Anchor HP fill geometry at left edge (x = 0..1.18) so scale.x maps cleanly to hpRatio!
-    const hpFillGeo = this.trackGeo(new THREE.PlaneGeometry(1.18, 0.095));
-    hpFillGeo.translate(0.59, 0, 0.002);
-    const hpFillMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: '#ffffff',
-        depthTest: false,
-      }),
-    );
-    this.hpFillMesh = new THREE.InstancedMesh(hpFillGeo, hpFillMat, MAX_HP_BARS);
-    this.hpFillMesh.frustumCulled = false;
-    this.hpFillMesh.renderOrder = 21;
-
-    this.hideAllInstances(this.hpBgMesh, MAX_HP_BARS);
-    this.hpFillMesh.setColorAt(0, this.tmpColor);
-    this.hideAllInstances(this.hpFillMesh, MAX_HP_BARS);
-    this.root.add(this.hpBgMesh, this.hpFillMesh);
+    const barGeo = this.trackGeo(new THREE.PlaneGeometry(1.26, 0.16));
+    barGeo.setAttribute('hpRatio', this.hpRatios);
+    const barMat = this.trackMat(new THREE.ShaderMaterial({
+      transparent: true, depthTest: false, depthWrite: false,
+      vertexShader: `
+        attribute float hpRatio;
+        varying vec2 vUv;
+        varying vec4 vFill;
+        void main() {
+          vUv = uv;
+          vFill = vec4(instanceColor, hpRatio);
+          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        varying vec2 vUv;
+        varying vec4 vFill;
+        void main() {
+          float ink = step(0.032, vUv.x) * step(vUv.x, 0.032 + 0.936 * vFill.a)
+                    * step(abs(vUv.y - 0.5), 0.297);
+          gl_FragColor = vec4(mix(vec3(0.011, 0.008, 0.007), vFill.rgb, ink), mix(0.85, 1.0, ink));
+        }`,
+    }));
+    this.hpBars = new THREE.InstancedMesh(barGeo, barMat, MAX_HP_BARS);
+    this.hpBars.setColorAt(0, this.tmpColor);
+    this.hpBars.count = 0;
+    this.hpBars.frustumCulled = false;
+    this.hpBars.renderOrder = 20;
+    this.root.add(this.hpBars);
 
     // 4. Shared Telegraph Geometries & Initial Warm Pools
     this.slamGeo = this.trackGeo(this.createCuppedDiscGeometry(1.0, 56));
@@ -456,6 +456,17 @@ export class EnemyVisualPool {
           rig.root.visible = true;
           emitter = rig.eyeShutter;
           animateEnemyRig(rig, e, elapsed, bodyY, climax, crit, flinch, motion);
+          if (rig.stalkerLegs) {
+            for (let j = 0; j < rig.stalkerLegs.length && shadowIdx < MAX_SHADOW_INSTANCES; j++) {
+              const foot = rig.stalkerLegs[j].tibiaPivot.localToWorld(this.tmpPoint.set(0.04, -1.02, 0));
+              this.dummyObj.position.copy(foot);
+              this.dummyObj.rotation.set(0, e.facingAngle - rig.stalkerLegs[j].baseAngle, 0);
+              this.dummyObj.scale.set(0.82, 1, 0.55);
+              this.dummyObj.updateMatrix();
+              this.lampCharge.setX(shadowIdx, 0);
+              this.shadowMesh.setMatrixAt(shadowIdx++, this.dummyObj.matrix);
+            }
+          }
         }
       } else {
         this.swarm[e.kind].add(e, bodyY, crit, flinch);
@@ -510,16 +521,11 @@ export class EnemyVisualPool {
         this.dummyObj.rotation.set(-0.68, 0, 0);
         this.dummyObj.scale.set(barScale, barScale, 1);
         this.dummyObj.updateMatrix();
-        this.hpBgMesh.setMatrixAt(hpIdx, this.dummyObj.matrix);
-
-        this.dummyObj.position.set(e.x - 0.59 * barScale, groundY + barHeight, e.z);
-        this.dummyObj.rotation.set(-0.68, 0, 0);
-        this.dummyObj.scale.set(barScale * Math.max(0.02, ratio), barScale, 1);
-        this.dummyObj.updateMatrix();
-        this.hpFillMesh.setMatrixAt(hpIdx, this.dummyObj.matrix);
+        this.hpBars.setMatrixAt(hpIdx, this.dummyObj.matrix);
+        this.hpRatios.setX(hpIdx, ratio);
 
         this.tmpColor.setHex(e.isBoss ? 0xff9f1c : e.isElite ? 0xffd154 : 0xff4d4d);
-        this.hpFillMesh.setColorAt(hpIdx, this.tmpColor);
+        this.hpBars.setColorAt(hpIdx, this.tmpColor);
         hpIdx++;
       }
 
@@ -618,13 +624,12 @@ export class EnemyVisualPool {
 
     this.shadowMesh.count = shadowIdx;
     this.eliteRingMesh.count = eliteIdx;
-    this.hpBgMesh.count = hpIdx;
-    this.hpFillMesh.count = hpIdx;
+    this.hpBars.count = hpIdx;
     this.shadowMesh.instanceMatrix.needsUpdate = this.lampCharge.needsUpdate = shadowIdx > 0;
     this.eliteRingMesh.instanceMatrix.needsUpdate = eliteIdx > 0;
-    this.hpBgMesh.instanceMatrix.needsUpdate = hpIdx > 0;
-    this.hpFillMesh.instanceMatrix.needsUpdate = hpIdx > 0;
-    if (this.hpFillMesh.instanceColor) this.hpFillMesh.instanceColor.needsUpdate = hpIdx > 0;
+    this.hpRatios.needsUpdate = hpIdx > 0;
+    this.hpBars.instanceMatrix.needsUpdate = hpIdx > 0;
+    if (this.hpBars.instanceColor) this.hpBars.instanceColor.needsUpdate = hpIdx > 0;
 
     // Hide unused telegraph meshes
     this.submitDiscs(this.slams, slamIdx, elapsed);
@@ -993,7 +998,7 @@ export class EnemyVisualPool {
             float pulse = 0.5+0.5*cos(vUv.y*38.0-uTime*(16.0+heat*18.0));
             float core = smoothstep(0.62,0.90,face);
             vec3 shell = mix(vec3(0.04,0.44,0.66),vec3(0.15,1.3,1.9),face);
-            vec3 filament = mix(vec3(0.65,2.1,2.8),vec3(3.1,4.0,4.0),heat);
+            vec3 filament = mix(vec3(2.5,3.8,4.6),vec3(5.2,6.1,6.5),heat);
             gl_FragColor = vec4(mix(shell,filament,core*(0.78+0.22*pulse)),0.62+0.34*lock);
           }
         `,
@@ -1104,7 +1109,7 @@ export class EnemyVisualPool {
             float core = band(r, coreR, aa);
             float coreRim = band(abs(r-coreR-0.035), 0.03, aa);
             float swirl = 0.5 + 0.5*sin(ang*5.0 + r*14.0 - uTime*9.0);
-            vec3 coreCol = mix(vec3(0.62,2.2,3.2),vec3(3.0,4.0,4.0),0.38 + 0.34*swirl + 0.26*uHeat);
+            vec3 coreCol = mix(vec3(1.1,3.0,4.2),vec3(4.5,5.6,6.0),0.38 + 0.34*swirl + 0.26*uHeat);
             // Rotating three-gap reticle ring with inward lock ticks; contracts on the pinch.
             float ringR = 0.78 - 0.2*uPinch + 0.08*uHeat;
             float seg = fract((ang - uTime*(2.4 + uHeat*5.0))*0.47746483);
@@ -1273,6 +1278,7 @@ export class EnemyVisualPool {
     reticleMesh.renderOrder = 6;
     group.add(reticleMesh);
 
+    for (const material of [beamMat, helixMat, eyeMat, arcMat]) fadeNearLens(material);
     this.telegraphGroup.add(group);
     const slot: LaserTelegraphSlot = {
       group,
@@ -1335,7 +1341,8 @@ export class EnemyVisualPool {
           void main() {
             float along = 1.0-vUv.y;
             float x = abs(vUv.x-0.5);
-            float railD = abs(x - 0.465) * vSpan.x;
+            float taperedEdge = mix(0.465, 0.428, along);
+            float railD = abs(x - taperedEdge) * vSpan.x;
             float rail = inside(railD - 0.018);
             float scan = 0.5 + 0.5 * cos(along * vSpan.y * 2.6 - uTime * (7.0 + 7.0 * vProgress));
             float filament = inside(x * vSpan.x - 0.017);
@@ -1347,10 +1354,13 @@ export class EnemyVisualPool {
             vec3 col = mix(vec3(0.10, 1.52, 1.62), vec3(1.9, 0.66, 0.12), amberLine);
             col = mix(col, vec3(2.2, 3.4, 3.4), pin);
             float alpha = max(max(0.83 * amberLine, pin), filament * (0.36 + 0.52 * scan));
-            float interior = inside(x - 0.462);
+            float tip = inside(abs((1.0 - along) * vSpan.y - 0.11) - 0.028) * inside(x - taperedEdge);
+            col = mix(col, vec3(2.4, 3.2, 3.3), tip);
+            alpha = max(alpha, tip);
+            float interior = inside(x - taperedEdge);
             vec3 tint = mix(vec3(0.035, 0.68, 0.88), vec3(1.1, 0.41, 0.055),
                             smoothstep(0.56, 1.0, vProgress) * (0.45 + x));
-            col = mix(tint, col, max(amberLine, max(pin, filament)));
+            col = mix(tint, col, max(tip, max(amberLine, max(pin, filament))));
             alpha = max(alpha, (0.18 + 0.06 * scan * scan) * interior);
             gl_FragColor = vec4(col, alpha);
           }

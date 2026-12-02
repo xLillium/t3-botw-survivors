@@ -9,10 +9,10 @@ export type GraphicsQuality = 'high' | 'low';
 export type ScreenFlashKind = 'levelup' | 'evolution' | 'boss_spawn' | 'near_death';
 
 const SCREEN_FLASHES = {
-  levelup:    { r: 1.00, g: 0.82, b: 0.34, peak: 0.20, duration: 0.15 },
-  evolution:  { r: 0.22, g: 0.94, b: 1.00, peak: 0.22, duration: 0.16 },
-  boss_spawn: { r: 0.98, g: 0.24, b: 0.14, peak: 0.22, duration: 0.17 },
-  near_death: { r: 1.00, g: 0.98, b: 0.96, peak: 0.26, duration: 0.11 },
+  levelup:    { r: 1.00, g: 0.82, b: 0.34, peak: 0.09, duration: 0.15 },
+  evolution:  { r: 0.22, g: 0.94, b: 1.00, peak: 0.10, duration: 0.16 },
+  boss_spawn: { r: 0.98, g: 0.24, b: 0.14, peak: 0.10, duration: 0.17 },
+  near_death: { r: 1.00, g: 0.98, b: 0.96, peak: 0.12, duration: 0.11 },
 } as const;
 
 class PhaseGradeEffect extends Effect {
@@ -94,6 +94,9 @@ class PhaseGradeEffect extends Effect {
         float terrainWeight = smoothstep(0.05, 0.42, warmBias);
         vec3 duskSurface = mix(scene * vec3(0.82, 0.88, 1.0), plum,
                                (0.25 + 0.57 * terrainWeight) * (1.0 - 0.75 * cool));
+        float groundToe = (1.0 - smoothstep(0.14, 0.60, value)) * (1.0 - cool);
+        float duskLuma = dot(duskSurface, vec3(0.2126, 0.7152, 0.0722));
+        duskSurface = mix(duskSurface, vec3(duskLuma), 0.20 * groundToe) * (1.0 - 0.13 * groundToe);
         color = mix(color, mix(duskSurface, scene, luminous), cl);
         vec2 edge = 2.0 * uv - 1.0;
         float vignette = smoothstep(0.23, 1.95, dot(edge, edge));
@@ -104,8 +107,8 @@ class PhaseGradeEffect extends Effect {
         color = mix(color, vec3(luma), lh * 0.34);
         float redVig = vignette * lh * (0.24 + 0.22 * clamp(uHeartbeatPulse, 0.0, 1.0));
         color = mix(color, vec3(0.42, 0.035, 0.045), clamp(redVig, 0.0, 0.62));
-        color = mix(color, max(color, uScreenFlashColor), uScreenFlashAlpha * 0.72)
-          + uScreenFlashColor * (uScreenFlashAlpha * 0.28);
+        // Modulate scene exposure so stacked impacts cannot lift twilight blacks to gold.
+        color += uScreenFlashColor * uScreenFlashAlpha * (0.012 + min(luma, 0.72));
         outputColor = vec4(color, inputColor.a);
       }
     `, { blendFunction: BlendFunction.SRC });
@@ -248,8 +251,8 @@ class DecayEnvelope {
   }
 }
 
-const BASE_BLOOM = 0.30;
-const MAX_BLOOM = 0.46;
+const BASE_BLOOM = 0.44;
+const MAX_BLOOM = 0.62;
 
 function validBurst(x: number, y: number, strength: number, duration: number): boolean {
   return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(strength) && strength > 0
@@ -305,7 +308,7 @@ export class PostPipeline {
       luminanceThreshold: this.bloomThreshold,
       luminanceSmoothing: 0.08,
       intensity: BASE_BLOOM,
-      radius: 0.26,
+      radius: 0.50,
       resolutionScale: quality === 'low' ? 0.5 : 1,
     });
     const effects: Effect[] = [];
@@ -319,6 +322,8 @@ export class PostPipeline {
 
   setSize(width: number, height: number): void {
     this.desktopViewport = width > 540;
+    // Four mip levels cover the portrait halo. Wider levels add fullscreen passes for subpixel energy.
+    this.bloom.mipmapBlurPass.levels = this.desktopViewport ? 8 : 4;
     this.composer.setSize(Math.max(1, width), Math.max(1, height), false);
     this.syncDepth();
     // In 6.39 resolutionScale alone doesn't resize the luminance or mipmap passes.

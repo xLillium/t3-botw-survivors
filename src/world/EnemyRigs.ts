@@ -277,8 +277,8 @@ export class EnemyGeometryBank {
     this.stalkerEyeRimGeo = this.track(new THREE.TorusGeometry(0.16, 0.042, 8, 16));
     this.stalkerEyeLensGeo = this.track(new THREE.SphereGeometry(0.135, 12, 10));
     this.stalkerRuneRingGeo = this.track(new THREE.CylinderGeometry(0.79, 0.81, 0.09, 14, 1, true));
-    this.stalkerFemurGeo = this.track(bandedLimb(0.79, 0.127, 0.089, 5).rotateZ(Math.PI / 2));
-    this.stalkerTibiaGeo = this.track(bandedLimb(1.05, 0.13, 0.024, 6));
+    this.stalkerFemurGeo = this.track(bandedLimb(1.05, 0.154, 0.103, 6).rotateZ(Math.PI / 2));
+    this.stalkerTibiaGeo = this.track(bandedLimb(1.05, 0.151, 0.036, 7));
     this.stalkerJointGeo = this.track(new THREE.OctahedronGeometry(0.11, 0));
 
     // 6. Towering Ancient Warden Colossus Boss parts
@@ -1169,13 +1169,13 @@ function mossLedge(parent: THREE.Object3D, bank: EnemyGeometryBank, material: TH
 function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
-  bodyPivot.position.y = 0.72;
+  bodyPivot.position.y = 0.93;
   root.add(bodyPivot);
 
   const primaryMat = createBotwToonMaterial({
     ancientStone: true,
     climaxRimBoost: 0.46,
-    color: '#3f5059',
+    color: '#315759',
     shadowTint:'#33425b', shadowTintStrength:0.23,
     rimColor: '#d9f4ff',
     rimStrength: 0.48,
@@ -1184,7 +1184,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const secondaryMat = createBotwToonMaterial({
     ancientStone: true,
     climaxRimBoost: 0.32,
-    color: '#a58560',
+    color: '#ab8052',
     rimColor: '#fff2be',
     rimStrength: 0.52,
     rimPower: 2.1,
@@ -1252,7 +1252,8 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const eyeShutter = new THREE.Group();
   eyeShutter.position.set(0, 0.20, 0.49);
   headPivot.add(eyeShutter);
-  part(eyeShutter, bank.stalkerEyeLensGeo, glowMat, 0, 0, 0);
+  const lensMat = createBotwToonMaterial({ color: '#c4ffff', emissive: '#68eeff', emissiveIntensity: 3.6 });
+  part(eyeShutter, bank.stalkerEyeLensGeo, lensMat, 0, 0, 0, 1.24, 1.24, 1.12);
   const turretIris = part(eyeShutter, bank.stalkerEyeRimGeo, primaryMat, 0, 0, 0.10, 0.48, 0.48, 0.45);
   turretIris.userData.tint = 0x80919c;
   part(headPivot, bank.cuff, primaryMat, 0, 0.34, 0, 0.47, 0.7, 0.47);
@@ -1267,7 +1268,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   seal.rotation.x=-Math.PI/2;
   part(seal,bank.scroll,glowMat,0.03,0.01,0.028,0.72,0.71,0.41);
   part(headPivot,bank.stalkerEyeRimGeo,amberMat,0,0.20,0.508,1.22,1.22,0.49);
-  part(eyeShutter,bank.stalkerEyeLensGeo,glowMat,0,0,0.132,0.32,0.32,0.16);
+  part(eyeShutter,bank.stalkerEyeLensGeo,lensMat,0,0,0.154,0.32,0.32,0.16);
 
   // 6 Articulated Spider Legs radially mounted at 60-degree intervals
   const stalkerLegs: StalkerLegJoint[] = [];
@@ -1287,7 +1288,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
     hipSocket.rotation.z = Math.PI / 2;
 
     const tibiaPivot = new THREE.Group();
-    tibiaPivot.position.set(0.76, 0, 0);
+    tibiaPivot.position.set(1.02, 0, 0);
     tibiaPivot.rotation.z = -0.32;
     const kneeJoint = new THREE.Mesh(bank.stalkerJointGeo, secondaryMat);
     const tibiaMesh = new THREE.Mesh(bank.stalkerTibiaGeo, primaryMat);
@@ -1325,9 +1326,10 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
       secondaryMat,
       glowMat,
       amberMat,
+      lensMat,
       (bell.children[0] as THREE.Mesh).material as THREE.Material,
     ],
-    basePrimaryHex: 0x3f5059,
+    basePrimaryHex: 0x315759,
     elitePrimaryHex: 0x594a6e,
     lastFlash: -1,
     lastElite: false,
@@ -1362,7 +1364,7 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
     emissiveIntensity: 2.4,
   });
 
-  const emberMat = createBotwToonMaterial({color:'#e7964c',emissive:'#ff6029',emissiveIntensity:1.24});
+  const emberMat = createBotwToonMaterial({color:'#ffbb58',emissive:'#ff721f',emissiveIntensity:2.05});
   part(bodyPivot, bank.wardenPelvisGeo, primaryMat, 0, 0.06, 0);
   part(bodyPivot, bank.cuff, secondaryMat, 0, 0.24, 0, 0.57, 0.69, 0.55);
   const chest = part(bodyPivot, bank.wardenChestGeo, primaryMat, 0, 1.01, 0);
@@ -1411,7 +1413,7 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const socket = part(bodyPivot, bank.cuff, primaryMat, 0, 1.12, 0.68, 0.47, 0.72, 0.47);
   socket.rotation.x = Math.PI / 2 - 0.17;
   socket.userData.tint = 0x597c81;
-  const coreMesh = part(bodyPivot, bank.wardenCoreGeo, glowMat, 0, 1.12, 0.75);
+  const coreMesh = part(bodyPivot, bank.wardenCoreGeo, emberMat, 0, 1.12, 0.75);
   const coreRing = part(bodyPivot, bank.wardenCoreRingGeo, secondaryMat, 0, 1.13, 0.81);
   part(bodyPivot, bank.wardenCoreRingGeo, glowMat, 0, 1.13, 0.82, 0.73, 0.73, 0.46);
   part(coreMesh,bank.wardenCoreGeo,emberMat,0,0,0,0.79,1.38,1.05);
@@ -1572,7 +1574,7 @@ export function animateEnemyRig(
   const eliteScale = e.isElite && !e.isBoss ? 1.22 : 1.0;
   rig.root.position.set(e.x + (hit?.offsetX ?? 0), groundY, e.z + (hit?.offsetZ ?? 0));
   rig.root.rotation.set(hit?.leanZ ?? 0, e.facingAngle, -(hit?.leanX ?? 0), 'YXZ');
-  rig.root.scale.setScalar(eliteScale);
+  rig.root.scale.setScalar(eliteScale * (rig.kind === 'stalker' ? 1.38 : 1));
 
   // Update Elite color & Hit-flash emissive pulse only when changed
   if (rig.lastElite !== e.isElite) {
@@ -1593,8 +1595,8 @@ export function animateEnemyRig(
       rig.secondaryMat.emissive.copy(impactWhite);
     }
     const armored = rig.kind === 'warden' || rig.kind === 'stalker';
-    rig.primaryMat.emissiveIntensity = (jelly ? 0.30 : 0) + flash * (armored ? 0.44 : 3.2);
-    rig.secondaryMat.emissiveIntensity = (jelly ? 0.90 : 0) + flash * (armored ? 0.64 : 2.8);
+    rig.primaryMat.emissiveIntensity = (jelly ? 0.30 : 0) + flash * (armored ? 0.15 : 3.2);
+    rig.secondaryMat.emissiveIntensity = (jelly ? 0.90 : 0) + flash * (armored ? 0.24 : 2.8);
     rig.lastFlash = flash;
   }
 
@@ -1708,7 +1710,7 @@ export function animateEnemyRig(
     }
 
     case 'stalker': {
-      rig.bodyPivot.position.y = 0.72 + Math.sin(localTime * 3.8) * 0.05 * motion;
+      rig.bodyPivot.position.y = 0.93 + Math.sin(localTime * 3.8) * 0.05 * motion;
 
       // Rotate turret head directly toward laser telegraph target when locking on!
       if (rig.headPivot) {
@@ -1748,9 +1750,9 @@ export function animateEnemyRig(
 
           leg.mount.rotation.y = -leg.baseAngle + swing;
           leg.femurPivot.rotation.z = 0.34 + lift;
-          leg.tibiaPivot.rotation.z = -0.30 - lift * 0.85;
+          leg.tibiaPivot.rotation.z = 0.09 - lift * 0.85;
           // Plant the accordion foot through stance; retract it only in swing.
-          const kneeY = rig.bodyPivot.position.y + 0.24 + 0.76*Math.sin(leg.femurPivot.rotation.z);
+          const kneeY = rig.bodyPivot.position.y + 0.24 + 1.02*Math.sin(leg.femurPivot.rotation.z);
           const extension = 1.05*Math.cos(leg.femurPivot.rotation.z + leg.tibiaPivot.rotation.z);
           leg.tibiaPivot.scale.y = (kneeY - lift*0.72) / extension;
         }
@@ -1799,7 +1801,7 @@ export function animateEnemyRig(
         if (tele > 0.02) {
           rig.glowMat.color.setHex(e.telegraphKind === 'slam' ? 0xff6b35 : 0xffbe3b);
           rig.glowMat.emissive.setHex(e.telegraphKind === 'slam' ? 0xff3b1f : 0xff9f1c);
-          rig.glowMat.emissiveIntensity = 2.2 + tele * 1.8 + climax;
+          rig.glowMat.emissiveIntensity = 2.2 + tele * 1.8 + climax * 1.65;
         } else {
           rig.glowMat.color.setHex(0x42f5e3);
           rig.glowMat.emissive.setHex(0x22e3d0);

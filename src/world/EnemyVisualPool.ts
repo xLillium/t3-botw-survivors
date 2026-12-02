@@ -158,6 +158,8 @@ export class EnemyVisualPool {
 
   // Instanced ground shadows, elite golden halos, and minimal floating HP bars
   private readonly shadowMesh: THREE.InstancedMesh;
+  private readonly lampCharge = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SHADOW_INSTANCES), 1)
+    .setUsage(THREE.DynamicDrawUsage);
   private readonly eliteRingMesh: THREE.InstancedMesh;
   private readonly eliteRingMat: THREE.ShaderMaterial;
   private readonly hpBgMesh: THREE.InstancedMesh;
@@ -226,21 +228,29 @@ export class EnemyVisualPool {
     // while the wider penumbra fades out into the meadow.
     const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(1, 1, 2, 2));
     shadowGeo.rotateX(-Math.PI * 0.5);
+    shadowGeo.setAttribute('lampCharge', this.lampCharge);
     const shadowMat = this.trackMat(new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
       vertexShader: `
         varying vec2 vGroundUv;
+        varying float vLamp;
+        attribute float lampCharge;
         ${groundProjection}
         void main(){
           vGroundUv=uv*2.0-1.0;
+          vLamp=lampCharge;
           gl_Position=projectWarning(modelMatrix*instanceMatrix*vec4(position,1.0));
         }`,
       fragmentShader: `
         varying vec2 vGroundUv;
+        varying float vLamp;
         void main(){
           float r=dot(vGroundUv,vGroundUv);
           float alpha=0.26*(1.0-smoothstep(0.0,0.22,r))+0.32*(1.0-smoothstep(0.04,1.0,r));
-          gl_FragColor=vec4(0.027,0.046,0.065,alpha);
+          vec2 footprint = (vGroundUv - vec2(0.0,-0.43))*vec2(2.4,2.1);
+          float lamp = vLamp * exp(-2.2*dot(footprint,footprint));
+          vec3 shade = mix(vec3(0.027,0.046,0.065),vec3(0.026,0.93,1.08),lamp);
+          gl_FragColor=vec4(shade,max(alpha,lamp*0.68));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -454,13 +464,14 @@ export class EnemyVisualPool {
           (e.kind === 'warden'
             ? 3.6
             : e.kind === 'stalker'
-              ? 2.6
+              ? 5.3
               : Math.max(0.95, e.radius * 2.25) * (e.isElite ? 1.22 : 1.0)) *
           Math.max(0.55, 1 - airLift * 0.16);
         this.dummyObj.position.set(e.x + (flinch?.offsetX ?? 0), groundY, e.z + (flinch?.offsetZ ?? 0));
         this.dummyObj.rotation.set(0, e.facingAngle, 0);
         this.dummyObj.scale.set(shadowDiameter, 1, shadowDiameter * (e.kind === 'lizal' ? 1.28 : 0.84));
         this.dummyObj.updateMatrix();
+        this.lampCharge.setX(shadowIdx, e.kind === 'stalker' ? 0.68 + 0.31 * e.telegraphProgress : 0);
         this.shadowMesh.setMatrixAt(shadowIdx++, this.dummyObj.matrix);
       }
 
@@ -485,11 +496,11 @@ export class EnemyVisualPool {
           e.kind === 'warden'
             ? 4.45
             : e.kind === 'stalker'
-              ? 2.55
+              ? 3.92
               : e.kind === 'keese'
                 ? 2.35
                 : 1.95;
-        const barScale = e.kind === 'warden' ? 1.65 : e.kind === 'stalker' ? 1.25 : 1.0;
+        const barScale = e.kind === 'warden' ? 1.65 : e.kind === 'stalker' ? 1.53 : 1.0;
 
         this.dummyObj.position.set(e.x, groundY + barHeight, e.z);
         // Tilt toward 3/4 adventure camera
@@ -524,6 +535,10 @@ export class EnemyVisualPool {
           const tx = e.telegraphTargetX;
           const tz = e.telegraphTargetZ;
           const ty = getTerrainHeight(tx, tz);
+
+          if (lungeIdx < this.lungeProgress.count) {
+            this.writeLane(lungeIdx++, e, groundY, 2 * e.telegraphRadius, prog);
+          }
 
           // Use the animated socket, including target yaw, recoil and airborne displacement.
           if (emitter) emitter.localToWorld(this.tmpStart.set(0, 0, 0.13));
@@ -576,18 +591,7 @@ export class EnemyVisualPool {
           slot.reticleMat.uniforms.uTime.value = elapsed;
         } else if (e.telegraphKind === 'lunge') {
           if (lungeIdx >= this.lungeProgress.count) continue;
-          const dx = e.telegraphTargetX - e.x;
-          const dz = e.telegraphTargetZ - e.z;
-          const dist = Math.max(1.8, Math.sqrt(dx * dx + dz * dz));
-          const yaw = Math.atan2(dx, dz);
-          const width = Math.max(0.75, (e.telegraphRadius || 0.65) * 1.6);
-
-          this.dummyObj.position.set(e.x, groundY + 0.04, e.z);
-          this.dummyObj.rotation.set(0, yaw, 0);
-          this.dummyObj.scale.set(width, 1, dist);
-          this.dummyObj.updateMatrix();
-          this.lungeProgress.setX(lungeIdx, prog);
-          this.lungeMesh.setMatrixAt(lungeIdx++, this.dummyObj.matrix);
+          this.writeLane(lungeIdx++, e, groundY, Math.max(0.75, (e.telegraphRadius || 0.65) * 1.6), prog);
         } else if (e.telegraphKind === 'volley') {
           if (volleyIdx >= SWARM_CAPACITY) continue;
           const fan = e.kind === 'stalker';
@@ -613,7 +617,7 @@ export class EnemyVisualPool {
     this.eliteRingMesh.count = eliteIdx;
     this.hpBgMesh.count = hpIdx;
     this.hpFillMesh.count = hpIdx;
-    this.shadowMesh.instanceMatrix.needsUpdate = shadowIdx > 0;
+    this.shadowMesh.instanceMatrix.needsUpdate = this.lampCharge.needsUpdate = shadowIdx > 0;
     this.eliteRingMesh.instanceMatrix.needsUpdate = eliteIdx > 0;
     this.hpBgMesh.instanceMatrix.needsUpdate = hpIdx > 0;
     this.hpFillMesh.instanceMatrix.needsUpdate = hpIdx > 0;
@@ -985,10 +989,9 @@ export class EnemyVisualPool {
             float heat = smoothstep(0.88,0.98,uProgress);
             float pulse = 0.5+0.5*cos(vUv.y*38.0-uTime*(16.0+heat*18.0));
             float core = smoothstep(0.62,0.90,face);
-            vec3 shell = mix(ink,crimson,smoothstep(0.10,0.30,face));
-            shell = mix(shell,ember,smoothstep(0.30,0.60,face)*(0.45+0.55*lock));
-            vec3 filament = mix(amber,lockHot,heat);
-            gl_FragColor = vec4(mix(shell,filament,core*(0.78+0.22*pulse)),0.85+0.15*lock);
+            vec3 shell = mix(vec3(0.04,0.44,0.66),vec3(0.15,1.3,1.9),face);
+            vec3 filament = mix(vec3(0.65,2.1,2.8),vec3(3.1,4.0,4.0),heat);
+            gl_FragColor = vec4(mix(shell,filament,core*(0.78+0.22*pulse)),0.62+0.34*lock);
           }
         `,
       }),
@@ -1004,6 +1007,7 @@ export class EnemyVisualPool {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
           uProgress: { value: 0 },
@@ -1060,6 +1064,7 @@ export class EnemyVisualPool {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
           uSize: { value: 0.5 },
@@ -1096,7 +1101,7 @@ export class EnemyVisualPool {
             float core = band(r, coreR, aa);
             float coreRim = band(abs(r-coreR-0.035), 0.03, aa);
             float swirl = 0.5 + 0.5*sin(ang*5.0 + r*14.0 - uTime*9.0);
-            vec3 coreCol = mix(mix(ember, amber, 0.25 + 0.55*swirl), lockHot, uHeat);
+            vec3 coreCol = mix(vec3(0.62,2.2,3.2),vec3(3.0,4.0,4.0),0.38 + 0.34*swirl + 0.26*uHeat);
             // Rotating three-gap reticle ring with inward lock ticks; contracts on the pinch.
             float ringR = 0.78 - 0.2*uPinch + 0.08*uHeat;
             float seg = fract((ang - uTime*(2.4 + uHeat*5.0))*0.47746483);
@@ -1108,7 +1113,7 @@ export class EnemyVisualPool {
             float tickInk = band(tickArc, 0.06, aa)*band(abs(r-(ringR-0.15)), 0.09, aa);
             float halo = exp(-r*3.2)*0.38*uSwell;
 
-            vec3 col = ember*0.7;
+            vec3 col = vec3(0.16,1.3,1.65);
             float a = halo;
             col = mix(col, ink, max(ringInk, tickInk));
             a = max(a, max(ringInk, tickInk)*0.9);
@@ -1159,6 +1164,7 @@ export class EnemyVisualPool {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
           uAlpha: { value: 0 },
@@ -1252,7 +1258,10 @@ export class EnemyVisualPool {
             col = mix(col, mix(ember, amber, uProgress), face);
             col = mix(col, mix(ember, mix(amber, lockHot, heat), snap), triFace);
             col = mix(col, mix(ember, amber, uProgress), ringFace);
-            gl_FragColor = vec4(col, backing);
+            float spill = exp(-4.2*r*r) * (0.22 + 0.32*uProgress) * (1.0 - smoothstep(0.83,1.0,r));
+            vec3 tracer = mix(vec3(0.08,1.28,1.66),col,backing);
+            tracer += vec3(1.4,2.1,2.3)*inside(center-0.09);
+            gl_FragColor = vec4(tracer, max(backing,spill));
           }
         `,
       }),
@@ -1281,6 +1290,17 @@ export class EnemyVisualPool {
     return slot;
   }
 
+  private writeLane(index: number, enemy: EnemySnapshot, groundY: number, width: number, progress: number): void {
+    const dx = enemy.telegraphTargetX - enemy.x;
+    const dz = enemy.telegraphTargetZ - enemy.z;
+    this.dummyObj.position.set(enemy.x, groundY, enemy.z);
+    this.dummyObj.rotation.set(0, Math.atan2(dx, dz), 0);
+    this.dummyObj.scale.set(width, 1, Math.max(1.8, Math.hypot(dx, dz)));
+    this.dummyObj.updateMatrix();
+    this.lungeProgress.setX(index, progress);
+    this.lungeMesh.setMatrixAt(index, this.dummyObj.matrix);
+  }
+
   private buildLungeBatch() {
     const mat = this.trackMat(
       new THREE.ShaderMaterial({
@@ -1296,43 +1316,36 @@ export class EnemyVisualPool {
           ${groundProjection}
           attribute float progress;
           varying float vProgress;
-          varying vec2 vUv;
+          varying vec2 vUv, vSpan;
           void main() {
             vProgress = progress;
             vUv = uv;
+            vSpan = vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[2].xyz));
             gl_Position = projectWarning(modelMatrix * instanceMatrix * vec4(position, 1.0));
           }
         `,
         fragmentShader: /* glsl */ `
           ${engravings}
           varying float vProgress;
-          varying vec2 vUv;
+          varying vec2 vUv, vSpan;
           uniform float uTime;
           void main() {
             float along = 1.0-vUv.y;
             float x = abs(vUv.x-0.5);
-            float width = mix(0.34,0.47,along)*(1.0-smoothstep(0.78,1.0,along));
-            float d = x-width;
-            float outline = inside(d);
-            // Crisp dark-ink contour + soft outer ink halo so the lane reads with bloom off.
-            float halo = inside(d-0.035)*(1.0-outline);
-            float inkEdge = inside(abs(d+0.018)-0.018);
-            float rail = inside(abs(d+0.079)-0.027);
-            // Velocity chevrons: apex points at the target, speed ramps with the charge.
-            float speed = 1.9 + vProgress*2.6;
-            float wave = abs(fract(along*4.6+x*1.30-uTime*speed)-0.5);
-            float arrowsBack = inside(wave-0.16)*inside(d+0.10);
-            float arrows = inside(wave-0.085)*inside(d+0.14);
-            float heat = smoothstep(0.80,1.0,vProgress);
-            float lead = smoothstep(0.35,1.0,along);
-            vec3 chevron = mix(ember, amber, 0.45+0.55*lead)*mix(1.0, 1.28, heat*lead);
-            vec3 col = mix(ink,ember,rail);
-            col = mix(col,ink,max(inkEdge,arrowsBack*(1.0-arrows)));
-            col = mix(col,chevron,arrows);
-            float fill = 0.28+vProgress*0.15;
-            float a = outline*max(fill,max(max(inkEdge*0.95,rail*0.9),max(arrowsBack*0.88,arrows*0.97)));
-            a = max(a, halo*0.42);
-            gl_FragColor = vec4(col,a);
+            float railD = abs(x - 0.465) * vSpan.x;
+            float rail = inside(railD - 0.018);
+            float scan = 0.5 + 0.5 * cos(along * vSpan.y * 2.6 - uTime * (7.0 + 7.0 * vProgress));
+            float filament = inside(x * vSpan.x - 0.017);
+            // A split lock circle at the far end stays circular at any lane length.
+            vec2 target = vec2((vUv.x - 0.5) * vSpan.x, (along - 1.0) * vSpan.y + 0.29);
+            float lock = inside(abs(length(target) - 0.23) - 0.026) * smoothstep(0.02, 0.085, abs(target.x));
+            float pin = inside(length(target) - 0.055);
+            float amberLine = max(rail, lock);
+            vec3 col = mix(vec3(0.10, 1.52, 1.62), vec3(1.9, 0.66, 0.12), amberLine);
+            col = mix(col, vec3(2.2, 3.4, 3.4), pin);
+            float alpha = max(max(0.83 * amberLine, pin), filament * (0.36 + 0.52 * scan));
+            alpha = max(alpha, (0.014 + 0.026 * scan) * inside(x - 0.46));
+            gl_FragColor = vec4(col, alpha);
           }
         `,
       }),

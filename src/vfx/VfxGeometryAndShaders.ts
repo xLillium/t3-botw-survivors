@@ -504,6 +504,7 @@ export function createWindSlashMaterial(
       uIntensity: { value: 1.0 },
       uFill: { value: 0.85 },
       uHead: { value: -1.0 },
+      uSweepFocus: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       ${INSTANCE_GLSL}
@@ -523,6 +524,7 @@ export function createWindSlashMaterial(
       uniform float uIntensity;
       uniform float uFill;
       uniform float uHead;
+      uniform float uSweepFocus;
       ${FLOW_GLSL}
 
       void main() {
@@ -534,7 +536,7 @@ export function createWindSlashMaterial(
         float aa = max(0.012, fwidth(vUv.y) * 0.55);
         vec4 ink = flowingInk(vec2(vUv.x * 2.3 - uTime * 0.19, vUv.y * 1.4), uTime * 0.46);
         float nibY = 0.946 - 0.018 * sin(vUv.x * 9.0);
-        float nib = 1.0 - smoothstep(0.013, 0.014 + aa, abs(vUv.y - nibY));
+        float nib = 1.0 - smoothstep(0.014, 0.019 + aa, abs(vUv.y - nibY) / (1.0 + 1.8 * arcMask));
         float bend = 0.075 * sin(vUv.x * 10.0 + ink.r * 3.0);
         float stroke = min(abs(vUv.y - 0.68 - bend), abs(vUv.y - 0.44 + bend));
         float bristle = (1.0 - smoothstep(0.012, 0.019 + aa, stroke)) * smoothstep(0.39, 0.64, ink.g);
@@ -542,12 +544,13 @@ export function createWindSlashMaterial(
         float head = uHead < 0.0 ? 0.0 : exp(-abs(vUv.x - uHead) * 9.0);
         vec3 pigment = mix(uRimColor, uBodyColor, 0.28 + 0.52 * step(0.49, ink.r));
         float strokeLength = smoothstep(0.06, 0.30, vUv.x) * (1.0 - smoothstep(0.69, 0.98, vUv.x));
-        vec3 edge = mix(uBodyColor * 0.74, uCoreColor, 0.14 + 0.55 * head) * min(1.31, uIntensity);
+        vec3 edge = mix(uBodyColor, uCoreColor, 0.32 + 0.52 * head) * min(2.8, uIntensity + head);
         vec3 col = mix(pigment, edge, max(nib, 0.48 * bristle));
-        float coverage = max(nib, max(wash * (0.15 + 0.07 * ink.r), 0.38 * bristle));
-        float alpha = coverage * tipFade * uOpacity * strokeLength;
+        float coverage = max(nib, max(wash * (0.18 + 0.22 * ink.r), 0.38 * bristle));
+        float swept = mix(1.0, smoothstep(0.07,0.58,head), uSweepFocus);
+        float alpha = coverage * tipFade * uOpacity * strokeLength * swept;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(min(vec3(1.55), col), clamp(alpha, 0.0, 1.0));
+        gl_FragColor = vec4(min(vec3(3.2), col), clamp(alpha, 0.0, 1.0));
       }
     `,
   });
@@ -978,6 +981,10 @@ export function createGroundDecalMaterial(): THREE.ShaderMaterial {
           float star = (1.0 - smoothstep(0.01, 0.05, abs(r - (0.56 + 0.34 * abs(cos(ang * 3.0))))));
           float fade = 1.0 - smoothstep(0.35, 1.0, prog);
           float alpha = (outer * 0.9 + inner * 0.75 + star * 0.65) * fade;
+          if (uIsRune > 1.5) {
+            // Residual weapon marks under a boss leave only broken perimeter strokes.
+            alpha = outer * smoothstep(-0.2,0.65,sin(3.0*ang + 5.0*prog)) * fade * 0.38;
+          }
           if (alpha < 0.01) discard;
           gl_FragColor = vec4(uGlowColor * clamp(uIntensity, 0.0, 3.8), clamp(alpha, 0.0, 1.0));
         } else {
@@ -1264,7 +1271,8 @@ export function createGlintBatchMaterial(textures: ProceduralVfxTextures, depthS
           mask = leaf * (0.6 + 0.4 * (1.0 - abs(p.y)));
         } else if (vShape < 6.5) {
           float cut = min(abs(p.y - p.x * 0.49), abs(p.y + p.x * 1.7) + 0.02);
-          mask = (1.0 - smoothstep(0.02, 0.085, cut)) * (1.0 - r);
+          float ray = 1.0 - smoothstep(0.008, 0.022 + 0.09 * (1.0-r), cut);
+          mask = max(ray * (1.0-r*r), exp(-14.0*r));
         } else {
           mask = texture2D(uStar, vec2(p.x * 2.65, p.y) * 0.5 + 0.5).r * (1.0 - smoothstep(0.2, 0.38, abs(p.x)));
         }

@@ -4,13 +4,17 @@ import { createSeededRandom } from '../utils/random';
 import type { WorldWindState } from './WorldWind';
 
 const TAU = Math.PI * 2;
-const BUTTERFLIES = 18;
+const BUTTERFLIES = 24;
+const DRAGONFLIES = 10;
+const HAWKS = 3;
 const BIRDS = 14;
 type Point = [number, number, number];
 
 // Faceted wing panels share a hinge at the spine. Body, primaries and markings
 // use vertex colors so each species fits in a single fogged draw.
-function flockMesh(bird: boolean, count: number, step: THREE.Uniform<number>) {
+type Species = 'songbird' | 'hawk' | 'butterfly' | 'dragonfly';
+function flockMesh(species: Species, count: number, step: THREE.Uniform<number>) {
+  const bird = species === 'songbird' || species === 'hawk';
   const positions: number[] = [], colors: number[] = [], hinges: number[] = [];
   const color = new THREE.Color();
   function face(a: Point, b: Point, c: Point, tint: string, wing = false) {
@@ -34,6 +38,22 @@ function flockMesh(bird: boolean, count: number, step: THREE.Uniform<number>) {
       const trailing = pt(.19,.178,-.125), inner = pt(0,.169,-.12);
       face(root, elbow, trailing, '#81918d', true); face(root, trailing, inner, '#717f7b', true);
       face(elbow, tip, trailing, '#566965', true);
+      if (species === 'hawk') {
+        for (let primary = 0; primary < 5; primary++) {
+          const u = primary / 5;
+          face(pt(.24 + u * .14, .19, .04 - u * .09), pt(.50 + u * .08, .18, -.045 - u * .16),
+            pt(.26 + u * .12, .18, -.055 - u * .08), '#534f4a', true);
+        }
+        face(pt(0, .15, -.14), pt(.14, .14, -.38), pt(0, .13, -.32), '#8f7660');
+      }
+    } else if (species === 'dragonfly') {
+      const base = pt(.012, .012, .06);
+      face(base, pt(.25, .024, .13), pt(.21, .013, .067), '#badfd7', true);
+      face(base, pt(.22, .017, .068), pt(.13, .009, .039), '#71afa9', true);
+      face(pt(.008, .009, .019), pt(.22, .018, .011), pt(.20, .01, -.032), '#a6cfc9', true);
+      face(pt(.008, .009, .019), pt(.20, .01, -.032), pt(.11, .009, -.058), '#8cb3a6', true);
+      face(pt(0, .021, .12), pt(.023, .007, .06), pt(0, .017, -.21), '#387f82');
+      face(pt(0, .029, .13), pt(.03, .012, .084), pt(0, .019, .053), '#73b5a3');
     } else {
       const root = pt(0,0,.025), ridge = pt(.112,.025,.042);
       const tip = pt(.19,.012,.135), edge = pt(.175,.006,.003);
@@ -56,7 +76,7 @@ function flockMesh(bird: boolean, count: number, step: THREE.Uniform<number>) {
     vertexColors: true, side: THREE.DoubleSide, transparent: true,
     forceSinglePass: true, blending: THREE.NoBlending,
   });
-  mat.customProgramCacheKey = () => bird ? 'meadow_bird' : 'meadow_butterfly';
+  mat.customProgramCacheKey = () => 'meadow_' + species;
   mat.onBeforeCompile = shader => {
     shader.uniforms.uStep = step;
     shader.vertexShader = `attribute vec4 aAnim;
@@ -66,19 +86,23 @@ function flockMesh(bird: boolean, count: number, step: THREE.Uniform<number>) {
       #include <begin_vertex>
       float flap = sin(aAnim.x + uStep * aAnim.y);
       float spread = smoothstep(0.0, 3.0, aAnim.y);
-      float angle = ${bird ? 'mix(.16, .08 + .72 * flap, spread)' : '.56 + .62 * flap'};
+      float angle = ${bird ? 'mix(.16, .08 + .72 * flap, spread)' : species === 'dragonfly' ? '.16 + .26*flap' : '.56 + .62 * flap'};
       float span = abs(position.x);
       transformed.y += span * sin(angle) * aWing;
       transformed.x *= mix(1.0, cos(angle) * ${bird ? 'mix(.20, 1.0, spread)' : '1.0'}, aWing);
       ${bird ? 'transformed.z -= span * (1.0 - spread) * .64 * aWing;' : ''}
       transformed *= aAnim.z;
     `).replace('#include <color_vertex>', `#include <color_vertex>
-      vColor.rgb *= mix(vec3(1.05,.96,.89), vec3(.79,1.04,1.08), aAnim.w);
+      ${species === 'butterfly' ? `
+        vec3 hue = aAnim.w < .34 ? vec3(.24,.68,1.05) : aAnim.w < .68
+          ? vec3(1.0,.78,.39) : vec3(.92,.97,.90);
+        vColor.rgb = mix(vColor.rgb, hue*(.43+.75*color.r),aWing);`
+        : 'vColor.rgb *= mix(vec3(1.05,.96,.89),vec3(.79,1.04,1.08),aAnim.w);'}
     `);
   };
   const mesh = new THREE.InstancedMesh(geo, mat, count);
   mesh.renderOrder = -1;
-  mesh.name = bird ? 'PerchingMeadowBirds' : 'MeadowButterflies';
+  mesh.name = 'Meadow_' + species;
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   mesh.frustumCulled = false;
   return { mesh, anim };
@@ -86,8 +110,11 @@ function flockMesh(bird: boolean, count: number, step: THREE.Uniform<number>) {
 
 export class AmbientWildlife {
   private readonly step = new THREE.Uniform(0);
-  private readonly butterflies = flockMesh(false, BUTTERFLIES, this.step);
-  private readonly birds = flockMesh(true, BIRDS, this.step);
+  private readonly butterflies = flockMesh('butterfly', BUTTERFLIES, this.step);
+  private readonly birds = flockMesh('songbird', BIRDS, this.step);
+  private readonly hawks = flockMesh('hawk', HAWKS, this.step);
+  private readonly dragonflies = flockMesh('dragonfly', DRAGONFLIES, this.step);
+  private readonly aerialPhase = new Float32Array(DRAGONFLIES + HAWKS);
   private readonly pose = new THREE.Object3D();
   private seed = 42;
   private clock = 0;
@@ -103,7 +130,7 @@ export class AmbientWildlife {
   private low = false;
 
   constructor(parent: THREE.Group) {
-    parent.add(this.butterflies.mesh, this.birds.mesh);
+    parent.add(this.butterflies.mesh, this.birds.mesh, this.hawks.mesh, this.dragonflies.mesh);
     this.reset();
   }
 
@@ -115,6 +142,9 @@ export class AmbientWildlife {
   reset() {
     const rng = createSeededRandom(this.seed ^ 0x7be21);
     this.clock = 0;
+    for (let i = 0; i < this.aerialPhase.length; i++) this.aerialPhase[i] = rng() * TAU;
+    for (let i = 0; i < HAWKS; i++) this.hawks.anim.setXYZW(i, 0, 3.8, 2.1 + rng() * .49, .3);
+    for (let i = 0; i < DRAGONFLIES; i++) this.dragonflies.anim.setXYZW(i, 0, 35, .76 + rng() * .32, .8);
     for (let i = 0; i < BUTTERFLIES; i++) {
       const b = this.insects[i];
       b.phase = rng() * TAU; b.offset = rng() * TAU; b.site = rng();
@@ -155,6 +185,8 @@ export class AmbientWildlife {
 
   setQuality(low: boolean) {
     this.low = low;
+    this.hawks.mesh.count = low ? 1 : HAWKS;
+    this.dragonflies.mesh.count = low ? 3 : DRAGONFLIES;
     this.butterflies.mesh.count = low ? 6 : BUTTERFLIES;
     this.birds.mesh.count = Math.min(this.perchCount, low ? 5 : BIRDS);
   }
@@ -191,6 +223,32 @@ export class AmbientWildlife {
       this.butterflies.anim.setXY(i, b.phase, speed);
       b.phase = (b.phase + step * speed) % TAU;
     }
+
+    for (let i = 0; i < this.dragonflies.mesh.count; i++) {
+      const home = this.insects[i + 4].home, phase = this.aerialPhase[i];
+      // A quick lateral dart followed by a hovering pause at each end.
+      const u = t * (.61 + i * .018) + phase;
+      const x = home.x + Math.tanh(3.2 * Math.sin(u)) * 1.16 + .14 * Math.sin(5 * u);
+      const z = home.z + .78 * Math.tanh(2.6 * Math.cos(u)) + .16 * Math.cos(3 * u);
+      this.pose.position.set(x, getTerrainHeight(x, z) + .88 + .20 * Math.sin(2 * u), z);
+      this.pose.rotation.set(.03, Math.atan2(Math.cos(u), -Math.sin(u)), Math.sin(2 * u) * .17);
+      this.pose.updateMatrix();
+      this.dragonflies.mesh.setMatrixAt(i, this.pose.matrix);
+      this.dragonflies.anim.setX(i, t * 35 + phase);
+    }
+    for (let i = 0; i < this.hawks.mesh.count; i++) {
+      const phase = this.aerialPhase[i + DRAGONFLIES], a = phase + t * (.066 + i * .014);
+      const x = 38 * Math.cos(phase) + 13 * Math.cos(a);
+      const z = 38 * Math.sin(phase) + 8 * Math.sin(a);
+      this.pose.position.set(x, 12 + i * 2.7 + Math.sin(a * 2) * .7, z);
+      this.pose.rotation.set(.04, Math.atan2(-13 * Math.sin(a), 8 * Math.cos(a)), .28 + .12 * Math.sin(a), 'YXZ');
+      this.pose.updateMatrix();
+      this.hawks.mesh.setMatrixAt(i, this.pose.matrix);
+      const wingBeat = Math.max(0, Math.sin(t * .51 + phase) - .73) * 2.1 * Math.sin(t * 5.2);
+      this.hawks.anim.setX(i, .08 + wingBeat);
+    }
+    this.dragonflies.anim.needsUpdate = this.hawks.anim.needsUpdate = true;
+    this.dragonflies.mesh.instanceMatrix.needsUpdate = this.hawks.mesh.instanceMatrix.needsUpdate = true;
 
     for (let i = 0; i < this.birds.mesh.count; i++) {
       const b = this.flock[i], home = b.perch;
@@ -234,7 +292,7 @@ export class AmbientWildlife {
   }
 
   dispose() {
-    for (const { mesh } of [this.birds, this.butterflies]) {
+    for (const { mesh } of [this.birds, this.butterflies, this.hawks, this.dragonflies]) {
       mesh.removeFromParent();
       mesh.dispose();
       mesh.geometry.dispose();

@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { getTerrainHeight } from '../types/contracts';
 
+const TITLE_DIST = 5.7;
+const TITLE_EYE_Y = 1.78;
+const TITLE_FOCUS_Y = 1.25;
+const PORTRAIT_DISTANCE = 1.03;
+
 /**
  * Heroic 3/4 Action-Adventure Camera Rig for WILDSONG.
  * Follows Aelion smoothly over rolling terrain with subtle directional look-ahead,
@@ -33,11 +38,11 @@ export class HeroCameraRig {
     this.lookAhead.set(0, 0, 0);
     if (isTitle) {
       const orbitAngle = 0.34;
-      const dist = 5.85;
-      this.smoothFocus.set(x - 0.12, y + 1.42, z);
+      const dist = TITLE_DIST;
+      this.smoothFocus.set(x - 0.12, y + TITLE_FOCUS_Y, z);
       this.camera.position.set(
         x + Math.sin(orbitAngle) * dist,
-        y + 1.92,
+        y + TITLE_EYE_Y,
         z + Math.cos(orbitAngle) * dist,
       );
       this.currentFov = 38;
@@ -76,14 +81,14 @@ export class HeroCameraRig {
       // Iconic BotW sweeping hero framing: positions Aelion gracefully in the open clearing
       // between the upper title crest and the lower Begin Journey CTA!
       const orbitAngle = reducedMotion ? 0.34 : 0.34 + Math.sin(elapsed * 0.28) * 0.32;
-      const dist = 5.85;
+      const dist = TITLE_DIST;
       const focusX = playerX - 0.12;
-      const focusY = groundY + 1.42;
+      const focusY = groundY + TITLE_FOCUS_Y;
       const focusZ = playerZ;
       this.smoothFocus.lerp(this.targetPos.set(focusX, focusY, focusZ), 1 - Math.exp(-5 * safeDt));
       this.desiredCameraPos.set(
         playerX + Math.sin(orbitAngle) * dist,
-        groundY + 1.92,
+        groundY + TITLE_EYE_Y,
         playerZ + Math.cos(orbitAngle) * dist,
       );
       this.camera.position.lerp(this.desiredCameraPos, 1 - Math.exp(-4.5 * safeDt));
@@ -136,7 +141,8 @@ export class HeroCameraRig {
   }
 
   private framingDistance(): number {
-    if (this.camera.aspect < 0.78) return 1.15;
+    // Portrait phones: pull in so Aelion reads ~105-120px tall at 390x844 while the swarm still shows.
+    if (this.camera.aspect < 0.78) return PORTRAIT_DISTANCE;
     // Keep the hero legible on a short, wide phone while retaining the swarm pull-back.
     if (
       this.camera.aspect > 1.95 &&

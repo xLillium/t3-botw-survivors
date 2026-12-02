@@ -33,18 +33,46 @@ class PhaseGradeEffect extends Effect {
       void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
         vec3 color = max(inputColor.rgb, vec3(0.0));
         float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        float chroma = max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b));
+        // Hot emissives (Sheikah cyan, fire cores, golden crits) keep their hue and value.
+        float accent = smoothstep(0.24, 0.85, chroma);
+        float cyan = smoothstep(0.18, 0.60, (min(color.g, color.b) - color.r) / max(luma, 0.03));
+        float protectMask = max(accent, cyan * 0.85);
+        float tintW = 1.0 - 0.85 * protectMask;
         float shadows = 1.0 - smoothstep(0.025, 0.34, luma);
         float highlights = smoothstep(0.18, 0.85, luma);
+        float mids = smoothstep(0.03, 0.20, luma) * (1.0 - smoothstep(0.45, 1.10, luma));
         float dusk = smoothstep(0.0, 0.45, uWarmth);
-        vec3 shadowFloor = mix(vec3(0.007, 0.013, 0.022), vec3(0.020, 0.014, 0.032), dusk);
-        shadowFloor = mix(shadowFloor, vec3(0.041, 0.008, 0.032), uClimax);
-        vec3 lightTint = mix(vec3(1.05, 1.02, 0.98), vec3(1.15, 1.00, 0.87), dusk);
-        lightTint = mix(lightTint, vec3(1.26, 0.77, 0.82), uClimax);
-        float accent = smoothstep(0.24, 0.85, max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b)));
-        color *= mix(vec3(1.0), lightTint, (0.35 + 0.65 * highlights) * (1.0 - 0.8 * accent));
-        // Plum atmospheric fill is strongest on matte midtones; hot cyan cores retain their hue.
-        float atmosphere = uClimax * (1.0 - smoothstep(0.32, 0.95, luma));
-        color = mix(color, vec3(luma * 1.18, luma * 0.39, luma * 0.64), atmosphere * 0.28 * (1.0 - accent));
+        float day = 1.0 - dusk;
+        float cl = clamp(uClimax, 0.0, 1.0);
+
+        // Exposure + filmic S-curve around middle grey. Fades out above luma ~1 so HDR emissives never gain energy.
+        float exposure = mix(1.0, 0.80, cl);
+        float contrast = 1.0 + 0.10 * day + 0.07 * dusk + 0.26 * cl;
+        float shaped = pow(max(luma * exposure, 0.0001) / 0.2, contrast) * 0.2;
+        float curve = shaped / max(luma, 0.0001);
+        curve = mix(curve, exposure, smoothstep(0.7, 1.6, luma));
+        curve = mix(curve, 1.0, protectMask);
+        color *= clamp(curve, 0.0, 3.0);
+
+        // Noon: crisp golden highlights over cerulean-teal shadow fill.
+        // Dusk: amber late-afternoon highlights, violet-blue shadows.
+        // Climax: crimson-mahogany mids, fiery coral highlights, velvet plum-indigo shadows.
+        vec3 midTint = mix(mix(vec3(1.0, 1.015, 0.99), vec3(1.04, 0.99, 0.95), dusk), vec3(1.12, 0.68, 0.70), cl);
+        vec3 hiTint = mix(mix(vec3(1.07, 1.01, 0.90), vec3(1.15, 1.0, 0.82), dusk), vec3(1.30, 0.84, 0.60), cl);
+        vec3 shTint = mix(mix(vec3(0.88, 1.00, 1.13), vec3(0.96, 0.94, 1.15), dusk), vec3(1.06, 0.62, 0.95), cl);
+        color *= mix(vec3(1.0), midTint, mids * tintW);
+        color *= mix(vec3(1.0), hiTint, highlights * tintW);
+        color *= mix(vec3(1.0), shTint, shadows * 0.7 * tintW);
+
+        // Painterly saturation richness: grass and ochre ruins sing, but highlights never go neon.
+        float sat = 1.0 + 0.14 * day + 0.07 * dusk + 0.22 * cl;
+        sat = mix(sat, 1.0 + 0.04 * cl, smoothstep(0.8, 2.0, luma));
+        luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        color = mix(vec3(luma), color, mix(sat, 1.0, protectMask * 0.6));
+
+        vec3 shadowFloor = mix(vec3(0.006, 0.014, 0.024), vec3(0.020, 0.014, 0.034), dusk);
+        shadowFloor = mix(shadowFloor, vec3(0.030, 0.0075, 0.022), cl);
         vec2 edge = 2.0 * uv - 1.0;
         float vignette = smoothstep(0.23, 1.95, dot(edge, edge));
         color *= 1.0 - mix(0.18, 0.34, uClimax) * vignette;
@@ -198,8 +226,8 @@ class DecayEnvelope {
   }
 }
 
-const BASE_BLOOM = 0.36;
-const MAX_BLOOM = 0.54;
+const BASE_BLOOM = 0.30;
+const MAX_BLOOM = 0.46;
 
 function validBurst(x: number, y: number, strength: number, duration: number): boolean {
   return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(strength) && strength > 0
@@ -209,7 +237,7 @@ function validBurst(x: number, y: number, strength: number, duration: number): b
 const screenCoord = (value: number) => THREE.MathUtils.clamp(value, -2, 3);
 
 export class PostPipeline {
-  readonly bloomThreshold = 1.08;
+  readonly bloomThreshold = 1.14;
   readonly depthUniforms: DepthSharedUniforms;
   private readonly depthTarget = new THREE.WebGLRenderTarget(1, 1, {
     minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
@@ -251,9 +279,9 @@ export class PostPipeline {
       blendFunction: BlendFunction.ADD,
       mipmapBlur: true,
       luminanceThreshold: this.bloomThreshold,
-      luminanceSmoothing: 0.10,
+      luminanceSmoothing: 0.08,
       intensity: BASE_BLOOM,
-      radius: 0.30,
+      radius: 0.26,
       resolutionScale: quality === 'low' ? 0.5 : 1,
     });
     const effects: Effect[] = [];

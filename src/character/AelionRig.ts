@@ -25,7 +25,7 @@ import { buildHeroHair } from './hero/HeroHair';
 import { buildHeroHand } from './hero/HeroHands';
 import { buildHeroHeadAndFace, type HeroFaceController } from './hero/HeroHeadFace';
 import { applyHairClumpHighlights } from './hero/HeroHairShading';
-import { applyHeroStudioShading, createHeroStudioUniforms } from './hero/HeroStudioShading';
+import { applyHeroStudioInk, applyHeroStudioShading, createHeroStudioUniforms } from './hero/HeroStudioShading';
 import { type OutlineSpec } from './hero/HeroSculptUtils';
 
 function normalizeForMerge(
@@ -399,8 +399,15 @@ export class AelionRig {
   private readonly irisGameEmissive = new THREE.Color();
   private irisGameEmissiveIntensity = 0;
   private readonly studioTmp = new THREE.Vector3();
+  private readonly studioQuat = new THREE.Quaternion();
+  private readonly studioEuler = new THREE.Euler();
   private bodySkeleton: THREE.Skeleton | null = null;
   private swordDrawn = true;
+  /** Back scabbard pivot (its own skin bone): tucked out of the bust silhouette in portraits. */
+  private readonly scabbardPivot: THREE.Object3D | null;
+  private readonly scabbardBasePos = new THREE.Vector3();
+  private readonly scabbardBaseQuat = new THREE.Quaternion();
+  private scabbardTuck = -1;
 
   constructor() {
     this.root = new THREE.Group();
@@ -495,7 +502,7 @@ export class AelionRig {
     // Warm chestnut-umber ink (painterly, never vector-black).
     const lashMat = createBotwToonMaterial({ color: '#3D2416', rimStrength: 0.05 });
     const browMat = createBotwToonMaterial({
-      color: '#A8732E',
+      color: '#94602A',
       rimColor: '#FFE7A0',
       rimStrength: 0.3,
       shadowTint: '#7A4A1C',
@@ -512,21 +519,22 @@ export class AelionRig {
       rimStrength: 0.55,
     });
 
+    // Warm golden-blond (BotW): honey-gold midtones, golden-ochre shadow, cream-gold tips.
     const hairMat = createBotwToonMaterial({
-      color: '#E2AE45',
-      rimColor: '#FFDA86',
+      color: '#DFB24C',
+      rimColor: '#FFE29A',
       rimStrength: 0.6,
-      shadowTint: '#8A4E1A',
+      shadowTint: '#8E6626',
       shadowTintStrength: 0.6,
       hairSpecColor: '#FFEDC0',
       hairSpecStrength: 0.62,
       vertexColors: true,
     });
     const hairDarkMat = createBotwToonMaterial({
-      color: '#BE8A30',
-      rimColor: '#FFD67E',
+      color: '#C79A3E',
+      rimColor: '#FFDC8E',
       rimStrength: 0.5,
-      shadowTint: '#704016',
+      shadowTint: '#765220',
       shadowTintStrength: 0.6,
       hairSpecColor: '#FFE6A8',
       hairSpecStrength: 0.45,
@@ -705,6 +713,7 @@ export class AelionRig {
       maxScale: 2.30,
       depthBias: 0.0009,
     });
+    applyHeroStudioInk(swordOutlineMat, this.studioUniforms, '#5A3A26', 0.72);
 
     this.compassCoreMat = createBotwToonMaterial({
       color: '#5DF7E8',
@@ -734,7 +743,8 @@ export class AelionRig {
     const studio = this.studioUniforms;
     for (const m of [skinMat, faceSkinMat, eyelidSkinMat]) applyHeroStudioShading(m, studio, 'skin');
     for (const m of [hairMat, hairDarkMat]) applyHeroStudioShading(m, studio, 'hair');
-    for (const m of [this.bladeMat, metalMat, goldMat, swordGoldMat]) applyHeroStudioShading(m, studio, 'metal');
+    applyHeroStudioShading(this.bladeMat, studio, 'steel');
+    for (const m of [metalMat, goldMat, swordGoldMat]) applyHeroStudioShading(m, studio, 'metal');
     for (const m of [
       browMat, hairTieMat, tunicMat, tunicSolidMat, innerSleeveMat, chainmailMat, whiteTrimMat, trousersMat,
       scarfMat, scarfRibbonMat, leatherMat, embossedLeatherMat, cuffMat, darkLeatherMat, gloveMat,
@@ -796,6 +806,10 @@ export class AelionRig {
       maxScale: 2.18,
       depthBias: 0.0008,
     });
+    // Hero Studio ink: delicate coloured chestnut / warm-brown linework, thinner than gameplay.
+    applyHeroStudioInk(outlineDarkMat, this.studioUniforms, '#5C3B27', 0.7);
+    applyHeroStudioInk(outlineFaceMat, this.studioUniforms, '#8A5538', 0.68);
+    applyHeroStudioInk(outlineHairMat, this.studioUniforms, '#8C6026', 0.72);
 
     // ==================== 6.6-HEAD ANATOMICAL BONE HIERARCHY ====================
     const pelvis = new THREE.Group();
@@ -1002,6 +1016,11 @@ export class AelionRig {
     } = clothing;
 
     weaponSocketHand.add(swordGroup);
+    this.scabbardPivot = spineUpper.getObjectByName('BackScabbard') ?? null;
+    if (this.scabbardPivot) {
+      this.scabbardBasePos.copy(this.scabbardPivot.position);
+      this.scabbardBaseQuat.copy(this.scabbardPivot.quaternion);
+    }
     weaponSocketBack.position.copy(clothing.scabbardSocket.position);
     weaponSocketBack.quaternion.copy(clothing.scabbardSocket.quaternion);
 
@@ -1254,14 +1273,38 @@ export class AelionRig {
     u.uStudioBouncePos.value.copy(this.studioTmp).applyMatrix4(view);
   }
 
-  /** Drives real 3D eyelids, 3D eyeball gaze, 3D brows, and 3D expression mouth shapes. */
+  /**
+   * Drives real 3D eyelids, 3D eyeball gaze, 3D brows, and 3D expression mouth shapes.
+   * `intensity` (0..1, Hero Studio portrait) knits the brows into a fierce, focused glare.
+   */
   setFaceExpression(
     expression: HeroExpression,
     blinkAmount: number,
     gazeX: number,
     gazeY: number,
+    intensity = 0,
   ): void {
-    this.faceController.update(expression, blinkAmount, gazeX, gazeY);
+    this.faceController.update(expression, blinkAmount, gazeX, gazeY, intensity);
+  }
+
+  /**
+   * Portrait only (0 in gameplay): swings the empty back scabbard down and in behind the
+   * shoulder blades so its throat no longer pokes out past the leading shoulder.
+   */
+  setScabbardTuck(weight: number): void {
+    const pivot = this.scabbardPivot;
+    const w = Math.min(1, Math.max(0, weight));
+    if (!pivot || w === this.scabbardTuck) return;
+    this.scabbardTuck = w;
+    pivot.position.copy(this.scabbardBasePos);
+    pivot.quaternion.copy(this.scabbardBaseQuat);
+    if (w <= 0) return;
+    // Drop the throat below the shoulder line, pull it toward the spine and flatter to the back.
+    pivot.position.x += 0.06 * w;
+    pivot.position.y -= 0.135 * w;
+    pivot.position.z -= 0.012 * w;
+    this.studioQuat.setFromEuler(this.studioEuler.set(0.1 * w, 0, -0.32 * w));
+    pivot.quaternion.premultiply(this.studioQuat);
   }
 
   /** Updates both continuous Catmull-Rom cloth scarf ribbons from current bone transforms. */

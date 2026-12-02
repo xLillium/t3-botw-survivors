@@ -49,19 +49,38 @@ function stitch(ctx: CanvasRenderingContext2D, seam: Path2D, thread: string): vo
   ctx.restore();
 }
 
-/** Embroidery with a recessed thread shadow, a crisp ivory body and a sunlit top sheen. */
-function embroider(ctx: CanvasRenderingContext2D, path: Path2D, width: number): void {
+/**
+ * Embroidery with a recessed thread shadow, an optional couched antique-gold border, a crisp ivory
+ * body woven with satin-stitch ticks, and a sunlit top sheen.
+ */
+function embroider(ctx: CanvasRenderingContext2D, path: Path2D, width: number, gold = false): void {
   ctx.save();
   ctx.lineJoin = 'miter';
   ctx.lineCap = 'square';
   ctx.translate(0.8, 1.4);
   ctx.strokeStyle = 'rgba(8,38,66,0.55)';
-  ctx.lineWidth = width + 1.6;
+  ctx.lineWidth = width + (gold ? 3.6 : 1.6);
   ctx.stroke(path);
   ctx.translate(-0.8, -1.4);
+  if (gold) {
+    ctx.strokeStyle = '#C9993E';
+    ctx.lineWidth = width + 2.4;
+    ctx.stroke(path);
+    ctx.strokeStyle = 'rgba(255,226,140,0.55)';
+    ctx.lineWidth = width + 1.2;
+    ctx.stroke(path);
+  }
   ctx.strokeStyle = '#EEF6EE';
   ctx.lineWidth = width;
   ctx.stroke(path);
+  if (width >= 2.5) {
+    // Woven satin-stitch ticks across the thread body.
+    ctx.strokeStyle = 'rgba(176,170,140,0.5)';
+    ctx.lineWidth = width * 0.62;
+    ctx.setLineDash([1.2, 1.6]);
+    ctx.stroke(path);
+    ctx.setLineDash([]);
+  }
   ctx.translate(-0.3, -0.7);
   ctx.strokeStyle = 'rgba(255,255,255,0.65)';
   ctx.lineWidth = Math.max(0.8, width * 0.28);
@@ -176,16 +195,16 @@ export function createTunicTexture(): THREE.CanvasTexture {
     for (const x of [0, 256, 512]) {
       ctx.save();
       ctx.translate(x, 0);
-      embroider(ctx, chest, 3.4);
+      embroider(ctx, chest, 3.4, true);
       embroider(ctx, chestFine, 1.4);
       ctx.restore();
     }
-    embroider(ctx, new Path2D('M0 10 Q64 0 128 9 T256 9 T384 9 T512 10'), 3.2);
+    embroider(ctx, new Path2D('M0 10 Q64 0 128 9 T256 9 T384 9 T512 10'), 3.2, true);
     embroider(ctx, new Path2D('M0 16 Q64 7 128 15 T256 15 T384 15 T512 16'), 1.1);
     for (let x = 0; x <= 512; x += 128) {
       ctx.save();
       ctx.translate(x, 0);
-      embroider(ctx, hem, 3);
+      embroider(ctx, hem, 3, true);
       embroider(ctx, hemSteps, 1.4);
       ctx.restore();
     }
@@ -268,6 +287,34 @@ export function createEmbossedLeatherTexture(): THREE.CanvasTexture {
     ctx.translate(0, 1.7);
     ctx.strokeStyle = 'rgba(207,168,123,.43)';
     ctx.stroke(stamp);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // Layered linen wrapping bands with woven ivory step-key embroidery and antique gold edging.
+    for (const y of [22, 212]) {
+      ctx.fillStyle = 'rgba(20,12,8,0.5)';
+      ctx.fillRect(0, y - 2, 256, 26);
+      const linen = ctx.createLinearGradient(0, y, 0, y + 22);
+      linen.addColorStop(0, '#E9DCBE');
+      linen.addColorStop(0.5, '#DCCAA2');
+      linen.addColorStop(1, '#BFA878');
+      ctx.fillStyle = linen;
+      ctx.fillRect(0, y, 256, 22);
+      goldTrim(ctx, 0, y, 256, 4, false);
+      goldTrim(ctx, 0, y + 18, 256, 4, false);
+      ctx.strokeStyle = '#C0612E';
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      for (let x = 0; x < 256; x += 16) {
+        ctx.moveTo(x, y + 15);
+        ctx.lineTo(x, y + 8);
+        ctx.lineTo(x + 6, y + 8);
+        ctx.lineTo(x + 6, y + 12);
+        ctx.lineTo(x + 10, y + 12);
+        ctx.lineTo(x + 10, y + 15);
+        ctx.lineTo(x + 16, y + 15);
+      }
+      ctx.stroke();
+    }
   });
   tex.wrapS = THREE.RepeatWrapping;
   return tex;

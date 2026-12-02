@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import {
+  BloomEffect, EffectComposer, EffectPass, RenderPass, ToneMappingEffect, ToneMappingMode,
+} from 'postprocessing';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { AelionAnimator, type ShowcaseClipId } from './AelionAnimator';
 import { AelionRig } from './AelionRig';
@@ -43,7 +46,9 @@ export const HERO_CAMERA_PRESETS: Record<HeroCameraPreset, CameraLook & { label:
   face_side: { label: 'Side', yaw: Math.PI * 0.5 - 0.3, elev: 1.59, dist: 0.94, targetX: 0, targetY: 1.58, fov: 28 },
   // Low heroic angle (ref 10-combat-bow): the lens sits below the chest looking up past the guard,
   // so the backlit sky vista and ember field fill the frame behind the head and leading shoulder.
-  bust: { label: '3/4 Bust', yaw: -0.34, elev: 1.2, dist: 1.62, targetX: 0, targetY: 1.4, fov: 32 },
+  // Pulled back ~10% and aimed a little lower so the gloved fist on the Relic Blade hilt sits
+  // inside the frame: hero-to-weapon tension instead of a cropped grip.
+  bust: { label: '3/4 Bust', yaw: -0.34, elev: 1.17, dist: 1.79, targetX: 0, targetY: 1.355, fov: 32 },
   full: { label: 'Full Body', yaw: 0.28, elev: 1.08, dist: 3.35, targetX: 0, targetY: 0.90, fov: 34 },
   back: { label: 'Back', yaw: Math.PI - 0.22, elev: 1.12, dist: 3.35, targetX: 0, targetY: 0.92, fov: 34 },
   orbit: { label: 'Auto Orbit', yaw: 0.45, elev: 1.24, dist: 3.65, targetX: 0, targetY: 0.94, fov: 36 },
@@ -93,6 +98,11 @@ export class HeroShowcase {
   private studioSun: THREE.DirectionalLight | null = null;
   private stage: HeroStudioStage | null = null;
   private readonly drawSize = new THREE.Vector2();
+  /** Studio-only selective HDR bloom: hot sun rim, cyan rune groove and ember cores glow. */
+  private readonly composer: EffectComposer;
+  private readonly prevToneMapping: THREE.ToneMapping;
+  private readonly prevExposure: number;
+  private readonly prevAutoReset: boolean;
 
   private rafId = 0;
   private lastTs = 0;
@@ -127,7 +137,16 @@ export class HeroShowcase {
     this.ownsRenderer = !sharedRenderer;
     this.renderer = sharedRenderer ?? createRenderer(canvas);
     this.canvasEl = this.renderer.domElement;
+    this.renderer.state.reset();
+    this.prevToneMapping = this.renderer.toneMapping;
+    this.prevExposure = this.renderer.toneMappingExposure;
+    this.prevAutoReset = this.renderer.info.autoReset;
+    // The composer's ACES pass tone-maps the HDR buffer (it reads toneMappingExposure); the scene
+    // itself renders linear HDR so the hot highlights survive to the bloom threshold.
+    this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    // Count every pass of a frame (scene + bloom chain) in getRendererInfo().
+    this.renderer.info.autoReset = false;
     this.animator = new AelionAnimator(this.rig);
     this.rig.setStudioShading(true);
 
@@ -135,7 +154,20 @@ export class HeroShowcase {
     this.overlayEl = this.buildOverlay();
     this.clipTitleEl = this.overlayEl.querySelector('#showcase-clip-title') as HTMLDivElement;
 
+    const multisampling = this.renderer.capabilities.isWebGL2 ? 4 : 0;
+    this.composer = new EffectComposer(this.renderer, { frameBufferType: THREE.HalfFloatType, multisampling });
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    const bloom = new BloomEffect({
+      mipmapBlur: true,
+      luminanceThreshold: 1.05,
+      luminanceSmoothing: 0.12,
+      intensity: 0.46,
+      radius: 0.56,
+    });
+    this.composer.addPass(new EffectPass(this.camera, bloom, new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC })));
+
     resizeRenderer(this.renderer, this.camera, 2);
+    this.syncComposerSize();
     this.updateCamera();
     this.installPointerControls();
     this.refreshPresetButtons();
@@ -154,8 +186,13 @@ export class HeroShowcase {
     this.rafId = requestAnimationFrame(tick);
   }
 
+  private syncComposerSize(): void {
+    const canvas = this.canvasEl;
+    this.composer.setSize(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight), false);
+  }
+
   private stepInternal(dt: number): void {
-    resizeRenderer(this.renderer, this.camera, 2);
+    if (resizeRenderer(this.renderer, this.camera, 2)) this.syncComposerSize();
     this.elapsed += dt;
     this.clipTime += dt;
 
@@ -183,12 +220,15 @@ export class HeroShowcase {
       forcedClip: this.currentClip,
       forcedClipTime: this.clipTime,
       portraitPose: this.activePreset === 'bust' ? 1 : 0,
+      portraitFocus: this.activePreset?.startsWith('face') ? 1 : 0,
     });
 
-    // Selective HDR: the etched rune grooves burn hot cyan over dim honed steel.
+    // Selective HDR: the etched rune grooves burn hot cyan (~2-3 linear) over dim honed steel, so
+    // only the groove crosses the bloom threshold and radiates a hazy Sheikah glow.
     const blade = this.rig.bladeMat;
-    blade.emissiveIntensity = Math.max(2.1, blade.emissiveIntensity * 2.4) + Math.sin(this.elapsed * 2.3) * 0.12;
-    this.rig.bladeGlowMat.opacity = Math.max(this.rig.bladeGlowMat.opacity, 0.12);
+    blade.emissiveIntensity = Math.max(3.2, blade.emissiveIntensity * 3.4) + Math.sin(this.elapsed * 2.3) * 0.16;
+    // The bloom pass now supplies the hazy halo; the additive glow sheath stays a faint film.
+    this.rig.bladeGlowMat.opacity = Math.max(this.rig.bladeGlowMat.opacity * 0.2, 0.03);
 
     this.easeCamera(dt);
     this.updateCamera();
@@ -199,7 +239,8 @@ export class HeroShowcase {
       this.renderer.getDrawingBufferSize(this.drawSize);
       this.stage.update(this.elapsed, this.camera, this.drawSize.y);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.renderer.info.reset();
+    this.composer.render(dt);
   }
 
   /** Exponential easing of the live look toward the goal (no-op when they already match). */
@@ -534,6 +575,14 @@ export class HeroShowcase {
     this.studioSun?.shadow.map?.dispose();
     this.animator.dispose();
     this.rig.dispose();
+    // Disposes every pass, its render targets and the bloom mip chain.
+    this.composer.dispose();
+    this.renderer.setRenderTarget(null);
+    this.renderer.toneMapping = this.prevToneMapping;
+    this.renderer.toneMappingExposure = this.prevExposure;
+    this.renderer.info.autoReset = this.prevAutoReset;
+    this.renderer.info.reset();
+    this.renderer.state.reset();
     if (this.ownsRenderer) this.renderer.dispose();
     window.__HERO_SHOWCASE__ = undefined;
   }

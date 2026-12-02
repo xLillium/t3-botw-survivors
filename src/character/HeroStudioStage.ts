@@ -33,6 +33,26 @@ const NOISE_GLSL = /* glsl */ `
     for (int i = 0; i < 5; i++) { v += a * sNoise(p); p *= 2.07; a *= 0.5; }
     return v;
   }
+  float sHash3(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+  }
+  float sNoise3(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(mix(sHash3(i), sHash3(i + vec3(1, 0, 0)), f.x),
+                  mix(sHash3(i + vec3(0, 1, 0)), sHash3(i + vec3(1, 1, 0)), f.x), f.y);
+    float b = mix(mix(sHash3(i + vec3(0, 0, 1)), sHash3(i + vec3(1, 0, 1)), f.x),
+                  mix(sHash3(i + vec3(0, 1, 1)), sHash3(i + vec3(1, 1, 1)), f.x), f.y);
+    return mix(a, b, f.z);
+  }
+  // Soft (4-octave) billows: the vista sits out of focus, so no fine high-frequency detail.
+  float sFbm3(vec3 p) {
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 4; i++) { v += a * sNoise3(p); p = p * 2.03 + vec3(1.7, -3.1, 2.3); a *= 0.5; }
+    return v;
+  }
   // Craggy ridged profile: sharp peaks, soft valleys.
   float sRidge(float x, float seed) {
     float v = 0.0, a = 0.55, f = 1.0;
@@ -93,16 +113,16 @@ export class HeroStudioStage {
       depthWrite: false,
       fog: false,
       uniforms: {
-        uZenith: { value: new THREE.Color('#2F8FB4') },
-        uMid: { value: new THREE.Color('#86C6C4') },
+        uZenith: { value: new THREE.Color('#2A93B8') },
+        uMid: { value: new THREE.Color('#7DD0C8') },
         uHorizon: { value: STUDIO_MIST },
         uSunTint: { value: new THREE.Color('#FFD78E') },
         uSunDir: { value: STUDIO_SUN_DIR },
         uFarPeak: { value: new THREE.Color('#6F9CB0') },
         uMidHill: { value: new THREE.Color('#5E8F8C') },
         uForest: { value: new THREE.Color('#557A52') },
-        uCloud: { value: new THREE.Color('#FFF5E0') },
-        uCloudShade: { value: new THREE.Color('#B5BCC0') },
+        uCloud: { value: new THREE.Color('#FFF1D2') },
+        uCloudShade: { value: new THREE.Color('#9FB2BC') },
         uTime: this.uTime,
       },
       vertexShader: /* glsl */ `
@@ -126,23 +146,36 @@ export class HeroStudioStage {
           // Azimuth distance to the sun, for backlit haze on the silhouettes.
           float sunSide = max(0.0, dot(normalize(vec2(d.x, d.z) + 1e-5), normalize(uSunDir.xz)));
 
-          // Soft blue-gold dome: golden mist at the horizon, cyan haze, azure zenith.
-          vec3 col = mix(uHorizon, uMid, smoothstep(-0.01, 0.22, h));
-          col = mix(col, uZenith, smoothstep(0.16, 0.7, h));
-          col = mix(col, uSunTint, pow(sunDot, 5.0) * 0.5);
+          // Luminous backlit dome: warm golden mist at the horizon, turquoise haze, azure zenith,
+          // and a broad warm-gold glow wrapping the sun side of the sky.
+          vec3 col = mix(uHorizon, uMid, smoothstep(-0.01, 0.26, h));
+          col = mix(col, uZenith, smoothstep(0.2, 0.78, h));
+          float sunAz = pow(sunSide, 2.0);
+          col = mix(col, uSunTint * 1.05, (pow(sunDot, 4.0) * 0.55 + sunAz * 0.18) * smoothstep(0.7, 0.0, h));
 
-          // Painterly cumulus banks, warm-edged where backlit.
-          vec2 cp = vec2(az * 2.6, h * 7.5);
-          float c = sFbm(cp + vec2(uTime * 0.004, 1.7)) * smoothstep(0.55, 0.12, h) * smoothstep(0.02, 0.12, h);
-          float cloud = smoothstep(0.36, 0.72, c);
-          float shade = smoothstep(0.62, 0.40, sFbm(cp * 1.6 + 4.0));
-          vec3 cloudCol = mix(uCloud, uCloudShade, shade * 0.5);
-          cloudCol = mix(cloudCol, uSunTint * 1.12, pow(sunDot, 4.0) * 0.7);
-          col = mix(col, cloudCol, cloud * 0.78);
+          // Painterly sunlit cumulus banks (direction-space 3D noise: no azimuth seam).
+          vec3 cd = vec3(d.x, d.y * 2.6, d.z) * 2.3 + vec3(uTime * 0.004, 0.0, 0.0);
+          float band = smoothstep(0.015, 0.11, h) * smoothstep(0.66, 0.24, h);
+          float dens = sFbm3(cd) + 0.22 * sFbm3(cd * 2.4 + 5.0) - 0.1;
+          dens *= band;
+          float cov = smoothstep(0.36, 0.56, dens);
+          // Fake self-shadowing: density a step toward the sun lights the sunward billow faces.
+          vec3 toSun = normalize(uSunDir - d * dot(uSunDir, d) + 1e-4);
+          float densSun = (sFbm3(cd + toSun * 0.16) + 0.22 * sFbm3((cd + toSun * 0.16) * 2.4 + 5.0) - 0.1) * band;
+          float light = clamp((dens - densSun) * 5.0 + 0.5 + (sunDot - 0.5) * 0.35, 0.0, 1.0);
+          // Painted in three soft value steps (a brushed shade side, a warm half-tone, a sunlit cap).
+          float lightP = mix(light, 0.42 * smoothstep(0.3, 0.4, light) + 0.58 * smoothstep(0.6, 0.7, light), 0.65);
+          vec3 shadeC = mix(uCloudShade, uMid, 0.22);
+          vec3 cloudCol = mix(shadeC, mix(uCloud, uSunTint, 0.35), lightP);
+          cloudCol = mix(cloudCol, uSunTint * 1.25, pow(sunDot, 6.0) * 0.6 * lightP);
+          // Luminous silver-gold lining on thin backlit edges near the sun (HDR, blooms softly).
+          float lining = smoothstep(0.0, 0.35, cov) * (1.0 - smoothstep(0.35, 0.85, cov));
+          cloudCol += uSunTint * lining * (pow(sunDot, 3.0) * 1.1 + 0.08);
+          col = mix(col, cloudCol, cov * 0.9);
           // Low misty sunlit cloud shelf drifting over the far range.
           float shelf = sFbm(vec2(az * 1.4 + uTime * 0.003, h * 4.0 + 8.0));
           float shelfM = smoothstep(0.42, 0.7, shelf) * smoothstep(0.2, 0.06, h) * smoothstep(-0.01, 0.05, h);
-          col = mix(col, mix(uCloud, uSunTint, 0.35 + 0.4 * pow(sunSide, 3.0)), shelfM * 0.55);
+          col = mix(col, mix(uCloud, uSunTint, 0.35 + 0.4 * pow(sunSide, 3.0)), shelfM * 0.5);
 
           // Craggy far peaks, rolling mid foothills and a forest treeline, each dissolving into mist.
           float farH = -0.02 + 0.17 * pow(sRidge(az * 1.35 + 0.6, 2.0), 1.6);
@@ -188,8 +221,8 @@ export class HeroStudioStage {
           float ang = atan(dot(d, t2), dot(d, t1));
           float rays = sNoise(vec2(ang * 9.0, 0.0)) * 0.6 + sNoise(vec2(ang * 23.0, 3.1)) * 0.4;
           rays = smoothstep(0.42, 0.86, rays);
-          col += uSunTint * rays * pow(sunDot, 5.0) * 0.34;
-          col += uSunTint * (pow(sunDot, 900.0) * 2.2 + pow(sunDot, 60.0) * 0.55 + pow(sunDot, 9.0) * 0.18);
+          col += uSunTint * rays * pow(sunDot, 5.0) * 0.3;
+          col += uSunTint * (pow(sunDot, 900.0) * 3.2 + pow(sunDot, 60.0) * 0.75 + pow(sunDot, 9.0) * 0.22);
 
           // Below the horizon, fade into the exact fog colour so the meadow edge never shows a seam.
           col = mix(col * 0.8, uHorizon, smoothstep(-0.03, -0.11, h));
@@ -280,8 +313,15 @@ export class HeroStudioStage {
           vec3 gold = vec3(0.47, 0.33, 0.07);
           vec3 green = vec3(0.17, 0.22, 0.045);
           vec3 teal = vec3(0.12, 0.26, 0.23);
-          vec3 far = mix(green, gold, smoothstep(0.35, 0.7, swathe));
+          vec3 far = mix(green, gold, smoothstep(0.4, 0.74, swathe) * 0.85);
           far = mix(far, teal, smoothstep(0.5, 0.75, pool) * 0.55);
+          // Lush, softly blurred grass clumps instead of a flat field.
+          float clumps = sFbm(q * 0.85 + 2.0);
+          far *= 0.8 + 0.4 * clumps;
+          // Drifting cloud shadows: cool, deeper green-teal patches across the out-of-focus meadow.
+          float cloudShadow = smoothstep(0.46, 0.64, sFbm(q * 0.045 + vec2(7.0, -2.0) + uStudioTime * 0.003));
+          far = mix(far, far * vec3(0.6, 0.76, 0.9), cloudShadow * 0.6);
+
           vec2 toward = normalize(vMeadowWorld.xz - cameraPosition.xz + 1e-4);
           float sunward = pow(max(0.0, dot(toward, normalize(uSunDir.xz))), 2.0);
           far = mix(far, vec3(0.72, 0.4, 0.1), sunward * 0.4);
@@ -499,7 +539,7 @@ export class HeroStudioStage {
     };
     grassMat.customProgramCacheKey = () => 'hero_studio_grass_v1';
 
-    const count = 340;
+    const count = 520;
     const grass = new THREE.InstancedMesh(tuft, grassMat, count);
     grass.name = 'StudioGrassTufts';
     const m = new THREE.Matrix4();
@@ -509,9 +549,9 @@ export class HeroStudioStage {
     const up = new THREE.Vector3(0, 1, 0);
     for (let i = 0; i < count; i++) {
       // Dense lush ring hugging the plinth, then a scattered meadow beyond it.
-      const ringBand = i < 220;
+      const ringBand = i < 230;
       const a = random() * Math.PI * 2;
-      const r = ringBand ? 2.02 + Math.pow(random(), 1.8) * 0.85 : 2.6 + Math.pow(random(), 0.8) * 6.5;
+      const r = ringBand ? 2.02 + Math.pow(random(), 1.8) * 0.85 : 2.6 + Math.pow(random(), 0.75) * 9.5;
       p.set(Math.cos(a) * r, -0.3, Math.sin(a) * r);
       q.setFromAxisAngle(up, random() * Math.PI * 2);
       const sc = (ringBand ? 0.85 : 0.7) + random() * 0.75;
@@ -674,7 +714,8 @@ export class HeroStudioStage {
           float along = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.62, vUv.y);
           float shimmer = 0.72 + 0.28 * sin(uTime * 0.55 + vSeed * 17.0 + vUv.y * 4.0);
           float ground = smoothstep(-0.3, 0.9, vWorldY);
-          float a = across * along * shimmer * ground * (0.10 + 0.08 * vSeed);
+          // Linear HDR (the studio composer tone-maps): kept soft so the shafts stay a haze.
+          float a = across * along * shimmer * ground * (0.06 + 0.05 * vSeed);
           gl_FragColor = vec4(uColor * a, 1.0);
         }
       `,
@@ -688,38 +729,45 @@ export class HeroStudioStage {
   }
 
   // ------------------------------------------------------------------------------------------
-  // Bokeh embers & pollen: warm amber / pale gold discs with soft radial falloff (one draw).
+  // Layered golden embers (one draw, ref 10-combat-bow): big soft out-of-focus bokeh orbs close to
+  // the lens, sharp glowing ember shards swirling in the midground with hot HDR cores that bloom,
+  // and a dense soft golden depth-of-field field / pollen haze behind the hero.
   // ------------------------------------------------------------------------------------------
   private buildBokeh(): void {
     const random = createSeededRandom(0xb0ce);
-    const count = 620;
+    const count = 640;
     const pos = new Float32Array(count * 3);
     const size = new Float32Array(count);
     const phase = new Float32Array(count);
     const tint = new Float32Array(count);
+    const kind = new Float32Array(count);
     for (let i = 0; i < count; i++) {
       const layer = random();
-      let r: number, y: number, s: number;
-      if (layer < 0.16) {
-        // Foreground: large, soft, out-of-focus discs drifting close to the lens.
-        r = 0.75 + random() * 1.6;
-        y = 0.6 + random() * 1.6;
-        s = 0.05 + random() * 0.08;
-      } else if (layer < 0.46) {
-        // Mid layer: crisp hot embers swirling around the hero.
-        r = 1.1 + random() * 2.4;
-        y = 0.25 + random() * 2.5;
-        s = 0.016 + random() * 0.03;
+      let r: number, y: number, s: number, k: number;
+      if (layer < 0.12) {
+        // Foreground: large, soft, out-of-focus bokeh orbs drifting close to the lens.
+        r = 0.8 + random() * 1.5;
+        y = 0.5 + random() * 1.8;
+        s = 0.06 + random() * 0.09;
+        k = 0;
+      } else if (layer < 0.5) {
+        // Midground: crisp glowing ember shards swirling around the hero.
+        r = 0.9 + random() * 2.6;
+        y = 0.2 + random() * 2.6;
+        s = 0.012 + random() * 0.022;
+        k = 1;
       } else if (layer < 0.8) {
-        // Dense golden depth-of-field bokeh field behind the hero.
+        // Golden depth-of-field bokeh field behind the hero.
         r = 2.8 + random() * 3.8;
         y = 0.4 + random() * 3.2;
-        s = 0.07 + random() * 0.13;
+        s = 0.06 + random() * 0.12;
+        k = 2;
       } else {
         // Deep background pollen haze.
         r = 6.5 + random() * 5.5;
         y = 0.6 + random() * 4.6;
-        s = 0.08 + random() * 0.16;
+        s = 0.07 + random() * 0.14;
+        k = 2;
       }
       const a = random() * Math.PI * 2;
       pos[i * 3] = Math.cos(a) * r;
@@ -728,12 +776,14 @@ export class HeroStudioStage {
       size[i] = s;
       phase[i] = random();
       tint[i] = random();
+      kind[i] = k;
     }
     const geo = this.track(new THREE.BufferGeometry());
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
     geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
     geo.setAttribute('aTint', new THREE.BufferAttribute(tint, 1));
+    geo.setAttribute('aKind', new THREE.BufferAttribute(kind, 1));
     const mat = this.track(new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -746,24 +796,32 @@ export class HeroStudioStage {
         attribute float aSize;
         attribute float aPhase;
         attribute float aTint;
+        attribute float aKind;
         varying float vAlpha;
         varying float vTint;
         varying float vSoft;
+        varying float vKind;
+        varying float vSpin;
         void main() {
           vec3 p = position;
           float t = uTime + aPhase * 40.0;
+          float spark = step(0.5, aKind) * step(aKind, 1.5);
+          // Sparks ride a livelier updraft than the drifting orbs.
+          float lift = mix(0.035, 0.11, spark);
           p.x += sin(t * 0.29 + aPhase * 6.3) * 0.22;
           p.z += cos(t * 0.23 + aPhase * 4.1) * 0.22;
-          p.y += sin(t * 0.19 + aPhase * 2.7) * 0.18 + mod(uTime * 0.035 * (0.4 + aPhase), 0.5);
+          p.y += sin(t * 0.19 + aPhase * 2.7) * 0.18 + mod(uTime * lift * (0.4 + aPhase), 0.6);
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           float dist = max(0.05, -mv.z);
           float px = aSize * uScale / dist;
-          gl_PointSize = clamp(px, 2.0, 150.0);
-          // Fade discs that drift right against the lens; twinkle the embers.
-          float twinkle = 0.62 + 0.38 * sin(t * 1.7 + aPhase * 11.0);
-          vAlpha = smoothstep(0.3, 0.95, dist) * twinkle * mix(1.0, 0.6, smoothstep(30.0, 110.0, px));
-          vSoft = smoothstep(14.0, 70.0, px);
+          gl_PointSize = clamp(px, 2.0, 170.0);
+          float twinkle = mix(0.7 + 0.3 * sin(t * 1.3 + aPhase * 11.0), 0.55 + 0.45 * sin(t * 3.1 + aPhase * 17.0), spark);
+          // Fade sprites that drift right against the lens.
+          vAlpha = smoothstep(0.3, 0.95, dist) * twinkle * mix(1.0, 0.62, smoothstep(40.0, 140.0, px));
+          vSoft = mix(smoothstep(14.0, 70.0, px), 0.0, spark);
           vTint = aTint;
+          vKind = aKind;
+          vSpin = aPhase * 6.2831 + uTime * (aPhase - 0.5) * 1.4;
           gl_Position = projectionMatrix * mv;
         }
       `,
@@ -771,21 +829,44 @@ export class HeroStudioStage {
         varying float vAlpha;
         varying float vTint;
         varying float vSoft;
+        varying float vKind;
+        varying float vSpin;
         void main() {
           vec2 c = gl_PointCoord * 2.0 - 1.0;
           float r2 = dot(c, c);
           if (r2 > 1.0) discard;
-          // Soft radial Gaussian embers: a hot white-gold core melting into a warm amber halo,
-          // with no hard outer edge at any size (the halo reaches ~0 well before the sprite rim).
-          vec3 amber = vec3(1.0, 0.52, 0.17);
-          vec3 gold = vec3(1.0, 0.8, 0.46);
-          vec3 halo = mix(amber, gold, vTint * mix(1.0, 0.55, vSoft));
-          float edge = 1.0 - smoothstep(0.55, 1.0, r2);
-          float haloA = exp(-r2 * mix(4.2, 3.0, vSoft)) * edge;
-          float core = exp(-r2 * mix(26.0, 14.0, vSoft));
-          float a = (haloA * mix(1.0, 0.85, vSoft) + core * 0.45) * vAlpha;
-          vec3 col = mix(halo, vec3(1.0, 0.96, 0.82), clamp(core * mix(1.0, 0.7, vSoft), 0.0, 1.0));
-          gl_FragColor = vec4(col * (1.0 + core * 0.7), clamp(a, 0.0, 1.0));
+          // Linear colours (the studio composer tone-maps): deep amber -> honey gold -> hot cream.
+          vec3 amber = vec3(1.0, 0.3, 0.05);
+          vec3 gold = vec3(1.0, 0.62, 0.2);
+          vec3 hot = vec3(1.0, 0.86, 0.6);
+          vec3 col;
+          float a;
+          if (vKind < 0.5) {
+            // Near bokeh orb: flat luminous disc, a slightly brighter rim (lens bokeh), soft edge.
+            float r = sqrt(r2);
+            float disc = 1.0 - smoothstep(0.78, 1.0, r);
+            float rim = smoothstep(0.55, 0.9, r) * disc;
+            col = mix(amber, gold, 0.35 + 0.5 * vTint) * (1.0 + rim * 0.35);
+            a = (disc * 0.26 + rim * 0.1) * vAlpha;
+          } else if (vKind < 1.5) {
+            // Sharp glowing ember shard: a rotated diamond with a hot HDR core (> threshold).
+            float cs = cos(vSpin), sn = sin(vSpin);
+            vec2 q = vec2(cs * c.x - sn * c.y, sn * c.x + cs * c.y);
+            float shard = abs(q.x) * 1.7 + abs(q.y) * 0.85;
+            float body = 1.0 - smoothstep(0.55, 0.8, shard);
+            float glow = exp(-r2 * 5.0) * 0.55;
+            float core = exp(-shard * shard * 14.0);
+            col = mix(mix(amber, gold, vTint), hot, core) * (1.0 + core * 2.2);
+            a = clamp(body * 0.95 + glow, 0.0, 1.0) * vAlpha;
+          } else {
+            // Background depth-of-field bokeh: soft Gaussian disc with a warm-white heart.
+            float edge = 1.0 - smoothstep(0.55, 1.0, r2);
+            float haloA = exp(-r2 * mix(4.2, 2.6, vSoft)) * edge;
+            float core = exp(-r2 * mix(22.0, 10.0, vSoft));
+            col = mix(mix(amber, gold, 0.3 + 0.7 * vTint), hot, core * 0.7) * (1.0 + core * mix(0.9, 0.35, vSoft));
+            a = (haloA * mix(0.9, 0.6, vSoft) + core * 0.35) * vAlpha;
+          }
+          gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
         }
       `,
     }));

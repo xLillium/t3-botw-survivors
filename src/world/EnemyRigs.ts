@@ -358,6 +358,7 @@ export interface EnemyRigInstance {
   root: THREE.Group;
   bodyPivot: THREE.Group;
   headPivot?: THREE.Group;
+  eyeShutter?: THREE.Group;
   leftArm?: THREE.Group;
   rightArm?: THREE.Group;
   leftForearm?: THREE.Group;
@@ -412,7 +413,7 @@ function batchArticulatedRig(rig: EnemyRigInstance): EnemyRigInstance {
   rig.root.traverse(node => { if (node instanceof THREE.Mesh) sources.push(node); });
   rig.root.updateMatrixWorld(true);
   const drivers = new Set<THREE.Object3D>([rig.bodyPivot]);
-  for (const node of [rig.headPivot, rig.leftArm, rig.rightArm, rig.leftForearm, rig.rightForearm,
+  for (const node of [rig.headPivot, rig.eyeShutter, rig.leftArm, rig.rightArm, rig.leftForearm, rig.rightForearm,
     rig.leftLeg, rig.rightLeg, rig.pauldronL, rig.pauldronR, rig.coreMesh, rig.coreRing]) {
     if (node) drivers.add(node);
   }
@@ -528,6 +529,7 @@ export function cloneWardenRig(source: EnemyRigInstance): EnemyRigInstance {
   }
   return {
     ...source, root, skeleton, bodyPivot: frame(source.bodyPivot), headPivot: frame(source.headPivot!),
+    eyeShutter: frame(source.eyeShutter!),
     leftArm: frame(source.leftArm!), rightArm: frame(source.rightArm!),
     leftForearm: frame(source.leftForearm!), rightForearm: frame(source.rightForearm!),
     leftLeg: frame(source.leftLeg!), rightLeg: frame(source.rightLeg!),
@@ -595,11 +597,13 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
   // Expressive wide round eyes on front (+Z)
   for (const side of [-1, 1]) {
     const eyeW = new THREE.Mesh(bank.eyeWhiteGeo, eyeWhiteMat);
+    eyeW.userData.blinkable = true;
     eyeW.position.set(side * 0.16, 0.43, 0.41);
     eyeW.rotation.y = side * 0.22;
     bodyPivot.add(eyeW);
 
     const pupil = new THREE.Mesh(bank.eyePupilGeo, eyePupilMat);
+    pupil.userData.blinkable = true;
     pupil.position.set(side * 0.17, 0.43, 0.455);
     pupil.rotation.y = side * 0.22;
     bodyPivot.add(pupil);
@@ -706,6 +710,7 @@ function buildBokoRig(bank: EnemyGeometryBank): EnemyRigInstance {
     headPivot.add(ear);
 
     const eye = new THREE.Mesh(bank.eyePupilGeo, eyeMat);
+    eye.userData.blinkable = true;
     eye.position.set(side * 0.11, 0.18, 0.24);
     eye.scale.set(1.25, 0.9, 1.0);
     headPivot.add(eye);
@@ -839,11 +844,12 @@ function buildKeeseRig(bank: EnemyGeometryBank): EnemyRigInstance {
 
   // Glowing golden cyclops/twin bat eye
   const eye = new THREE.Mesh(bank.eyeWhiteGeo, glowMat);
+  eye.userData.blinkable = true;
   eye.position.set(0, 0.04, 0.24);
   eye.scale.set(1.15, 0.95, 0.9);
   bodyPivot.add(eye);
   const inkMat = new THREE.MeshBasicMaterial({ color: '#23172d' });
-  part(bodyPivot, bank.eyePupilGeo, inkMat, 0, 0.04, 0.288, 0.46, 1.19, 0.53);
+  part(bodyPivot, bank.eyePupilGeo, inkMat, 0, 0.04, 0.288, 0.46, 1.19, 0.53).userData.blinkable = true;
 
   // Pointed bat ears & twin tail spurs
   for (const side of [-1, 1]) {
@@ -980,6 +986,7 @@ function buildLizalRig(bank: EnemyGeometryBank): EnemyRigInstance {
   for (const side of [-1, 1]) {
     const eye = new THREE.Mesh(bank.eyePupilGeo, eyeMat);
     eye.position.set(side * 0.12, 0.05, 0.22);
+    eye.userData.blinkable = true;
     eye.scale.set(1.2, 0.9, 1.3);
     headPivot.add(eye);
   }
@@ -1129,10 +1136,11 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   eyeRim.position.set(0, 0.20, 0.47);
   headPivot.add(eyeRim);
 
-  const eyeLens = new THREE.Mesh(bank.stalkerEyeLensGeo, glowMat);
-  eyeLens.position.set(0, 0.20, 0.49);
-  headPivot.add(eyeLens);
-  const turretIris = part(headPivot, bank.stalkerEyeRimGeo, primaryMat, 0, 0.20, 0.59, 0.48, 0.48, 0.45);
+  const eyeShutter = new THREE.Group();
+  eyeShutter.position.set(0, 0.20, 0.49);
+  headPivot.add(eyeShutter);
+  part(eyeShutter, bank.stalkerEyeLensGeo, glowMat, 0, 0, 0);
+  const turretIris = part(eyeShutter, bank.stalkerEyeRimGeo, primaryMat, 0, 0, 0.10, 0.48, 0.48, 0.45);
   turretIris.userData.tint = 0x80919c;
   part(headPivot, bank.cuff, primaryMat, 0, 0.34, 0, 0.47, 0.7, 0.47);
   for (let i = 0; i < 4; i++) {
@@ -1185,6 +1193,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
 
   return {
     kind: 'stalker',
+    eyeShutter,
     root,
     bodyPivot,
     headPivot,
@@ -1290,9 +1299,12 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   }
   const shutter = part(headPivot, bank.stalkerEyeRimGeo, secondaryMat, 0, 0.12, 0.53, 1.68, 1.01, 0.84);
   shutter.rotation.x = -0.14;
-  part(headPivot, bank.stalkerEyeLensGeo, glowMat, 0, 0.12, 0.54, 1.48, 0.83, 0.60);
+  const eyeShutter = new THREE.Group();
+  eyeShutter.position.set(0, 0.12, 0.54);
+  headPivot.add(eyeShutter);
+  part(eyeShutter, bank.stalkerEyeLensGeo, glowMat, 0, 0, 0, 1.48, 0.83, 0.60);
 
-  const iris = part(headPivot, bank.stalkerEyeRimGeo, primaryMat, 0, 0.12, 0.613, 0.43, 0.43, 0.38);
+  const iris = part(eyeShutter, bank.stalkerEyeRimGeo, primaryMat, 0, 0, 0.073, 0.43, 0.43, 0.38);
   iris.userData.tint = 0x627a7f;
 
   const buildPauldron = (side: number) => {
@@ -1355,6 +1367,7 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const rightLeg = buildLeg(-1);
   return {
     kind: 'warden',
+    eyeShutter,
     root,
     bodyPivot,
     headPivot,
@@ -1386,6 +1399,21 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
 
 const impactWhite = new THREE.Color(0xffffff);
 
+/** Integer avalanche hash, independent of pool order and simulation randomness. */
+export function enemyNoise(id: number): number {
+  let bits = Math.imul(id ^ (id >>> 16), 0x21f0aaad);
+  bits = Math.imul(bits ^ (bits >>> 15), 0x735a2d97);
+  return ((bits ^ (bits >>> 15)) >>> 0) / 4294967296;
+}
+
+export interface HitPose {
+  leanX: number;
+  leanZ: number;
+  squash: number;
+  offsetX: number;
+  offsetZ: number;
+}
+
 /**
  * Animates articulated joints, squash-and-stretch, elite color state, and hit-flash
  * with zero heap allocations.
@@ -1397,10 +1425,12 @@ export function animateEnemyRig(
   groundY: number,
   climax: number,
   crit: boolean,
+  hit?: HitPose,
+  motion = 1,
 ): void {
   const eliteScale = e.isElite && !e.isBoss ? 1.22 : 1.0;
-  rig.root.position.set(e.x, groundY, e.z);
-  rig.root.rotation.y = e.facingAngle;
+  rig.root.position.set(e.x + (hit?.offsetX ?? 0), groundY, e.z + (hit?.offsetZ ?? 0));
+  rig.root.rotation.set(hit?.leanZ ?? 0, e.facingAngle, -(hit?.leanX ?? 0), 'YXZ');
   rig.root.scale.setScalar(eliteScale);
 
   // Update Elite color & Hit-flash emissive pulse only when changed
@@ -1427,11 +1457,24 @@ export function animateEnemyRig(
     rig.lastFlash = flash;
   }
 
-  const phase = e.walkPhase || elapsed * 5.0 + e.id * 1.3;
+  const seed = enemyNoise(e.id);
+  const offset = seed * Math.PI * 2;
+  const rate = 0.86 + enemyNoise(~e.id) * 0.30;
+  const phase = e.walkPhase * rate + offset;
+  const localTime = elapsed * rate + offset;
   const speed = Math.sqrt(e.vx * e.vx + e.vz * e.vz);
-  const moveFactor = THREE.MathUtils.clamp(speed / 3.5, 0.2, 1.2);
+  const moveFactor = THREE.MathUtils.clamp(speed / 3.5, 0.2, 1.2) * motion;
   const tele = THREE.MathUtils.clamp(e.telegraphProgress, 0, 1);
   let poseHeight = 1;
+  if (rig.eyeShutter) {
+    // One jittered center per 5.25 s cell, giving 3.5–7.0 s between closures.
+    const clock = elapsed + 5.25 * seed;
+    const cycle = Math.floor(clock / 5.25);
+    const center = 1.75 + 1.75 * enemyNoise(e.id ^ Math.imul(cycle + 1, 0x9e3779b1));
+    const distance = Math.abs(clock - cycle * 5.25 - center);
+    const blink = tele <= 0.05 && impact === 0 ? 1 - THREE.MathUtils.smoothstep(distance, 0, 0.07) : 0;
+    rig.eyeShutter.scale.y = 1 - 0.88 * blink * motion;
+  }
 
   if (rig.glowMat && rig.kind !== 'stalker' && rig.kind !== 'warden') {
     rig.glowMat.emissiveIntensity = (rig.kind === 'keese' ? 2.2 : 0.4) + climax * 2.4;
@@ -1524,7 +1567,7 @@ export function animateEnemyRig(
     }
 
     case 'stalker': {
-      rig.bodyPivot.position.y = 0.72 + Math.sin(elapsed * 3.8 + e.id) * 0.05;
+      rig.bodyPivot.position.y = 0.72 + Math.sin(localTime * 3.8) * 0.05 * motion;
 
       // Rotate turret head directly toward laser telegraph target when locking on!
       if (rig.headPivot) {
@@ -1535,7 +1578,7 @@ export function animateEnemyRig(
           );
           rig.headPivot.rotation.y = targetWorldYaw - e.facingAngle;
         } else {
-          rig.headPivot.rotation.y = Math.sin(elapsed * 1.6 + e.id) * 0.35;
+          rig.headPivot.rotation.y = Math.sin(localTime * 1.6) * 0.35 * motion;
         }
       }
 
@@ -1575,11 +1618,11 @@ export function animateEnemyRig(
       const stomp = Math.abs(Math.cos(phase * 1.25)) * 0.10 * moveFactor;
       const slam = e.telegraphKind === 'slam' ? tele : 0;
       const volley = e.telegraphKind === 'volley' ? tele : 0;
-      rig.bodyPivot.position.y = 1.32 + stomp - 0.12 * slam;
+      rig.bodyPivot.position.y = 1.32 + stomp + Math.sin(localTime * 2.2) * 0.025 * motion - 0.12 * slam;
       rig.bodyPivot.rotation.x = -0.12 * slam;
       if (rig.headPivot) {
         rig.headPivot.rotation.x = -0.18 * slam + 0.09 * volley;
-        rig.headPivot.rotation.y = Math.sin(elapsed * 1.8) * (1 - tele) * 0.11;
+        rig.headPivot.rotation.y = Math.sin(localTime * 1.8) * (1 - tele) * 0.11 * motion;
       }
 
       if (rig.leftLeg && rig.rightLeg) {
@@ -1589,13 +1632,13 @@ export function animateEnemyRig(
 
       // Floating rune pauldrons bobbing independently
       if (rig.pauldronL && rig.pauldronR) {
-        const floatY = Math.sin(elapsed * 2.6) * 0.12;
+        const floatY = Math.sin(localTime * 2.6) * 0.12 * motion;
         rig.pauldronL.position.y = 1.58 + floatY + tele * 0.25;
         rig.pauldronR.position.y = 1.58 - floatY + tele * 0.25;
         rig.pauldronL.rotation.z = -0.18 + tele * 0.40;
         rig.pauldronR.rotation.z = 0.18 - tele * 0.40;
-        rig.pauldronL.rotation.y = Math.sin(elapsed * 1.4) * 0.15;
-        rig.pauldronR.rotation.y = -Math.sin(elapsed * 1.4) * 0.15;
+        rig.pauldronL.rotation.y = Math.sin(localTime * 1.4) * 0.15 * motion;
+        rig.pauldronR.rotation.y = -rig.pauldronL.rotation.y;
       }
 
       // Spinning Reactor Core chest
@@ -1643,8 +1686,7 @@ export function animateEnemyRig(
     }
   }
   // Ease past the resting height on release, then settle back into the gait.
-  const recoil = impact * impact * (2.4 * impact - 1.4);
-  const height = poseHeight * (1 - (e.isBoss ? 0.10 : 0.22) * recoil);
+  const height = poseHeight * (1 - (hit?.squash ?? 0));
   const width = 1 / Math.sqrt(height);
   rig.bodyPivot.scale.set(width, height, width);
 }

@@ -13,6 +13,9 @@ type PointerState = {
 const KNOB_TRAVEL_RATIO = 0.34;
 
 export class InputController {
+  private readonly events = new AbortController();
+  private readonly moveZone: HTMLElement | null;
+  private captureTarget: HTMLElement | null = null;
   private readonly keys = new Set<string>();
   private readonly pointer = new THREE.Vector2();
   private readonly keyVector = new THREE.Vector2();
@@ -46,19 +49,38 @@ export class InputController {
   };
 
   private readonly onStickDown = (event: PointerEvent) => {
-    if (!isPrimaryButton(event)) return;
+    if (!this.stick || !isPrimaryButton(event) || this.pointerState.active) return;
     event.preventDefault();
-    // A second finger on the stick never steals it from the first.
-    if (this.pointerState.active && this.pointerState.id !== event.pointerId) return;
+    const target = event.currentTarget as HTMLElement;
+    const floating = target === this.moveZone;
     const rect = this.stick.getBoundingClientRect();
+    // A thumb can land again during the return animation. Measure the visible
+    // center for direct drags and subtract its translation for floating drags.
+    const transform = getComputedStyle(this.stick).transform;
+    const offset = new DOMMatrixReadOnly(transform === 'none' ? undefined : transform);
+    this.stick.dataset.active = 'true';
     this.pointerState.active = true;
     this.pointerState.id = event.pointerId;
-    this.pointerState.centerX = rect.left + rect.width / 2;
-    this.pointerState.centerY = rect.top + rect.height / 2;
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    this.pointerState.centerX = floating ? event.clientX : centerX;
+    this.pointerState.centerY = floating ? event.clientY : centerY;
+    if (floating) {
+      const bounds = target.getBoundingClientRect();
+      const halfWidth = Math.min(rect.width, bounds.width) / 2;
+      const halfHeight = Math.min(rect.height, bounds.height) / 2;
+      const x = THREE.MathUtils.clamp(event.clientX, bounds.left + halfWidth, bounds.right - halfWidth);
+      const y = THREE.MathUtils.clamp(event.clientY, bounds.top + halfHeight, bounds.bottom - halfHeight);
+      this.stick.style.setProperty('--stick-float-x', (offset.m41 + x - centerX) + 'px');
+      this.stick.style.setProperty('--stick-float-y', (offset.m42 + y - centerY) + 'px');
+    } else {
+      this.stick.style.setProperty('--stick-float-x', offset.m41 + 'px');
+      this.stick.style.setProperty('--stick-float-y', offset.m42 + 'px');
+    }
     this.pointerState.radius = Math.max(1, rect.width * KNOB_TRAVEL_RATIO);
-    this.stick.dataset.active = 'true';
+    this.captureTarget = target;
     try {
-      this.stick.setPointerCapture(event.pointerId);
+      target.setPointerCapture(event.pointerId);
     } catch {
       // Synthetic test events do not always have a capturable pointer id.
     }
@@ -78,7 +100,7 @@ export class InputController {
   };
 
   private readonly onDashDown = (event: PointerEvent) => {
-    if (!isPrimaryButton(event)) return;
+    if (!this.dashButton || !isPrimaryButton(event) || this.dashPointerId !== null) return;
     event.preventDefault();
     this.dashPointerId = event.pointerId;
     try {
@@ -88,10 +110,13 @@ export class InputController {
       // Synthetic test events do not always have a capturable pointer id.
     }
     this.setDash(true);
+    if (event.pointerType === 'touch') {
+      try { navigator.vibrate?.(12); } catch { /* haptics are optional */ }
+    }
   };
 
   private readonly onDashUp = (event: PointerEvent) => {
-    if (this.dashPointerId !== null && event.pointerId !== this.dashPointerId) return;
+    if (event.pointerId !== this.dashPointerId) return;
     if (event.cancelable) event.preventDefault();
     this.dashPointerId = null;
     this.setDash(false);
@@ -100,7 +125,7 @@ export class InputController {
   private readonly onDashLeave = (event: PointerEvent) => {
     // With pointer capture active the press survives leaving the button; without it, release.
     if (this.dashPointerId !== event.pointerId) return;
-    if (this.dashButton.hasPointerCapture?.(event.pointerId)) return;
+    if (this.dashButton?.hasPointerCapture?.(event.pointerId)) return;
     this.dashPointerId = null;
     this.setDash(false);
   };
@@ -115,25 +140,35 @@ export class InputController {
   };
 
   constructor(
-    private readonly stick: HTMLElement,
-    private readonly knob: HTMLElement,
-    private readonly dashButton: HTMLElement,
+    private readonly stick: HTMLElement | null,
+    private readonly knob: HTMLElement | null,
+    private readonly dashButton: HTMLElement | null,
+    moveZone?: HTMLElement | null,
   ) {
-    window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
-    window.addEventListener('blur', this.onBlur);
-    this.stick.addEventListener('pointerdown', this.onStickDown);
-    this.stick.addEventListener('pointermove', this.onStickMove);
-    this.stick.addEventListener('pointerup', this.onStickUp);
-    this.stick.addEventListener('pointercancel', this.onStickUp);
-    this.stick.addEventListener('lostpointercapture', this.onStickUp);
-    this.stick.addEventListener('contextmenu', this.onContextMenu);
-    this.dashButton.addEventListener('pointerdown', this.onDashDown);
-    this.dashButton.addEventListener('pointerup', this.onDashUp);
-    this.dashButton.addEventListener('pointercancel', this.onDashUp);
-    this.dashButton.addEventListener('lostpointercapture', this.onDashUp);
-    this.dashButton.addEventListener('pointerleave', this.onDashLeave);
-    this.dashButton.addEventListener('contextmenu', this.onContextMenu);
+    this.moveZone = moveZone ?? stick?.parentElement?.querySelector<HTMLElement>('#touch-move-zone') ?? null;
+    const options = { signal: this.events.signal };
+    window.addEventListener('keydown', this.onKeyDown, options);
+    window.addEventListener('keyup', this.onKeyUp, options);
+    window.addEventListener('blur', this.onBlur, options);
+    window.addEventListener('orientationchange', this.onBlur, options);
+    screen.orientation?.addEventListener('change', this.onBlur, options);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.clearInputs();
+    }, options);
+    for (const surface of [stick, this.moveZone]) {
+      surface?.addEventListener('pointerdown', this.onStickDown, options);
+      surface?.addEventListener('pointermove', this.onStickMove, options);
+      surface?.addEventListener('pointerup', this.onStickUp, options);
+      surface?.addEventListener('pointercancel', this.onStickUp, options);
+      surface?.addEventListener('lostpointercapture', this.onStickUp, options);
+      surface?.addEventListener('contextmenu', this.onContextMenu, options);
+    }
+    dashButton?.addEventListener('pointerdown', this.onDashDown, options);
+    dashButton?.addEventListener('pointerup', this.onDashUp, options);
+    dashButton?.addEventListener('pointercancel', this.onDashUp, options);
+    dashButton?.addEventListener('lostpointercapture', this.onDashUp, options);
+    dashButton?.addEventListener('pointerleave', this.onDashLeave, options);
+    dashButton?.addEventListener('contextmenu', this.onContextMenu, options);
   }
 
   readMovement(target: THREE.Vector2): THREE.Vector2 {
@@ -154,29 +189,17 @@ export class InputController {
 
   clearInputs(): void {
     this.keys.clear();
+    if (this.dashPointerId !== null && this.dashButton?.hasPointerCapture(this.dashPointerId)) {
+      this.dashButton.releasePointerCapture(this.dashPointerId);
+    }
     this.dashPointerId = null;
     this.setDash(false);
     this.releaseStick();
   }
 
   dispose(): void {
-    window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
-    window.removeEventListener('blur', this.onBlur);
-    this.stick.removeEventListener('pointerdown', this.onStickDown);
-    this.stick.removeEventListener('pointermove', this.onStickMove);
-    this.stick.removeEventListener('pointerup', this.onStickUp);
-    this.stick.removeEventListener('pointercancel', this.onStickUp);
-    this.stick.removeEventListener('lostpointercapture', this.onStickUp);
-    this.stick.removeEventListener('contextmenu', this.onContextMenu);
-    this.dashButton.removeEventListener('pointerdown', this.onDashDown);
-    this.dashButton.removeEventListener('pointerup', this.onDashUp);
-    this.dashButton.removeEventListener('pointercancel', this.onDashUp);
-    this.dashButton.removeEventListener('lostpointercapture', this.onDashUp);
-    this.dashButton.removeEventListener('pointerleave', this.onDashLeave);
-    this.dashButton.removeEventListener('contextmenu', this.onContextMenu);
-    delete this.stick.dataset.active;
-    delete this.dashButton.dataset.pressed;
+    this.events.abort();
+    this.clearInputs();
   }
 
   private updatePointer(clientX: number, clientY: number): void {
@@ -188,21 +211,32 @@ export class InputController {
   }
 
   private releaseStick(): void {
+    const id = this.pointerState.id;
+    if (id !== null && this.captureTarget?.hasPointerCapture(id)) this.captureTarget.releasePointerCapture(id);
+    this.captureTarget = null;
     this.pointerState.active = false;
     this.pointerState.id = null;
     this.pointer.set(0, 0);
-    delete this.stick.dataset.active;
+    if (this.stick) {
+      delete this.stick.dataset.active;
+      this.stick.style.setProperty('--stick-float-x', '0px');
+      this.stick.style.setProperty('--stick-float-y', '0px');
+    }
     this.updateKnob();
   }
 
   private setDash(down: boolean): void {
     // Keyboard dash keeps working while a touch press is released, and vice versa.
     this.dashDown = down || this.keys.has('Space') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    if (!this.dashButton) return;
     if (down) this.dashButton.dataset.pressed = 'true';
     else delete this.dashButton.dataset.pressed;
   }
 
   private updateKnob(): void {
+    this.stick?.style.setProperty('--stick-mag', this.pointer.length().toFixed(3));
+    this.stick?.style.setProperty('--stick-angle', THREE.MathUtils.radToDeg(this.pointer.angle()) + 'deg');
+    if (!this.knob) return;
     const travel = this.pointerState.radius;
     const x = (this.pointer.x * travel).toFixed(1);
     const y = (this.pointer.y * travel).toFixed(1);

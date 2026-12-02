@@ -159,12 +159,20 @@ export class SoundEngine {
 
   private readonly gestureEvents = ['pointerdown', 'keydown', 'touchend', 'mousedown'] as const;
 
+  private readonly handleVisibilityChange = (): void => {
+    const ctx = this.graph?.ctx;
+    if (!ctx || ctx.state === 'closed') return;
+    if (document.hidden) void ctx.suspend().catch(() => {});
+    else if (this.unlocked && !this.muted) void ctx.resume().catch(() => {});
+  };
+
   constructor() {
     try {
       this.muted = window.localStorage.getItem(STORAGE_KEY) === '1';
     } catch {
       this.muted = false;
     }
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     for (const type of this.gestureEvents) {
       window.addEventListener(type, this.onGesture, { capture: true, passive: true });
     }
@@ -176,7 +184,7 @@ export class SoundEngine {
 
   /** Create / resume the AudioContext. Safe to call repeatedly; must run inside a user gesture the first time. */
   unlock(): void {
-    if (this.disposed) return;
+    if (this.disposed || document.hidden) return;
     if (!this.graph) {
       const w = window as unknown as { AudioContext?: AudioCtor; webkitAudioContext?: AudioCtor };
       const Ctor = w.AudioContext ?? w.webkitAudioContext;
@@ -243,7 +251,10 @@ export class SoundEngine {
     const now = g.ctx.currentTime;
     g.master.gain.cancelScheduledValues(now);
     g.master.gain.setTargetAtTime(muted ? 0 : MASTER_VOLUME, now, 0.06);
-    if (!muted) this.nextStepTime = 0; // resync scheduler
+    if (!muted) {
+      this.nextStepTime = 0;
+      this.handleVisibilityChange();
+    }
   }
 
   /** Per-frame: drives adaptive music, ducking and low-health heartbeat. */
@@ -417,6 +428,7 @@ export class SoundEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.removeGestureListeners();
     const g = this.graph;
     this.graph = null;

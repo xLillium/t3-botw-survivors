@@ -128,10 +128,10 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
       widthProfile: (t) => (0.8 + 0.2 * smoothstep(0, 0.2, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.9)), 1.05),
       thicknessProfile: (t) => (0.82 + 0.18 * smoothstep(0, 0.15, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.5)), 0.9),
       // Warm-ochre roots fading into sunlit honey-gold tips.
-      rootColor: dark ? '#86591A' : '#9C6A22',
-      midColor: dark ? '#D8B57C' : '#F7E2B4',
-      tipColor: dark ? '#F4D9A2' : '#FFF9E4',
-      strands: opts?.strands ?? 1,
+      rootColor: dark ? '#7A4E16' : '#93601E',
+      midColor: dark ? '#D2AE72' : '#F5DDAA',
+      tipColor: dark ? '#F4D9A2' : '#FFF6DC',
+      strands: opts?.strands ?? 1.4,
     });
     const mesh = new THREE.Mesh(geo, dark ? mats.hairDarkMat : mats.hairMat);
     mesh.castShadow = true;
@@ -359,6 +359,53 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
       0.022,
       [side * 0.95, 0.0, 0.3],
       { dark: true, segments: 12 },
+    );
+  }
+
+  // 3b. Delicate tapered flyaway strands that break the outer silhouette at the temples, cheeks
+  // and crown (close-up detail; same hair materials, so they batch into the existing draws).
+  for (const side of [-1, 1] as const) {
+    // Temple flyaway arcing out past the side lock.
+    addLock(
+      hairGroup,
+      [
+        [side * 0.08, 0.158, 0.04],
+        [side * 0.104, 0.122, 0.05],
+        [side * 0.118, 0.082, 0.046],
+        [side * 0.12, 0.05, 0.038],
+      ],
+      0.013,
+      0.007,
+      [side * 0.85, 0.1, 0.5],
+      { outline: false, segments: 10, strands: 0 },
+    );
+    // Fine cheek wisp curling in along the jaw in front of the side lock.
+    addLock(
+      hairGroup,
+      [
+        [side * 0.086, 0.1, 0.066],
+        [side * 0.096, 0.05, 0.072],
+        [side * 0.09, 0.0, 0.07],
+        [side * 0.08, -0.034, 0.072],
+      ],
+      0.011,
+      0.006,
+      [side * 0.6, 0.0, 0.8],
+      { dark: true, outline: false, segments: 10, strands: 0 },
+    );
+    // Crown flyaway lifting off the swept side layer.
+    addLock(
+      hairGroup,
+      [
+        [side * 0.046, 0.196, -0.012],
+        [side * 0.07, 0.204, -0.03],
+        [side * 0.09, 0.19, -0.048],
+        [side * 0.104, 0.158, -0.058],
+      ],
+      0.012,
+      0.007,
+      [side * 0.5, 0.8, -0.3],
+      { outline: false, segments: 10, strands: 0 },
     );
   }
 

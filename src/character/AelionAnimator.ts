@@ -25,6 +25,11 @@ export interface HeroMotionInput {
   windGust?: number;
   threatBearing?: number | null;
   threatUrgency?: number;
+  /**
+   * Hero Studio only (0..1): bust-portrait action stance layered over the idle clip — torso in a
+   * heroic 3/4 twist with the glowing Relic Blade carried diagonally up through the frame.
+   */
+  portraitPose?: number;
 }
 
 export type ShowcaseClipId =
@@ -69,6 +74,15 @@ interface HeroPose {
   shinR: Vec3Triple;
   footR: Vec3Triple;
 }
+
+/** Bust portrait stance targets (radians, bone-local XYZ Euler). */
+const PORTRAIT = {
+  chestYaw: 0.42,
+  headYaw: -0.34,
+  uaR: [-0.3, 0.3, -0.55] as const,
+  faR: [-0.8, 0.0, 0.0] as const,
+  hR: [-0.6, 0.5, -0.6] as const,
+} as const;
 
 function zero3(): Vec3Triple {
   return { x: 0, y: 0, z: 0 };
@@ -507,11 +521,18 @@ export class AelionAnimator {
   private castFlashIntensity = 0;
   private castFlashDuration = 0;
   private castFlashTime = 0;
+  private portraitWeight = 0;
+  private snapNextPose = false;
 
   constructor(private readonly rig: AelionRig) {
     // Initialize pose cleanly at standing idle
     this.evaluateIdle(this.currentPose, 0);
     this.applyPoseToBones(this.currentPose);
+  }
+
+  /** Jump straight to the next target pose (no easing) — used when a camera preset snaps. */
+  snapPose(): void {
+    this.snapNextPose = true;
   }
 
   setSeed(seed: number): void {
@@ -660,6 +681,7 @@ export class AelionAnimator {
 
     resetPose(this.targetPose);
 
+    this.portraitWeight = input.forcedClip === 'idle' ? clamp(input.portraitPose ?? 0, 0, 1) : 0;
     if (input.forcedClip) {
       const t = input.forcedClipTime ?? elapsed;
       const previousTime = this.lastClip === input.forcedClip && t >= this.lastClipTime
@@ -786,7 +808,8 @@ export class AelionAnimator {
 
     this.updateThreatGlance(safeDt, input);
     // Smoothly damp current pose toward target pose (zero mechanical snapping!)
-    const alpha = 1 - Math.exp(-blendRate * safeDt);
+    const alpha = this.snapNextPose ? 1 : 1 - Math.exp(-blendRate * safeDt);
+    this.snapNextPose = false;
     lerp3(this.currentPose.scale, this.targetPose.scale, alpha);
     lerp3(this.currentPose.pelvisPos, this.targetPose.pelvisPos, alpha);
     lerp3(this.currentPose.pelvisRot, this.targetPose.pelvisRot, alpha);
@@ -893,7 +916,12 @@ export class AelionAnimator {
       case 'idle':
         this.rig.setSwordDrawn(true);
         this.evaluateIdle(this.targetPose, t);
-        return this.clip('cheerful', 0, false, 0.1, 12, 0);
+        if (this.portraitWeight > 0) {
+          this.layerPortraitStance(this.targetPose, t, this.portraitWeight);
+          return this.clip('determined', 0.5 * this.portraitWeight, false, 0.25, 12, 0);
+        }
+        // Studio idle wears the focused, resolute hero look (gameplay idle stays cheerful).
+        return this.clip('determined', 0, false, 0.1, 12, 0);
       case 'walk':
         this.rig.setSwordDrawn(true);
         this.evaluateLocomotion(this.targetPose, t * 6.4, 0.22, 0, previousTime * 6.4);
@@ -1052,6 +1080,30 @@ export class AelionAnimator {
     p.shinR.x = 0.3;
     p.footR.x = -0.2;
     p.footR.z = 0.06;
+  }
+
+  /**
+   * Bust-portrait action stance (Hero Studio only): chest twisted into a heroic 3/4 so the sword
+   * shoulder leads, guard arm cocked, and the Relic Blade carried up across the foreground on a
+   * crisp diagonal while the head turns back to the lens with a level, determined gaze.
+   */
+  private layerPortraitStance(p: HeroPose, t: number, w: number): void {
+    const breath = Math.sin(t * 2.15);
+    const mix = (v: Vec3Triple, x: number, y: number, z: number): void => {
+      v.x += (x - v.x) * w;
+      v.y += (y - v.y) * w;
+      v.z += (z - v.z) * w;
+    };
+    mix(p.spineLower, 0.04 + breath * 0.012, 0.2, -0.03);
+    mix(p.spineUpper, -0.06 + breath * 0.02, PORTRAIT.chestYaw, -0.06);
+    mix(p.neck, -0.02, -0.12, 0.0);
+    mix(p.head, 0.06 + Math.sin(t * 0.72) * 0.015, PORTRAIT.headYaw, 0.08);
+    mix(p.upperArmR, PORTRAIT.uaR[0] - breath * 0.015, PORTRAIT.uaR[1], PORTRAIT.uaR[2]);
+    mix(p.forearmR, PORTRAIT.faR[0], PORTRAIT.faR[1], PORTRAIT.faR[2]);
+    mix(p.handR, PORTRAIT.hR[0], PORTRAIT.hR[1], PORTRAIT.hR[2]);
+    mix(p.upperArmL, -0.12 + breath * 0.02, 0.0, 0.34);
+    mix(p.forearmL, -1.25, -0.3, 0.0);
+    mix(p.handL, 0.2, 0.0, -0.1);
   }
 
   private evaluateLocomotion(

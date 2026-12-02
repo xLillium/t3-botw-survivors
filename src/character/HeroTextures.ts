@@ -95,7 +95,9 @@ function wovenCerulean(ctx: CanvasRenderingContext2D): void {
  * x = 0 / 512, the wearer's left toward +x); y runs from the collar (0) to the hem.
  */
 function paintTensionFolds(ctx: CanvasRenderingContext2D): void {
-  const fold = (x0: number, y0: number, x1: number, y1: number, w: number, depth: number): void => {
+  const fold = (x0: number, y0: number, x1: number, y1: number, w: number, depthIn: number): void => {
+    // Deeper sculpted valleys under the cross-straps and sleeves.
+    const depth = Math.min(0.5, depthIn * 1.4);
     const len = Math.hypot(x1 - x0, y1 - y0);
     const nx = -(y1 - y0) / len, ny = (x1 - x0) / len;
     for (const dx of [-512, 0, 512]) {
@@ -151,7 +153,7 @@ export function createTunicTexture(): THREE.CanvasTexture {
       const w = 18 + foldRandom() * 22;
       const fold = ctx.createLinearGradient(x, 0, x + w, 0);
       fold.addColorStop(0, 'rgba(9,48,88,0)');
-      fold.addColorStop(0.5, `rgba(9,48,88,${(0.05 + foldRandom() * 0.07).toFixed(3)})`);
+      fold.addColorStop(0.5, `rgba(9,48,88,${(0.07 + foldRandom() * 0.09).toFixed(3)})`);
       fold.addColorStop(1, 'rgba(9,48,88,0)');
       ctx.fillStyle = fold;
       ctx.fillRect(x, 140 + foldRandom() * 60, w, 372);
@@ -195,15 +197,35 @@ export function createTunicTexture(): THREE.CanvasTexture {
 }
 
 function paintLeather(ctx: CanvasRenderingContext2D, base: string, highlight: string): void {
+  // Matte, worn hide: a gentle broad wash (no glossy band), mottled scuffs, pores and grain.
   const wash = ctx.createLinearGradient(0, 0, 0, 256);
   wash.addColorStop(0, base);
-  wash.addColorStop(0.13, highlight);
-  wash.addColorStop(0.52, base);
+  wash.addColorStop(0.2, highlight);
+  wash.addColorStop(0.42, base);
   wash.addColorStop(0.92, '#453225');
   wash.addColorStop(1, base);
   ctx.fillStyle = wash;
   ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = base;
+  ctx.globalAlpha = 0.45;
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.globalAlpha = 1;
   const random = createSeededRandom(1277);
+  // Mottled worn patches: soft darker blooms and pale scuffed tops.
+  for (let i = 0; i < 60; i++) {
+    const x = random() * 256, y = random() * 256, r = 6 + random() * 22;
+    const blot = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const dark = i % 3 !== 0;
+    blot.addColorStop(0, dark ? 'rgba(40,24,16,0.16)' : 'rgba(226,190,146,0.12)');
+    blot.addColorStop(1, 'rgba(40,24,16,0)');
+    ctx.fillStyle = blot;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // Pores.
+  for (let i = 0; i < 1800; i++) {
+    ctx.fillStyle = i % 4 ? 'rgba(34,20,14,0.2)' : 'rgba(240,206,160,0.16)';
+    ctx.fillRect(random() * 256, random() * 256, 1, 1);
+  }
   for (let i = 0; i < 1450; i++) {
     const x = random() * 256, y = random() * 256;
     const length = 1 + random() ** 3 * 13;
@@ -429,7 +451,7 @@ export function createTrousersTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-const irisPalette = { ring: '#04121F', upper: '#0A3D66', mid: '#1588CE', lower: '#3FE0FF', pupil: '#050B12' };
+const irisPalette = { ring: '#06182A', upper: '#0B3F6E', mid: '#1796DA', lower: '#3FF0E6', pupil: '#061019' };
 
 export function createIrisTexture(): THREE.CanvasTexture {
   return paintedTexture(256, ctx => {
@@ -472,9 +494,11 @@ export function createIrisTexture(): THREE.CanvasTexture {
     ctx.fill();
     // Upper-lid cast shadow: a soft dark cap across the top third.
     const lidShadow = ctx.createLinearGradient(0, -128, 0, -10);
-    lidShadow.addColorStop(0, 'rgba(2,14,28,.92)');
-    lidShadow.addColorStop(0.55, 'rgba(2,20,38,.55)');
-    lidShadow.addColorStop(1, 'rgba(2,20,38,0)');
+    // A crisp cel band under the lid with a short soft tail (reads at portrait scale).
+    lidShadow.addColorStop(0, 'rgba(3,16,32,.94)');
+    lidShadow.addColorStop(0.42, 'rgba(3,18,36,.82)');
+    lidShadow.addColorStop(0.5, 'rgba(3,22,40,.3)');
+    lidShadow.addColorStop(1, 'rgba(3,22,40,0)');
     ctx.save();
     ctx.beginPath();
     ctx.arc(0, 0, 112, 0, Math.PI * 2);
@@ -490,8 +514,14 @@ export function createIrisTexture(): THREE.CanvasTexture {
     disc(0, -8, 86, innerShadow);
     disc(0, -8, 44, irisPalette.pupil);
     // Crisp dual catchlights: big sun key upper-left, small sky bounce lower-right.
-    disc(-30, -44, 19, '#FFFFFF');
-    disc(-12, -56, 6, 'rgba(255,255,255,.85)');
+    // Turquoise sparkle ring around the pupil.
+    ctx.strokeStyle = 'rgba(110,250,236,.55)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, -8, 56, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+    disc(-30, -44, 20, '#FFFFFF');
+    disc(-10, -58, 6.5, '#FFFFFF');
     disc(38, 40, 8, '#E9FDFF');
   });
 }

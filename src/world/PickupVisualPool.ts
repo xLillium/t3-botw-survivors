@@ -1,3 +1,4 @@
+import { commitInstances, preparePoolBuffers, uploadPrefix, withPoolWarmup } from '../vfx/VfxGeometryAndShaders';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getTerrainHeight, type GameplayEvent, type PickupKind, type PickupSnapshot } from '../types/contracts';
@@ -67,9 +68,7 @@ class PickupParts {
   submit(count: number) {
     for (let i = 0; i < this.parts.length; i++) {
       const mesh = this.parts[i].batch;
-      mesh.count = count;
-      mesh.visible = count > 0;
-      mesh.instanceMatrix.needsUpdate = count > 0;
+      commitInstances(mesh, count);
     }
   }
 
@@ -213,8 +212,8 @@ export class PickupVisualPool {
     this.heartRubyMesh.castShadow = true;
     this.heartRubyMesh.frustumCulled = false;
     this.heartGoldMesh.frustumCulled = false;
-    this.hideAllInstances(this.heartRubyMesh, MAX_HEARTS);
-    this.hideAllInstances(this.heartGoldMesh, MAX_HEARTS);
+    this.heartRubyMesh.count = 0;
+    this.heartGoldMesh.count = 0;
     this.root.add(this.heartRubyMesh, this.heartGoldMesh);
 
     // 3. Soft Jewel Ground Glow Halos (1 single draw call across all pickups)
@@ -235,7 +234,7 @@ export class PickupVisualPool {
     this.groundHaloMesh.frustumCulled = false;
     this.groundHaloMesh.renderOrder = 2;
     this.groundHaloMesh.setColorAt(0, this.tmpColor);
-    this.hideAllInstances(this.groundHaloMesh, MAX_GROUND_HALOS);
+    this.groundHaloMesh.count = 0;
     this.root.add(this.groundHaloMesh);
 
     // 4. Ancient Magnet Orb & Ornate Relic Chest Shared Geometries
@@ -292,6 +291,11 @@ export class PickupVisualPool {
     this.magnet.group.add(magnetRays);
     this.magnetParts = new PickupParts(this.magnet.group, this.root);
     this.chestParts = new PickupParts(this.chest.group, this.root);
+    preparePoolBuffers(this.root);
+  }
+
+  public withWarmup(draw: () => void): void {
+    withPoolWarmup(this.root, draw);
   }
 
   private createCollectBatch(geometry: THREE.BufferGeometry): CollectBatch {
@@ -328,10 +332,12 @@ export class PickupVisualPool {
     this.lastEvents = undefined;
     this.popCursor = 0;
     for (const pop of this.pops) pop.active = false;
-    this.collectHearts.mesh.visible = this.collectJewels.mesh.visible = false;
-    this.collectHearts.mesh.count = this.collectJewels.mesh.count = 0;
-    this.shardMesh.count = 0;
-    this.heartGoldMesh.count = this.heartRubyMesh.count = this.groundHaloMesh.count = 0;
+    this.submitCollectBatch(this.collectJewels, 0);
+    this.submitCollectBatch(this.collectHearts, 0);
+    commitInstances(this.shardMesh, 0);
+    commitInstances(this.heartRubyMesh, 0);
+    commitInstances(this.heartGoldMesh, 0);
+    commitInstances(this.groundHaloMesh, 0);
     this.chestParts.submit(0);
     this.magnetParts.submit(0);
   }
@@ -393,13 +399,9 @@ export class PickupVisualPool {
     this.submitCollectBatch(this.collectHearts);
   }
 
-  private submitCollectBatch({ mesh, alpha }: CollectBatch): void {
-    mesh.visible = mesh.count > 0;
-    if (mesh.visible) {
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.instanceColor!.needsUpdate = true;
-      alpha.needsUpdate = true;
-    }
+  private submitCollectBatch({ mesh, alpha }: CollectBatch, count = mesh.count): void {
+    commitInstances(mesh, count);
+    uploadPrefix(alpha, count);
   }
 
   public update(
@@ -431,13 +433,13 @@ export class PickupVisualPool {
               : p.kind === 'heart'
                 ? 1.35
                 : 0.95;
-        this.dummyObj.position.set(p.x, groundY + 0.03, p.z);
-        this.dummyObj.rotation.set(0, 0, 0);
-        this.dummyObj.scale.setScalar(haloScale * spawnPop);
-        this.dummyObj.updateMatrix();
-        this.groundHaloMesh.setMatrixAt(haloIdx, this.dummyObj.matrix);
-        this.tmpColor.copy(this.haloPalette[p.kind]);
-        this.groundHaloMesh.setColorAt(haloIdx, this.tmpColor);
+        // Halos are always axis-aligned. Only scale and translation can change.
+        const m = this.groundHaloMesh.instanceMatrix.array, j = haloIdx * 16;
+        m[j] = m[j + 5] = m[j + 10] = haloScale * spawnPop;
+        m[j + 12] = p.x;
+        m[j + 13] = groundY + 0.03;
+        m[j + 14] = p.z;
+        this.groundHaloMesh.setColorAt(haloIdx, this.haloPalette[p.kind]);
         haloIdx++;
       }
 
@@ -492,24 +494,10 @@ export class PickupVisualPool {
     }
 
     // Submit only active instances to the GPU (zero wasted shadow/main draw triangles!)
-    this.shardMesh.count = shardCount;
-    this.heartRubyMesh.count = heartIdx;
-    this.heartGoldMesh.count = heartIdx;
-    this.groundHaloMesh.count = haloIdx;
-
-    if (shardCount > 0) {
-      this.shardMesh.instanceMatrix.needsUpdate = true;
-      this.shardMesh.instanceColor!.needsUpdate = true;
-    }
-    if (heartIdx > 0) {
-      this.heartRubyMesh.instanceMatrix.needsUpdate = true;
-      this.heartGoldMesh.instanceMatrix.needsUpdate = true;
-    }
-    if (haloIdx > 0) {
-      this.groundHaloMesh.instanceMatrix.needsUpdate = true;
-      if (this.groundHaloMesh.instanceColor) this.groundHaloMesh.instanceColor.needsUpdate = true;
-    }
-
+    commitInstances(this.shardMesh, shardCount);
+    commitInstances(this.heartRubyMesh, heartIdx);
+    commitInstances(this.heartGoldMesh, heartIdx);
+    commitInstances(this.groundHaloMesh, haloIdx);
     this.magnetParts.submit(magnetIdx);
     this.chestParts.submit(chestIdx);
   }
@@ -549,16 +537,6 @@ export class PickupVisualPool {
   private trackTex<T extends THREE.Texture>(tex: T): T {
     this.ownedTextures.push(tex);
     return tex;
-  }
-
-  private hideAllInstances(mesh: THREE.InstancedMesh, count: number): void {
-    this.dummyObj.position.set(0, -30, 0);
-    this.dummyObj.scale.set(0, 0, 0);
-    this.dummyObj.updateMatrix();
-    for (let i = 0; i < count; i++) {
-      mesh.setMatrixAt(i, this.dummyObj.matrix);
-    }
-    mesh.instanceMatrix.needsUpdate = true;
   }
 
   private createFacetedRupeeGeometry(): THREE.BufferGeometry {

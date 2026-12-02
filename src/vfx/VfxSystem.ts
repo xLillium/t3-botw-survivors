@@ -17,6 +17,10 @@ import { fadeNearLens, makeDepthUniforms, type DepthSharedUniforms } from './Dep
 import { DamageNumbers } from './DamageNumbers';
 import {
   addInstanceAttributes,
+  commitInstances,
+  preparePoolBuffers,
+  uploadPrefix,
+  withPoolWarmup,
   createBillboardQuadGeometry,
   createBoomerangBladeGeometry,
   createCeramicShardGeometry,
@@ -229,24 +233,34 @@ function trackedKind(kind: ProjectileKind): number {
   }
 }
 
-/** Hides an InstancedMesh when idle (0 draw calls) and flags uploads otherwise. */
-function commitInstances(mesh: THREE.InstancedMesh, count: number): void {
-  mesh.count = count;
-  mesh.visible = count > 0;
-  if (count > 0) {
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }
-}
-
-function flagAttr(geo: THREE.BufferGeometry, name: string): void {
+function flagAttr(geo: THREE.BufferGeometry, name: string, count: number): void {
   const a = geo.getAttribute(name) as THREE.BufferAttribute;
-  a.needsUpdate = true;
+  uploadPrefix(a, count);
 }
 
 // ============================================================================
 // Pooled slot types
 // ============================================================================
+
+/** Enumerate live particle slots in their original (blend-order) index order. */
+class ActiveSlots {
+  private readonly words: Uint32Array;
+
+  constructor(capacity: number) {
+    this.words = new Uint32Array(Math.ceil(capacity / 32));
+  }
+
+  add(slot: number): void { this.words[slot >>> 5] |= 1 << (slot & 31); }
+  remove(slot: number): void { this.words[slot >>> 5] &= ~(1 << (slot & 31)); }
+  clear(): void { this.words.fill(0); }
+
+  next(start: number): number {
+    let word = start >>> 5;
+    let bits = this.words[word] & (-1 << (start & 31));
+    while (!bits && ++word < this.words.length) bits = this.words[word];
+    return bits ? word * 32 + 31 - Math.clz32(bits & -bits) : -1;
+  }
+}
 
 interface SlashProjectileSlot {
   group: THREE.Group;
@@ -317,7 +331,6 @@ interface TransientRibbonSlot {
 }
 
 interface SparkParticle {
-  active: boolean;
   age: number;
   duration: number;
   x: number;
@@ -333,7 +346,6 @@ interface SparkParticle {
 }
 
 interface PotShardParticle {
-  active: boolean;
   age: number;
   duration: number;
   x: number;
@@ -365,7 +377,6 @@ interface FlashLightSlot {
 // ============================================================================
 
 interface Glint {
-  active: boolean;
   age: number;
   duration: number;
   x: number;
@@ -397,6 +408,7 @@ class GlintBatch {
   private readonly geometry: THREE.InstancedBufferGeometry;
   private readonly material: THREE.ShaderMaterial;
   private readonly items: Glint[] = [];
+  private readonly active = new ActiveSlots(MAX_GLINTS);
   private cursor = 0;
 
   constructor(parent: THREE.Object3D, textures: ProceduralVfxTextures, depth: DepthSharedUniforms) {
@@ -410,7 +422,7 @@ class GlintBatch {
     parent.add(this.mesh);
     for (let i = 0; i < MAX_GLINTS; i++) {
       this.items.push({
-        active: false, age: 0, duration: 0.2, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+        age: 0, duration: 0.2, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
         drag: 0, gravity: 0, size0: 0.5, size1: 0.5, rot: 0, spin: 0, shape: 0,
         r: 1, g: 1, b: 1, alpha: 1, follow: false, orbitRadius: 0, orbitPhase: 0, orbitSpeed: 0,
       });
@@ -429,8 +441,8 @@ class GlintBatch {
     intensity: number,
   ): Glint {
     const g = this.items[this.cursor];
+    this.active.add(this.cursor);
     this.cursor = (this.cursor + 1) % MAX_GLINTS;
-    g.active = true;
     g.age = 0;
     g.duration = Math.max(0.02, duration);
     g.x = x;
@@ -461,12 +473,11 @@ class GlintBatch {
     const prm = (this.geometry.getAttribute('iGlint') as THREE.InstancedBufferAttribute).array as Float32Array;
     const col = (this.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).array as Float32Array;
     let n = 0;
-    for (let i = 0; i < MAX_GLINTS; i++) {
+    for (let i = this.active.next(0); i >= 0; i = this.active.next(i + 1)) {
       const g = this.items[i];
-      if (!g.active) continue;
       g.age += dt;
       if (g.age >= g.duration) {
-        g.active = false;
+        this.active.remove(i);
         continue;
       }
       if (g.age < 0) continue; // delayed spawn
@@ -511,9 +522,9 @@ class GlintBatch {
     this.geometry.instanceCount = n;
     this.mesh.visible = n > 0;
     if (n > 0) {
-      flagAttr(this.geometry, 'iPos');
-      flagAttr(this.geometry, 'iGlint');
-      flagAttr(this.geometry, 'iColor');
+      flagAttr(this.geometry, 'iPos', n);
+      flagAttr(this.geometry, 'iGlint', n);
+      flagAttr(this.geometry, 'iColor', n);
     }
   }
 
@@ -523,7 +534,7 @@ class GlintBatch {
 
   reset(): void {
     this.cursor = 0;
-    for (let i = 0; i < MAX_GLINTS; i++) this.items[i].active = false;
+    this.active.clear();
     this.geometry.instanceCount = 0;
     this.mesh.visible = false;
   }
@@ -535,7 +546,6 @@ class GlintBatch {
 }
 
 interface Puff {
-  active: boolean;
   age: number;
   delay: number;
   duration: number;
@@ -563,6 +573,7 @@ class SmokeBatch {
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.ShaderMaterial;
   private readonly items: Puff[] = [];
+  private readonly active = new ActiveSlots(MAX_SMOKE_PUFFS);
   private cursor = 0;
 
   constructor(parent: THREE.Object3D, textures: ProceduralVfxTextures, depth: DepthSharedUniforms) {
@@ -579,7 +590,7 @@ class SmokeBatch {
     parent.add(this.mesh);
     for (let i = 0; i < MAX_SMOKE_PUFFS; i++) {
       this.items.push({
-        active: false, age: 0, delay: 0, duration: 0.5, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+        age: 0, delay: 0, duration: 0.5, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
         drag: 2.8, s0: 0.5, s1: 1.4, rx: 0, ry: 0, seed: 0, style: 0,
         core: new THREE.Color(), mid: new THREE.Color(), dark: new THREE.Color(),
       });
@@ -604,8 +615,8 @@ class SmokeBatch {
     rng: () => number,
   ): Puff {
     const p = this.items[this.cursor];
+    this.active.add(this.cursor);
     this.cursor = (this.cursor + 1) % MAX_SMOKE_PUFFS;
-    p.active = true;
     p.age = 0;
     p.delay = delay;
     p.duration = Math.max(0.05, duration);
@@ -634,14 +645,13 @@ class SmokeBatch {
     const mi = (this.geometry.getAttribute('iMid') as THREE.InstancedBufferAttribute).array as Float32Array;
     const da = (this.geometry.getAttribute('iDark') as THREE.InstancedBufferAttribute).array as Float32Array;
     let n = 0;
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i++) {
+    for (let i = this.active.next(0); i >= 0; i = this.active.next(i + 1)) {
       const p = this.items[i];
-      if (!p.active) continue;
       p.age += dt;
       if (p.age < p.delay) continue;
       const a = p.age - p.delay;
       if (a >= p.duration) {
-        p.active = false;
+        this.active.remove(i);
         continue;
       }
       const t = a / p.duration;
@@ -676,16 +686,16 @@ class SmokeBatch {
     }
     commitInstances(this.mesh, n);
     if (n > 0) {
-      flagAttr(this.geometry, 'iSmoke');
-      flagAttr(this.geometry, 'iCore');
-      flagAttr(this.geometry, 'iMid');
-      flagAttr(this.geometry, 'iDark');
+      flagAttr(this.geometry, 'iSmoke', n);
+      flagAttr(this.geometry, 'iCore', n);
+      flagAttr(this.geometry, 'iMid', n);
+      flagAttr(this.geometry, 'iDark', n);
     }
   }
 
   reset(): void {
     this.cursor = 0;
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.items[i].active = false;
+    this.active.clear();
     commitInstances(this.mesh, 0);
   }
 
@@ -697,7 +707,6 @@ class SmokeBatch {
 }
 
 interface Ring {
-  active: boolean;
   age: number;
   duration: number;
   x: number;
@@ -725,6 +734,7 @@ class RingBatch {
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.ShaderMaterial;
   private readonly items: Ring[] = [];
+  private readonly active = new ActiveSlots(MAX_SHOCK_RINGS);
   private cursor = 0;
 
   constructor(parent: THREE.Object3D) {
@@ -741,7 +751,7 @@ class RingBatch {
     parent.add(this.mesh);
     for (let i = 0; i < MAX_SHOCK_RINGS; i++) {
       this.items.push({
-        active: false, age: 0, duration: 0.4, x: 0, y: 0, z: 0, startR: 0.4, endR: 3,
+        age: 0, duration: 0.4, x: 0, y: 0, z: 0, startR: 0.4, endR: 3,
         follow: false, yOffset: 0.04, rise: 0, style: 0, intensity: 1, alpha: 1, rotY: 0, spin: 2.5,
         color: new THREE.Color(), tiltX: 0, tiltZ: 0,
       });
@@ -764,8 +774,8 @@ class RingBatch {
     rotY: number,
   ): Ring {
     const r = this.items[this.cursor];
+    this.active.add(this.cursor);
     this.cursor = (this.cursor + 1) % MAX_SHOCK_RINGS;
-    r.active = true;
     r.age = -Math.max(0, delay);
     r.duration = Math.max(0.05, duration);
     r.x = x;
@@ -790,12 +800,11 @@ class RingBatch {
     const rp = (this.geometry.getAttribute('iRing') as THREE.InstancedBufferAttribute).array as Float32Array;
     const rc = (this.geometry.getAttribute('iRingColor') as THREE.InstancedBufferAttribute).array as Float32Array;
     let n = 0;
-    for (let i = 0; i < MAX_SHOCK_RINGS; i++) {
+    for (let i = this.active.next(0); i >= 0; i = this.active.next(i + 1)) {
       const r = this.items[i];
-      if (!r.active) continue;
       r.age += dt;
       if (r.age >= r.duration) {
-        r.active = false;
+        this.active.remove(i);
         continue;
       }
       if (r.age < 0) continue;
@@ -825,14 +834,14 @@ class RingBatch {
     }
     commitInstances(this.mesh, n);
     if (n > 0) {
-      flagAttr(this.geometry, 'iRing');
-      flagAttr(this.geometry, 'iRingColor');
+      flagAttr(this.geometry, 'iRing', n);
+      flagAttr(this.geometry, 'iRingColor', n);
     }
   }
 
   reset(): void {
     this.cursor = 0;
-    for (let i = 0; i < MAX_SHOCK_RINGS; i++) this.items[i].active = false;
+    this.active.clear();
     commitInstances(this.mesh, 0);
   }
 
@@ -844,7 +853,6 @@ class RingBatch {
 }
 
 interface JellyDrop {
-  active: boolean;
   age: number;
   duration: number;
   x: number;
@@ -863,6 +871,7 @@ class JellyBatch {
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.ShaderMaterial;
   private readonly items: JellyDrop[] = [];
+  private readonly active = new ActiveSlots(MAX_JELLY_DROPS);
   private cursor = 0;
 
   constructor(parent: THREE.Object3D) {
@@ -877,14 +886,14 @@ class JellyBatch {
     this.mesh.visible = false;
     parent.add(this.mesh);
     for (let i = 0; i < MAX_JELLY_DROPS; i++) {
-      this.items.push({ active: false, age: 0, duration: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 1, squash: 0 });
+      this.items.push({ age: 0, duration: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 1, squash: 0 });
     }
   }
 
   spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, duration: number): void {
     const d = this.items[this.cursor];
+    this.active.add(this.cursor);
     this.cursor = (this.cursor + 1) % MAX_JELLY_DROPS;
-    d.active = true;
     d.age = 0;
     d.duration = duration;
     d.x = x;
@@ -899,12 +908,11 @@ class JellyBatch {
 
   update(dt: number): void {
     let n = 0;
-    for (let i = 0; i < MAX_JELLY_DROPS; i++) {
+    for (let i = this.active.next(0); i >= 0; i = this.active.next(i + 1)) {
       const d = this.items[i];
-      if (!d.active) continue;
       d.age += dt;
       if (d.age >= d.duration) {
-        d.active = false;
+        this.active.remove(i);
         continue;
       }
       d.vy -= 15.5 * dt;
@@ -943,7 +951,7 @@ class JellyBatch {
 
   reset(): void {
     this.cursor = 0;
-    for (let i = 0; i < MAX_JELLY_DROPS; i++) this.items[i].active = false;
+    this.active.clear();
     commitInstances(this.mesh, 0);
   }
 
@@ -955,7 +963,6 @@ class JellyBatch {
 }
 
 interface Splat {
-  active: boolean;
   age: number;
   duration: number;
   x: number;
@@ -972,6 +979,7 @@ class SplatBatch {
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.ShaderMaterial;
   private readonly items: Splat[] = [];
+  private readonly active = new ActiveSlots(MAX_JELLY_SPLATS);
   private cursor = 0;
 
   constructor(parent: THREE.Object3D) {
@@ -988,14 +996,14 @@ class SplatBatch {
     this.mesh.visible = false;
     parent.add(this.mesh);
     for (let i = 0; i < MAX_JELLY_SPLATS; i++) {
-      this.items.push({ active: false, age: 0, duration: 2, x: 0, y: 0, z: 0, size: 1, rotY: 0, seed: 0 });
+      this.items.push({ age: 0, duration: 2, x: 0, y: 0, z: 0, size: 1, rotY: 0, seed: 0 });
     }
   }
 
   spawn(x: number, z: number, size: number, duration: number, rng: () => number): void {
     const s = this.items[this.cursor];
+    this.active.add(this.cursor);
     this.cursor = (this.cursor + 1) % MAX_JELLY_SPLATS;
-    s.active = true;
     s.age = 0;
     s.duration = duration;
     s.x = x;
@@ -1009,12 +1017,11 @@ class SplatBatch {
   update(dt: number): void {
     const sp = (this.geometry.getAttribute('iSplat') as THREE.InstancedBufferAttribute).array as Float32Array;
     let n = 0;
-    for (let i = 0; i < MAX_JELLY_SPLATS; i++) {
+    for (let i = this.active.next(0); i >= 0; i = this.active.next(i + 1)) {
       const s = this.items[i];
-      if (!s.active) continue;
       s.age += dt;
       if (s.age >= s.duration) {
-        s.active = false;
+        this.active.remove(i);
         continue;
       }
       const t = s.age / s.duration;
@@ -1033,12 +1040,12 @@ class SplatBatch {
       n++;
     }
     commitInstances(this.mesh, n);
-    if (n > 0) flagAttr(this.geometry, 'iSplat');
+    if (n > 0) flagAttr(this.geometry, 'iSplat', n);
   }
 
   reset(): void {
     this.cursor = 0;
-    for (let i = 0; i < MAX_JELLY_SPLATS; i++) this.items[i].active = false;
+    this.active.clear();
     commitInstances(this.mesh, 0);
   }
 
@@ -1267,7 +1274,9 @@ class WeaponStrips {
     }
     this.geo.setDrawRange(0, this.count * (STRIP_POINTS - 1) * 6);
     this.mesh.visible = this.count > 0;
-    if (this.count) this.pos.needsUpdate = this.ink.needsUpdate = true;
+    const vertices = this.count * STRIP_POINTS * 2;
+    uploadPrefix(this.pos, vertices);
+    uploadPrefix(this.ink, vertices);
   }
 
   private arc(a: THREE.Vector3, b: THREE.Vector3, key: number, width: number, style: number, opacity: number, jitter: number): void {
@@ -1388,6 +1397,8 @@ export class VfxSystem {
   private readonly weaponEvolved = new Uint8Array(6);
 
   // Projectile end-of-life tracking (double buffered, no allocation)
+  private readonly trackedHeads = new Int16Array(MAX_TRACKED * 2);
+  private readonly trackedNext = new Int16Array(MAX_TRACKED);
   private trackA = new ProjectileTrack();
   private trackB = new ProjectileTrack();
   private readonly pulseX = new Float32Array(MAX_PULSES);
@@ -1455,7 +1466,9 @@ export class VfxSystem {
   private decalCursor = 0;
   private pillarCursor = 0;
   private ribbonCursor = 0;
+  private readonly activeSparks = new ActiveSlots(MAX_SPARKS);
   private sparkCursor = 0;
+  private readonly activeShards = new ActiveSlots(MAX_POT_SHARDS);
   private shardCursor = 0;
   private lightCursor = 0;
 
@@ -1675,7 +1688,7 @@ export class VfxSystem {
     this.sparkMesh.renderOrder = 10;
     for (let i = 0; i < MAX_SPARKS; i++) {
       this.sparks.push({
-        active: false, age: 0, duration: 0.4, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+        age: 0, duration: 0.4, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
         gravity: -9.8, scale: 1, stretch: 1.8, color: new THREE.Color('#ffffff'),
       });
     }
@@ -1692,7 +1705,7 @@ export class VfxSystem {
     this.shardPalette.push(new THREE.Color('#cc5b3d'), new THREE.Color('#ebbd52'), new THREE.Color('#572b22'));
     for (let i = 0; i < MAX_POT_SHARDS; i++) {
       this.potShards.push({
-        active: false, age: 0, duration: 0.75, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+        age: 0, duration: 0.75, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
         rx: 0, ry: 0, rz: 0, vrx: 0, vry: 0, scale: 1, kind: 0, colorIdx: i % 5 === 0 ? 1 : i % 3 === 0 ? 2 : 0,
       });
     }
@@ -1735,6 +1748,11 @@ export class VfxSystem {
       this.weaponLevel[i] = 1;
       this.weaponLv[i] = 0;
     }
+    preparePoolBuffers(this.root);
+  }
+
+  public withWarmup(draw: () => void): void {
+    withPoolWarmup(this.root, draw);
   }
 
   private createShapeBatches(): void {
@@ -1950,8 +1968,8 @@ export class VfxSystem {
       rib.active = false;
       rib.mesh.visible = false;
     }
-    for (const sp of this.sparks) sp.active = false;
-    for (const sh of this.potShards) sh.active = false;
+    this.activeSparks.clear();
+    this.activeShards.clear();
     for (const l of this.lightPool) {
       l.active = false;
       l.light.intensity = 0;
@@ -2111,6 +2129,7 @@ export class VfxSystem {
 
     const cur = this.trackA;
     cur.count = 0;
+    this.trackedHeads.fill(-1);
 
     this.cycloneOuterMat.uniforms.uTime.value = animTime;
     this.cycloneInnerMat.uniforms.uTime.value = animTime;
@@ -2147,6 +2166,9 @@ export class VfxSystem {
       if (tk !== K_NONE && cur.count < MAX_TRACKED) {
         const c = cur.count++;
         cur.ids[c] = pr.id;
+        const bucket = pr.id & (this.trackedHeads.length - 1);
+        this.trackedNext[c] = this.trackedHeads[bucket];
+        this.trackedHeads[bucket] = c;
         cur.kinds[c] = tk;
         cur.evolved[c] = pr.evolved ? 1 : 0;
         cur.x[c] = pr.x;
@@ -2305,22 +2327,17 @@ export class VfxSystem {
     commitInstances(this.glowShellMesh, this.glowCount);
     commitInstances(this.runeMesh, this.runeCount);
     if (this.runeCount > 0) {
-      flagAttr(this.runeGeo, 'iRune');
-      flagAttr(this.runeGeo, 'iRuneColor');
+      flagAttr(this.runeGeo, 'iRune', this.runeCount);
+      flagAttr(this.runeGeo, 'iRuneColor', this.runeCount);
     }
 
     // End-of-life detection: entries in the previous table that vanished this frame
     const prev = this.trackB;
     for (let i = 0; i < prev.count; i++) {
       const id = prev.ids[i];
-      let found = false;
-      for (let j = 0; j < cur.count; j++) {
-        if (cur.ids[j] === id) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
+      let index = this.trackedHeads[id & (this.trackedHeads.length - 1)];
+      while (index >= 0 && cur.ids[index] !== id) index = this.trackedNext[index];
+      if (index < 0) {
         this.onProjectileEnded(prev.kinds[i], prev.x[i], prev.y[i], prev.z[i], prev.life[i], prev.radius[i], prev.evolved[i] === 1);
       }
     }
@@ -2862,7 +2879,7 @@ export class VfxSystem {
     }
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
-      if (e.hp <= 0) continue;
+      if (e.hp <= 0 || (!e.markedPrey && (e.amberTimer ?? 0) <= 0 && (e.pinTimer ?? 0) <= 0 && (e.airborneTimer ?? 0) <= 0)) continue;
       const gy = getTerrainHeight(e.x, e.z);
       if ((e.amberTimer ?? 0) > 0) {
         const s = Math.max(1.2, e.radius * 3.1);
@@ -2960,17 +2977,16 @@ export class VfxSystem {
       this.dummyObj.position.set(pr.x, ay, pr.z);
       this.tmpNegDir.copy(this.tmpDir).negate();
       this.tmpQuat.setFromUnitVectors(this.upAxis, this.tmpNegDir);
-      this.dummyObj.quaternion.copy(this.tmpQuat);
       const s = evo ? 1.17 : 1.0;
       const w = s * (0.50 + 0.12 * lv);
       this.dummyObj.scale.set(w, s * 0.57, w);
-      this.dummyObj.updateMatrix();
+      this.dummyObj.matrix.compose(this.dummyObj.position, this.tmpQuat, this.dummyObj.scale);
       this.skyfallLanceMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
       this.tmpColor.copy(evo && (pr.id & 1) === 1 ? C_LANCE_CYAN : C_LANCE_GOLD).multiplyScalar(1.35 + 0.34 * lv);
       this.skyfallLanceMesh.setColorAt(this.arrowIdx, this.tmpColor);
 
       this.dummyObj.scale.set(w * 0.9, s * (0.44 + 0.10 * lv), w * 0.9);
-      this.dummyObj.updateMatrix();
+      this.dummyObj.matrix.compose(this.dummyObj.position, this.tmpQuat, this.dummyObj.scale);
       this.skyfallStreakMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
       this.tmpColor.copy(evo && (pr.id & 1) === 1 ? C_STREAK_GOLD : C_STREAK_CYAN).multiplyScalar(0.7 + 0.7 * lv);
       this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
@@ -3010,16 +3026,15 @@ export class VfxSystem {
       this.tmpNegDir.copy(this.tmpDir).negate();
       this.tmpQuat.setFromUnitVectors(this.upAxis, this.tmpNegDir);
       this.dummyObj.position.set(pr.x, y, pr.z);
-      this.dummyObj.quaternion.copy(this.tmpQuat);
       const s = 0.62 * fade;
       this.dummyObj.scale.set(s * 0.9, s * 0.78, s * 0.9);
-      this.dummyObj.updateMatrix();
+      this.dummyObj.matrix.compose(this.dummyObj.position, this.tmpQuat, this.dummyObj.scale);
       this.skyfallLanceMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
       this.tmpColor.copy(pr.evolved ? C_LANCE_CYAN : C_LANCE_GOLD).multiplyScalar(2.4);
       this.skyfallLanceMesh.setColorAt(this.arrowIdx, this.tmpColor);
 
       this.dummyObj.scale.set(s * 0.65, s * 0.52, s * 0.65);
-      this.dummyObj.updateMatrix();
+      this.dummyObj.matrix.compose(this.dummyObj.position, this.tmpQuat, this.dummyObj.scale);
       this.skyfallStreakMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
       this.tmpColor.copy(pr.evolved ? C_STREAK_CYAN : C_STREAK_GOLD).multiplyScalar(1.3);
       this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
@@ -3543,16 +3558,15 @@ export class VfxSystem {
       this.tmpNegDir.copy(this.tmpDir).negate();
       this.tmpQuat.setFromUnitVectors(this.upAxis, this.tmpNegDir);
       this.dummyObj.position.set(pr.x, y, pr.z);
-      this.dummyObj.quaternion.copy(this.tmpQuat);
       const s = 0.82 * fade;
       this.dummyObj.scale.set(s * 0.95, s * 0.9, s * 0.95);
-      this.dummyObj.updateMatrix();
+      this.dummyObj.matrix.compose(this.dummyObj.position, this.tmpQuat, this.dummyObj.scale);
       this.skyfallLanceMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
       this.tmpColor.copy(pr.evolved ? C_PULSE_WALL_EVO : C_PULSE_WALL).multiplyScalar(2.5);
       this.skyfallLanceMesh.setColorAt(this.arrowIdx, this.tmpColor);
 
       this.dummyObj.scale.set(s * 0.7, s * 0.6, s * 0.7);
-      this.dummyObj.updateMatrix();
+      this.dummyObj.matrix.compose(this.dummyObj.position, this.tmpQuat, this.dummyObj.scale);
       this.skyfallStreakMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
       this.tmpColor.copy(C_SLASH_BODY).multiplyScalar(1.4);
       this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
@@ -4595,12 +4609,11 @@ export class VfxSystem {
   /** 5. Instanced hit sparks */
   private updateSparks(dt: number): void {
     let activeSparkDraws = 0;
-    for (let i = 0; i < MAX_SPARKS; i++) {
+    for (let i = this.activeSparks.next(0); i >= 0; i = this.activeSparks.next(i + 1)) {
       const sp = this.sparks[i];
-      if (!sp.active) continue;
       sp.age += dt;
       if (sp.age >= sp.duration) {
-        sp.active = false;
+        this.activeSparks.remove(i);
         continue;
       }
       if (sp.age < 0) continue; // delayed beat
@@ -4627,9 +4640,8 @@ export class VfxSystem {
       }
 
       this.dummyObj.position.set(sp.x, sp.y, sp.z);
-      this.dummyObj.quaternion.copy(this.tmpQuat);
       this.dummyObj.scale.set(curScale, curScale * sp.stretch, curScale);
-      this.dummyObj.updateMatrix();
+      this.dummyObj.matrix.compose(this.dummyObj.position, this.tmpQuat, this.dummyObj.scale);
       this.sparkMesh.setMatrixAt(activeSparkDraws, this.dummyObj.matrix);
       this.sparkMesh.setColorAt(activeSparkDraws, sp.color);
       activeSparkDraws++;
@@ -4640,12 +4652,11 @@ export class VfxSystem {
   /** 6. Instanced ceramic pot shards */
   private updateShards(dt: number): void {
     let activeShardDraws = 0, debrisCount = 0;
-    for (let i = 0; i < MAX_POT_SHARDS; i++) {
+    for (let i = this.activeShards.next(0); i >= 0; i = this.activeShards.next(i + 1)) {
       const sh = this.potShards[i];
-      if (!sh.active) continue;
       sh.age += dt;
       if (sh.age >= sh.duration) {
-        sh.active = false;
+        this.activeShards.remove(i);
         continue;
       }
       sh.vy -= 16.5 * dt;
@@ -5018,11 +5029,11 @@ export class VfxSystem {
     setHexColor(this.tmpColor, colorHex);
     for (let i = 0; i < count; i++) {
       const sp = this.sparks[this.sparkCursor];
+      this.activeSparks.add(this.sparkCursor);
       this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
 
       const ang = direction === undefined ? this.rng() * TAU : direction + (this.rng() - 0.5) * 1.65;
       const spd = horizSpeed * (0.35 + this.rng() * 0.85);
-      sp.active = true;
       sp.age = -delay;
       sp.duration = duration * (0.75 + this.rng() * 0.45);
       sp.x = x + (this.rng() - 0.5) * 0.25;
@@ -5042,12 +5053,12 @@ export class VfxSystem {
     const phase = this.rng() * TAU;
     for (let i = 0; i < count; i++) {
       const sh = this.potShards[this.shardCursor];
+      this.activeShards.add(this.shardCursor);
       this.shardCursor = (this.shardCursor + 1) % MAX_POT_SHARDS;
       const a = phase + (i + this.rng() * 0.44) * TAU / count;
       const ca = Math.cos(a), sa = Math.sin(a);
       const radial = radius * (kind === 3 ? 0.64 : 0.2 + 0.19 * this.rng());
       const speed = (kind === 2 ? 0.65 : kind === 3 ? 2.9 : 4.1) * (0.75 + this.rng() * 0.65);
-      sh.active = true;
       sh.kind = kind;
       sh.age = 0;
       sh.duration = 0.75 + 0.36 * this.rng();
@@ -5068,12 +5079,12 @@ export class VfxSystem {
 
   private spawnPotShard(x: number, y: number, z: number): void {
     const sh = this.potShards[this.shardCursor];
+    this.activeShards.add(this.shardCursor);
     this.shardCursor = (this.shardCursor + 1) % MAX_POT_SHARDS;
 
     const ang = this.rng() * TAU;
     const spd = 2.4 + this.rng() * 3.8;
     sh.kind = 0;
-    sh.active = true;
     sh.age = 0;
     sh.duration = 0.65 + this.rng() * 0.35;
     sh.x = x + Math.cos(ang) * 0.2;

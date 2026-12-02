@@ -11,6 +11,7 @@ import {
   createEmbossedLeatherTexture,
   createIrisTexture,
   createLeatherTexture,
+  createScarfTailTexture,
   createScarfTexture,
   createTrousersTexture,
   createTunicTexture,
@@ -138,67 +139,107 @@ function mergeBoneStaticMeshes(group: THREE.Object3D): void {
 }
 
 /**
- * Continuous smooth cloth ribbon mesh driven by a multi-bone chain.
- * Drives Aelion's flowing slate-grey cowl scarf tails with zero per-frame allocations.
+ * Live woven cloth tail driven by a hanging multi-bone chain.
+ * A closed, softly pleated slab (front, back and selvedge walls) is rebuilt each frame from
+ * the chain's Catmull-Rom spine AND each bone's own side axis, so a tail hanging straight down
+ * keeps a stable width (no degenerate up-vector flips). Zero per-frame allocations.
  */
 export class ContinuousScarfRibbon {
   readonly mesh: THREE.Mesh;
+  /** Optional ink outline sharing the live geometry (null when no outline material is given). */
+  readonly outlineMesh: THREE.Mesh | null;
   private readonly geometry: THREE.BufferGeometry;
   private readonly positions: Float32Array;
-  private readonly subdivisions = 20;
+  private readonly subdivisions = 22;
+  private readonly cols = 6;
+  private readonly thickness = 0.0075;
   private readonly baseWidth: number;
   private readonly ctrlPoints: THREE.Vector3[] = [];
+  private readonly ctrlSides: THREE.Vector3[] = [];
+  private readonly ctrlBacks: THREE.Vector3[] = [];
   private readonly curvePoints: THREE.Vector3[] = [];
   private readonly tmpPrev = new THREE.Vector3();
   private readonly tmpNext = new THREE.Vector3();
   private readonly tmpTan = new THREE.Vector3();
   private readonly tmpSide = new THREE.Vector3();
-  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+  private readonly tmpNorm = new THREE.Vector3();
+  private readonly tmpBack = new THREE.Vector3();
+  private readonly tmpMat = new THREE.Matrix4();
 
-  constructor(material: THREE.Material, baseWidth: number, chainLen: number) {
+  constructor(material: THREE.Material, baseWidth: number, chainLen: number, outlineMaterial?: THREE.Material) {
     this.baseWidth = baseWidth;
-    for (let i = 0; i < chainLen; i++) this.ctrlPoints.push(new THREE.Vector3());
+    for (let i = 0; i < chainLen; i++) {
+      this.ctrlPoints.push(new THREE.Vector3());
+      this.ctrlSides.push(new THREE.Vector3(1, 0, 0));
+      this.ctrlBacks.push(new THREE.Vector3(0, 0, -1));
+    }
     for (let i = 0; i <= this.subdivisions; i++) this.curvePoints.push(new THREE.Vector3());
 
-    const vertCount = (this.subdivisions + 1) * 2;
-    this.positions = new Float32Array(vertCount * 3);
-    const uvs = new Float32Array(vertCount * 2);
-    const colors = new Float32Array(vertCount * 3);
-    colors.fill(1);
+    const rows = this.subdivisions + 1;
+    const across = this.cols + 1;
+    const perSide = rows * across;
+    this.positions = new Float32Array(perSide * 2 * 3);
+    const uvs = new Float32Array(perSide * 2 * 2);
     const indices: number[] = [];
-
-    for (let i = 0; i <= this.subdivisions; i++) {
-      const v = i / this.subdivisions;
-      uvs[i * 4 + 0] = 0;
-      uvs[i * 4 + 1] = v;
-      uvs[i * 4 + 2] = 1;
-      uvs[i * 4 + 3] = v;
-      if (i < this.subdivisions) {
-        const a = i * 2;
-        const b = a + 1;
-        const c = a + 2;
-        const d = a + 3;
-        indices.push(a, b, c, b, d, c);
+    for (let side = 0; side < 2; side++) {
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < across; c++) {
+          const k = side * perSide + r * across + c;
+          uvs[k * 2] = c / this.cols;
+          uvs[k * 2 + 1] = r / this.subdivisions;
+        }
       }
+    }
+    const f = (r: number, c: number) => r * across + c;
+    const bk = (r: number, c: number) => perSide + r * across + c;
+    for (let r = 0; r < this.subdivisions; r++) {
+      for (let c = 0; c < this.cols; c++) {
+        // Inner sheet (faces the body) and outer sheet (faces away) with opposite winding.
+        indices.push(f(r, c), f(r + 1, c), f(r + 1, c + 1), f(r, c), f(r + 1, c + 1), f(r, c + 1));
+        indices.push(bk(r, c), bk(r + 1, c + 1), bk(r + 1, c), bk(r, c), bk(r, c + 1), bk(r + 1, c + 1));
+      }
+      // Selvedge walls.
+      indices.push(f(r, 0), bk(r, 0), bk(r + 1, 0), f(r, 0), bk(r + 1, 0), f(r + 1, 0));
+      const e = this.cols;
+      indices.push(f(r, e), f(r + 1, e), bk(r + 1, e), f(r, e), bk(r + 1, e), bk(r, e));
+    }
+    // Knot (root) and tip caps.
+    for (let c = 0; c < this.cols; c++) {
+      indices.push(f(0, c), f(0, c + 1), bk(0, c + 1), f(0, c), bk(0, c + 1), bk(0, c));
+      const t = this.subdivisions;
+      indices.push(f(t, c), bk(t, c), bk(t, c + 1), f(t, c), bk(t, c + 1), f(t, c + 1));
     }
 
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+    this.geometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(perSide * 2 * 3), 3));
     this.geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    this.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     this.geometry.setIndex(indices);
 
     this.mesh = new THREE.Mesh(this.geometry, material);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = false;
     this.mesh.frustumCulled = false;
+    if (outlineMaterial) {
+      this.outlineMesh = new THREE.Mesh(this.geometry, outlineMaterial);
+      this.outlineMesh.castShadow = false;
+      this.outlineMesh.receiveShadow = false;
+      this.outlineMesh.frustumCulled = false;
+      this.outlineMesh.renderOrder = -1;
+    } else {
+      this.outlineMesh = null;
+    }
   }
 
-  /** Samples bone chain positions in rig.root local space and rebuilds the cloth strip. */
+  /** Samples bone chain positions and frames in rig.root local space and rebuilds the cloth. */
   updateFromChain(bones: THREE.Object3D[], invRootMatrix: THREE.Matrix4): void {
-    const n = bones.length;
+    const n = Math.min(bones.length, this.ctrlPoints.length);
     for (let i = 0; i < n; i++) {
-      bones[i].getWorldPosition(this.ctrlPoints[i]).applyMatrix4(invRootMatrix);
+      this.tmpMat.multiplyMatrices(invRootMatrix, bones[i].matrixWorld);
+      this.ctrlPoints[i].setFromMatrixPosition(this.tmpMat);
+      const e = this.tmpMat.elements;
+      this.ctrlSides[i].set(e[0], e[1], e[2]).normalize();
+      this.ctrlBacks[i].set(-e[8], -e[9], -e[10]).normalize();
     }
 
     const segCount = Math.max(1, n - 1);
@@ -212,39 +253,66 @@ export class ContinuousScarfRibbon {
       const p1 = this.ctrlPoints[seg];
       const p2 = this.ctrlPoints[Math.min(n - 1, seg + 1)];
       const p3 = this.ctrlPoints[Math.min(n - 1, seg + 2)];
-      const dst = this.curvePoints[i];
-      dst.set(
+      this.curvePoints[i].set(
         0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
         0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
         0.5 * ((2 * p1.z) + (-p0.z + p2.z) * t + (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 + (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3),
       );
     }
 
+    const across = this.cols + 1;
+    const perSide = (this.subdivisions + 1) * across;
+    const halfT = this.thickness * 0.5;
     for (let i = 0; i <= this.subdivisions; i++) {
       const t = i / this.subdivisions;
       const p = this.curvePoints[i];
       this.tmpPrev.copy(this.curvePoints[Math.max(0, i - 1)]);
       this.tmpNext.copy(this.curvePoints[Math.min(this.subdivisions, i + 1)]);
       this.tmpTan.subVectors(this.tmpNext, this.tmpPrev);
-      if (this.tmpTan.lengthSq() < 1e-6) this.tmpTan.set(0, 0, -1);
+      if (this.tmpTan.lengthSq() < 1e-8) this.tmpTan.set(0, -1, 0);
       else this.tmpTan.normalize();
 
-      this.tmpSide.crossVectors(this.tmpTan, this.tmpUp);
-      if (this.tmpSide.lengthSq() < 1e-4) this.tmpSide.set(1, 0, 0);
-      else this.tmpSide.normalize();
+      // Blend the bone frames along the chain, then orthogonalise against the spine tangent.
+      const u = t * segCount;
+      const seg = Math.min(segCount - 1, Math.floor(u));
+      const f = u - seg;
+      this.tmpSide.copy(this.ctrlSides[seg]).lerp(this.ctrlSides[Math.min(n - 1, seg + 1)], f);
+      this.tmpSide.addScaledVector(this.tmpTan, -this.tmpSide.dot(this.tmpTan));
+      if (this.tmpSide.lengthSq() < 1e-6) this.tmpSide.set(1, 0, 0);
+      this.tmpSide.normalize();
+      this.tmpNorm.crossVectors(this.tmpSide, this.tmpTan).normalize();
+      this.tmpBack.copy(this.ctrlBacks[seg]).lerp(this.ctrlBacks[Math.min(n - 1, seg + 1)], f);
+      // Keep side x tangent = outward so the fixed triangle winding always faces out.
+      if (this.tmpNorm.dot(this.tmpBack) < 0) {
+        this.tmpNorm.negate();
+        this.tmpSide.negate();
+      }
 
-      const flare = 0.78 + Math.sin(t * Math.PI * 0.85) * 0.42;
-      const tipTaper = t > 0.74 ? Math.max(0.08, 1 - ((t - 0.74) / 0.26) * 0.92) : 1;
-      const halfW = this.baseWidth * 0.5 * flare * tipTaper;
+      // Width: gathered at the knot, a soft belly, then a pointed swallow-cut tip.
+      const gather = 0.62 + 0.38 * Math.min(1, t / 0.16);
+      const belly = 0.92 + 0.14 * Math.sin(Math.min(1, t / 0.8) * Math.PI);
+      const tipTaper = t > 0.8 ? 1 - ((t - 0.8) / 0.2) * 0.62 : 1;
+      const halfW = this.baseWidth * 0.5 * gather * belly * tipTaper;
+      const foldAmp = 0.0028 + 0.0075 * t;
 
-      const idx = i * 6;
-      this.positions[idx + 0] = p.x - this.tmpSide.x * halfW;
-      this.positions[idx + 1] = p.y - this.tmpSide.y * halfW;
-      this.positions[idx + 2] = p.z - this.tmpSide.z * halfW;
-
-      this.positions[idx + 3] = p.x + this.tmpSide.x * halfW;
-      this.positions[idx + 4] = p.y + this.tmpSide.y * halfW;
-      this.positions[idx + 5] = p.z + this.tmpSide.z * halfW;
+      for (let c = 0; c < across; c++) {
+        const x = c / this.cols * 2 - 1;
+        // Pleats plus a gentle cup so the cloth wraps the body rather than lying as a flat card.
+        const pleat = Math.cos(x * Math.PI * 1.5 + t * 2.2) * foldAmp - x * x * 0.006 * (0.4 + t);
+        const point = t > 0.86 ? (1 - Math.abs(x)) * 0.05 * (t - 0.86) / 0.14 : 0;
+        const cx = p.x + this.tmpSide.x * x * halfW + this.tmpNorm.x * pleat + this.tmpTan.x * point;
+        const cy = p.y + this.tmpSide.y * x * halfW + this.tmpNorm.y * pleat + this.tmpTan.y * point;
+        const cz = p.z + this.tmpSide.z * x * halfW + this.tmpNorm.z * pleat + this.tmpTan.z * point;
+        const fi = (i * across + c) * 3;
+        const bi = (perSide + i * across + c) * 3;
+        // First sheet lies against the body (-normal); the second faces outward (+normal).
+        this.positions[fi] = cx - this.tmpNorm.x * halfT;
+        this.positions[fi + 1] = cy - this.tmpNorm.y * halfT;
+        this.positions[fi + 2] = cz - this.tmpNorm.z * halfT;
+        this.positions[bi] = cx + this.tmpNorm.x * halfT;
+        this.positions[bi + 1] = cy + this.tmpNorm.y * halfT;
+        this.positions[bi + 2] = cz + this.tmpNorm.z * halfT;
+      }
     }
 
     (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
@@ -335,6 +403,7 @@ export class AelionRig {
     const leatherTex = createLeatherTexture('#784A2C', '#9E6640');
     const embossedLeatherTex = createEmbossedLeatherTexture();
     const scarfTex = createScarfTexture();
+    const scarfTailTex = createScarfTailTexture();
     const chainmailTex = createChainmailTexture();
     const trousersTex = createTrousersTexture();
     const bladeTex = createBladeTexture();
@@ -344,6 +413,7 @@ export class AelionRig {
       leatherTex,
       embossedLeatherTex,
       scarfTex,
+      scarfTailTex,
       chainmailTex,
       trousersTex,
       bladeTex,
@@ -393,39 +463,51 @@ export class AelionRig {
     });
     const scleraMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.08, soft: true });
     const lashMat = createBotwToonMaterial({ color: '#291912', rimStrength: 0.05 });
-    const browMat = createBotwToonMaterial({ color: '#946722', rimColor: '#F5D67B', rimStrength: 0.18 });
-    const lipLineMat = createBotwToonMaterial({ color: '#99533B', rimStrength: 0.05 });
+    const browMat = createBotwToonMaterial({
+      color: '#B7843A',
+      rimColor: '#FFE7A0',
+      rimStrength: 0.3,
+      shadowTint: '#7A4A1C',
+      shadowTintStrength: 0.4,
+    });
+    const lipLineMat = createBotwToonMaterial({ color: '#A35A43', rimStrength: 0.05 });
     const mouthInteriorMat = createBotwToonMaterial({ color: '#7D2C26', rimStrength: 0.0 });
     const teethMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.05 });
     const earringMat = createBotwToonMaterial({
-      color: '#2B8BE0',
-      emissive: '#1766B8',
-      emissiveIntensity: 0.18,
+      color: '#2CC6D0',
+      emissive: '#139CA8',
+      emissiveIntensity: 0.32,
       rimColor: '#CBEBFF',
       rimStrength: 0.55,
     });
 
     const hairMat = createBotwToonMaterial({
-      color: '#D9A73F',
+      color: '#E0AE45',
       rimColor: '#FFF2A8',
-      rimStrength: 0.44,
-      shadowTint: '#94641E',
-      shadowTintStrength: 0.42,
-      hairSpecColor: '#FFF0B2',
-      hairSpecStrength: 0.42,
+      rimStrength: 0.46,
+      shadowTint: '#A0682A',
+      shadowTintStrength: 0.46,
+      hairSpecColor: '#FFF4C4',
+      hairSpecStrength: 0.62,
       vertexColors: true,
     });
     const hairDarkMat = createBotwToonMaterial({
-      color: '#BA852A',
+      color: '#C38F33',
       rimColor: '#FFE896',
-      rimStrength: 0.34,
-      shadowTint: '#7A4E16',
-      shadowTintStrength: 0.45,
-      hairSpecColor: '#FFE599',
-      hairSpecStrength: 0.32,
+      rimStrength: 0.36,
+      shadowTint: '#85541C',
+      shadowTintStrength: 0.46,
+      hairSpecColor: '#FFEAA8',
+      hairSpecStrength: 0.42,
       vertexColors: true,
     });
-    const hairTieMat = createBotwToonMaterial({ color: '#394652', rimColor: '#98B4CC', rimStrength: 0.25 });
+    const hairTieMat = createBotwToonMaterial({
+      color: '#1F8C9E',
+      rimColor: '#B8FBFF',
+      rimStrength: 0.4,
+      shadowTint: '#0E4A5E',
+      shadowTintStrength: 0.4,
+    });
 
     const tunicMat = createBotwToonMaterial({
       color: '#FFFFFF',
@@ -475,18 +557,21 @@ export class AelionRig {
     const scarfMat = createBotwToonMaterial({
       color: '#FFFFFF',
       map: scarfTex,
-      rimColor: '#B8CAD8',
-      rimStrength: 0.26,
+      rimColor: '#FFF0C8',
+      rimStrength: 0.34,
+      shadowTint: '#8E5A3A',
+      shadowTintStrength: 0.38,
       side: THREE.DoubleSide,
       vertexColors: true,
     });
     // Dedicated un-skinned material for live Catmull-Rom scarf ribbons (avoids SkinnedMesh/Mesh program flips)
     const scarfRibbonMat = createBotwToonMaterial({
       color: '#FFFFFF',
-      map: scarfTex,
-      rimColor: '#B8CAD8',
-      rimStrength: 0.26,
-      side: THREE.DoubleSide,
+      map: scarfTailTex,
+      rimColor: '#FFF0C8',
+      rimStrength: 0.34,
+      shadowTint: '#8E5A3A',
+      shadowTintStrength: 0.38,
       vertexColors: false,
     });
     const leatherMat = createBotwToonMaterial({
@@ -534,9 +619,12 @@ export class AelionRig {
       rimStrength: 0.50,
     });
     const goldMat = createBotwToonMaterial({
-      color: '#DCB04B',
+      color: '#D9A944',
       rimColor: '#FFF5B8',
-      rimStrength: 0.46,
+      rimStrength: 0.58,
+      rimPower: 1.8,
+      shadowTint: '#7A4C1A',
+      shadowTintStrength: 0.5,
     });
 
     // Dedicated un-skinned materials for swordGroup (prevents missing-color black grip & SkinnedMesh program flips!)
@@ -556,9 +644,12 @@ export class AelionRig {
       vertexColors: false,
     });
     const swordGoldMat = createBotwToonMaterial({
-      color: '#DCB04B',
+      color: '#D9A944',
       rimColor: '#FFF5B8',
-      rimStrength: 0.46,
+      rimStrength: 0.58,
+      rimPower: 1.8,
+      shadowTint: '#7A4C1A',
+      shadowTintStrength: 0.5,
     });
     const swordGemMat = createBotwToonMaterial({
       color: '#5DF7E8',
@@ -641,8 +732,8 @@ export class AelionRig {
       depthBias: 0.0008,
     });
     const outlineHairMat = createDistanceScaledOutlineMaterial({
-      color: '#5B3A18',
-      width: 0.0040,
+      color: '#7A5022',
+      width: 0.0029,
       refDistance: 3.4,
       minScale: 0.35,
       maxScale: 2.18,
@@ -854,11 +945,15 @@ export class AelionRig {
     } = clothing;
 
     weaponSocketHand.add(swordGroup);
+    weaponSocketBack.position.copy(clothing.scabbardSocket.position);
+    weaponSocketBack.quaternion.copy(clothing.scabbardSocket.quaternion);
 
-    this.scarfRibbonA = new ContinuousScarfRibbon(scarfRibbonMat, 0.082, scarfTailA.length);
-    this.scarfRibbonB = new ContinuousScarfRibbon(scarfRibbonMat, 0.062, scarfTailB.length);
-    this.root.add(this.scarfRibbonA.mesh);
-    this.root.add(this.scarfRibbonB.mesh);
+    this.scarfRibbonA = new ContinuousScarfRibbon(scarfRibbonMat, 0.118, scarfTailA.length, outlineDarkMat);
+    this.scarfRibbonB = new ContinuousScarfRibbon(scarfRibbonMat, 0.078, scarfTailB.length, outlineDarkMat);
+    for (const ribbon of [this.scarfRibbonA, this.scarfRibbonB]) {
+      this.root.add(ribbon.mesh);
+      if (ribbon.outlineMesh) this.root.add(ribbon.outlineMesh);
+    }
 
     // ==================== BATCHED SMOOTH-SKINNED MESH & DISTANCE-SCALED OUTLINES ====================
     // Attach smooth-normal distance-scaled outlines to un-skinned swordGroup & merge its static parts.

@@ -50,6 +50,8 @@ export interface HeroClothingResult {
   swordGroup: THREE.Group;
   swordBaseMarker: THREE.Object3D;
   swordTipMarker: THREE.Object3D;
+  /** SpineUpper-local transform that seats a sheathed sword inside the back scabbard. */
+  scabbardSocket: { position: THREE.Vector3; quaternion: THREE.Quaternion };
 }
 
 type Point = [x: number, y: number, z: number];
@@ -235,38 +237,6 @@ function makeSkirt(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMes
   return flap;
 }
 
-function makeCowl(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMesh) {
-  const scarfCollar = pivot(b.spineUpper, 'ScarfCollar', 0, 0.258, 0);
-  const mantle = loft([
-    [-0.037, 0.147, 0.102], [-0.030, 0.168, 0.118], [-0.018, 0.162, 0.116],
-    [-0.010, 0.148, 0.105], [0.002, 0.145, 0.108], [0.013, 0.125, 0.100],
-    [0.019, 0.112, 0.088], [0.030, 0.106, 0.089], [0.040, 0.091, 0.079],
-    [0.044, 0.077, 0.069],
-  ], 28, (p, a, row) => {
-    const fade = 1 - row / 9;
-    const back = Math.max(0, -Math.cos(a));
-    const front = Math.max(0, Math.cos(a));
-    p.y += fade * (-0.027 * back ** 3 - 0.005 * Math.cos(a * 2))
-      - 0.014 * front * Math.abs(Math.sin(2 * a + row * 0.14)) * Math.sin(row * Math.PI / 9)
-      + 0.005 * Math.sin(2 * a + row * 0.32);
-    p.z -= 0.008 * back * fade;
-  }, false);
-  hollowLip(mantle, 28, 0.008);
-  paintVertexColors(mantle, (_x, _y, _z, _u, v, color) =>
-    color.setScalar(0.9 + 0.1 * Math.cos(4 * Math.PI * v)));
-  add(scarfCollar, 'Folded cowl', mantle, m.scarfMat, true);
-  const clasp = add(scarfCollar, 'Throat pin', new THREE.OctahedronGeometry(1), m.goldMat);
-  clasp.position.set(0, 0.015, 0.095);
-  clasp.scale.set(0.018, 0.008, 0.011);
-  const chain = (x: number, y: number, length: number, name: string) => {
-    const nodes = [pivot(scarfCollar, name, x, y, -0.115)];
-    for (let i = 1; i < 6; i++) nodes.push(pivot(nodes[i - 1], name + i, 0, 0, -length));
-    return nodes;
-  };
-  return { scarfCollar, scarfTailA: chain(-0.027, -0.025, 0.13, 'ScarfA'),
-    scarfTailB: chain(0.035, -0.031, 0.108, 'ScarfB') };
-}
-
 // SpineUpper-local tailoring stations, including the waist below this joint.
 const torso: Section[] = [
   [-0.245, 0.151, 0.115], [-0.17, 0.131, 0.101], [-0.08, 0.135, 0.103],
@@ -281,6 +251,125 @@ function chestPoint(angle: number, y: number, lift: number, p: THREE.Vector3) {
   const t = THREE.MathUtils.clamp((y - lo) / (hi - lo), 0, 1);
   return p.set((lerp(lx, hx, t) + lift) * Math.sin(angle), y,
     (lerp(lz, hz, t) + lift) * Math.cos(angle));
+}
+
+/** Antique gold scabbard frame on the back, shared with AelionRig's sheathed-sword socket. */
+const SCABBARD_THROAT = new THREE.Vector3(-0.098, 0.262, -0.178);
+const SCABBARD_DIR = new THREE.Vector3(0.30, -0.95, -0.085).normalize();
+const SCABBARD_LENGTH = 0.95;
+
+/**
+ * Woven traveler's cowl, a draped shoulder mantle and a knotted pair of cloth tails.
+ * The tails are bone chains that HANG DOWN (each node offset along -Y); AelionAnimator
+ * solves their direction against gravity so they can never stand up over the head.
+ */
+function makeMantle(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMesh) {
+  const scarfCollar = pivot(b.spineUpper, 'ScarfCollar', 0, 0.258, 0);
+  // 1. Rolled neck wrap: two soft woven rolls, a slight V at the chest and a heavier back drop.
+  const wrap = loft([
+    [-0.036, 0.158, 0.118], [-0.029, 0.168, 0.127], [-0.018, 0.163, 0.123],
+    [-0.006, 0.146, 0.113], [0.004, 0.137, 0.109], [0.014, 0.126, 0.104],
+    [0.024, 0.111, 0.096], [0.033, 0.099, 0.088], [0.041, 0.088, 0.080],
+    [0.047, 0.079, 0.073],
+  ], 32, (p, a, row) => {
+    const fade = 1 - row / 9;
+    const mid = Math.sin(row * Math.PI / 9);
+    const back = Math.max(0, -Math.cos(a));
+    const front = Math.max(0, Math.cos(a));
+    const ripple = 1 + (0.034 * Math.sin(a * 7 + row * 0.55) + 0.014 * Math.sin(a * 13 - row)) * mid;
+    p.x *= ripple;
+    p.z *= ripple;
+    p.y += fade * (-0.022 * back ** 3 - 0.012 * front ** 4)
+      - 0.008 * front * Math.abs(Math.sin(2 * a + row * 0.14)) * mid
+      + 0.004 * Math.sin(3 * a + row * 0.4);
+    p.z -= 0.008 * back * fade;
+  }, false);
+  hollowLip(wrap, 32, 0.009);
+  paintVertexColors(wrap, (x, _y, z, _u, v, color) => {
+    // Fold valleys and the underside of each roll sink into warm shade.
+    const a = Math.atan2(x, z);
+    const valley = 0.5 + 0.5 * Math.sin(a * 7 + v * 5);
+    const s = 0.84 + 0.1 * valley + 0.06 * Math.cos(4 * Math.PI * v);
+    color.setRGB(s, s * 0.97, s * 0.93);
+  });
+  add(scarfCollar, 'Woven neck wrap', wrap, m.scarfMat, true);
+  const clasp = add(scarfCollar, 'Throat pin', new THREE.OctahedronGeometry(1), m.goldMat);
+  clasp.position.set(0, 0.012, 0.106);
+  clasp.scale.set(0.017, 0.009, 0.008);
+
+  // 2. Shoulder mantle: a fitted woven yoke draped over the upper back into a soft rounded V.
+  const halfArc = 1.22;
+  const drape = fittedPanel(20, 10, 0.010, (u, down, depth, p) => {
+    const x = 2 * u - 1;
+    const angle = Math.PI + x * halfArc;
+    const yBot = 0.258 - 0.205 * (1 - Math.abs(x) ** 1.55);
+    const y = lerp(0.271, yBot, down);
+    const lift = 0.021 + 0.016 * smoothstep(0.27, 0.19, y) + 0.01 * down * down;
+    const fold = (0.0055 * Math.sin(x * 10.5 + 0.6) + 0.0022 * Math.sin(x * 23)) * down ** 1.3;
+    chestPoint(angle, y, lift + fold + depth, p);
+  });
+  paintVertexColors(drape, (_x, _y, _z, u, v, color) => {
+    const fold = 0.5 + 0.5 * Math.sin((2 * u - 1) * 10.5 + 0.6);
+    const s = 0.86 + 0.12 * fold * (1 - v) + 0.04 * v;
+    color.setRGB(s, s * 0.97, s * 0.93);
+  });
+  add(b.spineUpper, 'Shoulder mantle', drape, m.scarfMat, true);
+
+  // 3. Sculpted knot at the nape that the tails fall from.
+  const knot = loft([[-0.021, 0.006, 0.005], [-0.015, 0.022, 0.016], [-0.004, 0.029, 0.021],
+    [0.008, 0.027, 0.020], [0.016, 0.019, 0.015], [0.021, 0.006, 0.005]], 14, (p, a, row) => {
+    const lump = 1 + 0.16 * Math.sin(a * 3 + row * 1.3);
+    p.x *= lump;
+    p.z *= lump;
+  });
+  add(b.spineUpper, 'Scarf knot', knot, m.scarfMat, true).position.set(0.014, 0.246, -0.142);
+
+  // 4. Hanging tail chains (rig nodes only; the cloth itself is a live ribbon in AelionRig).
+  const chain = (x: number, y: number, z: number, length: number, name: string) => {
+    const nodes = [pivot(b.spineUpper, name, x, y, z)];
+    for (let i = 1; i < 6; i++) nodes.push(pivot(nodes[i - 1], name + i, 0, -length, 0));
+    return nodes;
+  };
+  return {
+    scarfCollar,
+    scarfTailA: chain(0.006, 0.236, -0.156, 0.098, 'ScarfA'),
+    scarfTailB: chain(0.030, 0.232, -0.162, 0.074, 'ScarfB'),
+  };
+}
+
+/** Tooled leather scabbard with antique-brass locket, bands and chape, worn across the back. */
+function makeScabbard(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMesh) {
+  const frameQ = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, -1, 0), SCABBARD_DIR);
+  const sheath = pivot(b.spineUpper, 'BackScabbard', SCABBARD_THROAT.x, SCABBARD_THROAT.y, SCABBARD_THROAT.z);
+  sheath.quaternion.copy(frameQ);
+  const L = SCABBARD_LENGTH;
+  const body = loft([
+    [-L + 0.075, 0.021, 0.011], [-0.62, 0.025, 0.0125], [-0.3, 0.029, 0.014],
+    [-0.05, 0.032, 0.0155], [-0.03, 0.032, 0.0155],
+  ], 12, (p) => {
+    // Lenticular section: a raised spine ridge down the outer face.
+    if (p.z < 0) p.z *= 1.25;
+  });
+  add(sheath, 'Scabbard leather', body, m.leatherMat, true);
+  // Brass locket at the throat with a mouth lip, two bands, and a pointed chape.
+  add(sheath, 'Scabbard locket', loft([[-0.062, 0.034, 0.0172], [-0.058, 0.036, 0.018],
+    [-0.006, 0.036, 0.018], [0.0, 0.039, 0.0195], [0.006, 0.037, 0.018]], 12), m.goldMat, true);
+  for (const [y, rx, rz] of [[-0.27, 0.0318, 0.0192], [-0.55, 0.0282, 0.0172]]) {
+    add(sheath, 'Scabbard band', band(rx, rz, y, 0.014, 12), m.goldMat);
+  }
+  add(sheath, 'Scabbard chape', loft([[-L, 0.002, 0.002], [-L + 0.03, 0.013, 0.008],
+    [-L + 0.075, 0.023, 0.0122], [-L + 0.085, 0.024, 0.0128]], 10), m.goldMat, true);
+  const gem = add(sheath, 'Locket gem', new THREE.OctahedronGeometry(1), m.swordGemMat);
+  gem.position.set(0, -0.032, -0.02);
+  gem.scale.set(0.009, 0.013, 0.005);
+  // Carrying loop riveted to the baldric.
+  const loop = add(sheath, 'Scabbard loop', frame(0.016, 0.05, 0.004), m.darkLeatherMat);
+  loop.position.set(0, -0.2, 0.016);
+  loop.rotation.y = Math.PI / 2;
+  // Sheathed sword: blade enters the throat, hilt rides over the right shoulder.
+  const socketQ = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), SCABBARD_DIR);
+  const socketPos = SCABBARD_THROAT.clone().addScaledVector(SCABBARD_DIR, -0.14);
+  return { position: socketPos, quaternion: socketQ };
 }
 
 function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMesh) {
@@ -317,13 +406,13 @@ function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddM
     add(b.spineUpper, name, geo, mat);
     layers.push(cut);
   }
-  piece('Left cuirass yoke', [[0.263, 1.04, 0.37], [0.211, 0.95, 0.46],
+  piece('Left cuirass yoke', [[0.242, 1.08, 0.38], [0.211, 0.95, 0.46],
     [0.138, 0.85, 0.48], [0.086, 0.99, 0.39], [0.037, 1.25, 0.19]], m.embossedLeatherMat);
   piece('Scapular plate', [[0.255, Math.PI, 1.11], [0.191, Math.PI, 1.05],
     [0.112, Math.PI, 1.04], [0.072, Math.PI, 0.74], [0.049, Math.PI, 0.3]], m.embossedLeatherMat);
   piece('Front cross strap', [[0.224, 1.2, 0.15], [0.155, 0.53, 0.13],
     [0.103, -0.08, 0.13], [0.046, -0.63, 0.15], [-0.017, -1.47, 0.18]], m.leatherMat);
-  piece('Main baldric', [[0.263, -1.06, 0.16], [0.202, -0.63, 0.13],
+  piece('Main baldric', [[0.25, -1.1, 0.16], [0.202, -0.63, 0.13],
     [0.104, -0.15, 0.13], [0.007, 0.35, 0.14], [-0.104, 0.85, 0.16],
     [-0.19, 1.44, 0.17]], m.leatherMat);
   piece('Back cross strap', [[0.253, 2.03, 0.16], [0.143, 2.68, 0.15],
@@ -397,22 +486,31 @@ function makeWaist(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMes
     [0.12, -0.079, 0.116], [0.127, -0.135, 0.124]], 0.025, 0.008, [0.6, 0, 0.8],
     t => 1 - 0.30 * smoothstep(0.86, 1, t)), m.leatherMat);
 
-  const pouch = pivot(waist, 'Rear right pouch', -0.101, 0.01, -0.104);
-  pouch.rotation.y = -2.54;
   const squared = (p: THREE.Vector3, a: number) => {
     // Broaden the corners of an ellipse to make the gusset a soft leather satchel.
     p.x *= 1 + 0.37 * Math.cos(a) ** 2;
     p.z *= 1 + 0.37 * Math.sin(a) ** 2;
   };
-  add(pouch, 'Pouch gusset', loft([[-0.084, 0.041, 0.019], [-0.078, 0.052, 0.026],
-    [-0.061, 0.055, 0.032], [-0.015, 0.054, 0.031], [0.013, 0.047, 0.024]], 16, squared), m.leatherMat, true);
-  add(pouch, 'Envelope flap', fittedPanel(8, 6, 0.007, (u, down, depth, p) => {
-    const x = 2 * u - 1;
-    p.set(x * (0.049 - 0.005 * down), 0.016 - down * (0.043 + 0.012 * (1 - x * x)),
-      0.022 + 0.015 * Math.sin(down * 1.8) - 0.009 * x * x + depth);
-  }), m.leatherMat, true);
-  const stud = add(pouch, 'Pouch stud', new THREE.OctahedronGeometry(0.006), m.goldMat);
-  stud.position.set(0, -0.027, 0.042);
+  const satchel = (name: string, x: number, y: number, z: number, yaw: number, k: number) => {
+    const pouch = pivot(waist, name, x, y, z);
+    pouch.rotation.y = yaw;
+    pouch.scale.setScalar(k);
+    add(pouch, 'Pouch gusset', loft([[-0.084, 0.041, 0.019], [-0.078, 0.052, 0.026],
+      [-0.061, 0.055, 0.032], [-0.015, 0.054, 0.031], [0.013, 0.047, 0.024]], 16, squared), m.leatherMat, true);
+    add(pouch, 'Envelope flap', fittedPanel(8, 6, 0.007, (u, down, depth, p) => {
+      const fx = 2 * u - 1;
+      p.set(fx * (0.049 - 0.005 * down), 0.016 - down * (0.043 + 0.012 * (1 - fx * fx)),
+        0.022 + 0.015 * Math.sin(down * 1.8) - 0.009 * fx * fx + depth);
+    }), m.leatherMat, true);
+    // A darker welt strap over the flap and a brass stud.
+    const strap = add(pouch, 'Flap strap', sweep([[0, 0.012, 0.03], [0, -0.012, 0.039],
+      [0, -0.034, 0.041]], 0.012, 0.004, [0, 0, 1]), m.darkLeatherMat);
+    strap.position.z = 0.002;
+    const stud = add(pouch, 'Pouch stud', new THREE.OctahedronGeometry(0.006), m.goldMat);
+    stud.position.set(0, -0.031, 0.044);
+  };
+  satchel('Rear right pouch', -0.101, 0.01, -0.104, -2.54, 1);
+  satchel('Rear left pouch', 0.108, 0.004, -0.098, 2.62, 0.78);
 
   const compass = pivot(waist, 'RelicCompass', 0.168, 0.015, 0.055);
   // Orient the face of the object, leaving the animator's pendulum axes intact.
@@ -420,15 +518,29 @@ function makeWaist(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMes
   face.rotation.y = 1.04;
   const loop = add(face, 'Compass suspension loop', frame(0.019, 0.054, 0.004), m.leatherMat);
   loop.position.y = 0.061;
-  const bezel = add(face, 'Compass bezel', new THREE.TorusGeometry(0.036, 0.006, 6, 20), m.goldMat, true);
+  // Ancient dark-teal stone backplate, gold bezel, engraved inner ring and glowing rune ticks.
+  const plate = add(face, 'Relic backplate', new THREE.CylinderGeometry(0.037, 0.04, 0.01, 24), m.darkLeatherMat, true);
+  plate.rotation.x = Math.PI / 2;
+  plate.position.z = -0.004;
+  const bezel = add(face, 'Compass bezel', new THREE.TorusGeometry(0.036, 0.0062, 6, 24), m.goldMat, true);
   bezel.position.z = 0.002;
+  const inner = add(face, 'Engraved inner ring', new THREE.TorusGeometry(0.0255, 0.0017, 4, 24), m.goldMat);
+  inner.position.z = 0.003;
   const core = add(face, 'Compass crystal', new THREE.OctahedronGeometry(1, 1), m.compassCoreMat);
-  core.scale.set(0.033, 0.034, 0.01);
+  core.scale.set(0.019, 0.024, 0.008);
+  core.position.z = 0.002;
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    const tick = add(face, 'Rune tick', new THREE.BoxGeometry(1, 1, 1), m.compassCoreMat);
+    tick.position.set(0.0305 * Math.sin(a), 0.0305 * Math.cos(a), 0.003);
+    tick.scale.set(0.0022, i % 2 ? 0.0038 : 0.0068, 0.002);
+    tick.rotation.z = -a;
+  }
   for (let i = 0; i < 4; i++) {
-    const a = i * Math.PI / 2;
+    const a = i * Math.PI / 2 + Math.PI / 4;
     const claw = add(face, 'Bezel cardinal tooth', new THREE.OctahedronGeometry(1), m.goldMat);
-    claw.position.set(0.033 * Math.sin(a), 0.033 * Math.cos(a), 0.008);
-    claw.scale.set(0.004, 0.009, 0.004);
+    claw.position.set(0.039 * Math.sin(a), 0.039 * Math.cos(a), 0.004);
+    claw.scale.set(0.004, 0.008, 0.004);
     claw.rotation.z = -a;
   }
   return compass;
@@ -536,7 +648,19 @@ function makeBlade(m: HeroClothingMaterials, add: AddMesh) {
       [sign * 0.083, 0.125, 0], [sign * 0.113, 0.15, 0], [sign * 0.122, 0.169, 0]],
     0.035, 0.022, [0, 0, 1], t => 1.05 - 0.98 * smoothstep(0.25, 1, t));
     addSword('Swept guard wing', wing, m.swordGoldMat, true);
+    // Lower feather of the winged guard, curling back toward the grip.
+    const feather = sweep([[sign * 0.02, 0.104, 0.002], [sign * 0.05, 0.095, 0.002],
+      [sign * 0.08, 0.1, 0.001], [sign * 0.097, 0.116, 0]],
+    0.019, 0.013, [0, 0, 1], t => 1 - 0.9 * smoothstep(0.3, 1, t));
+    addSword('Guard feather', feather, m.swordGoldMat, true);
+    // Relic filigree: a small glowing inlay set into each wing.
+    const inlay = addSword('Wing inlay', new THREE.OctahedronGeometry(1), m.swordGemMat);
+    inlay.position.set(sign * 0.064, 0.121, 0.0);
+    inlay.scale.set(0.0085, 0.0045, 0.0135);
   }
+  const cap = addSword('Pommel ring', new THREE.TorusGeometry(0.0165, 0.0038, 6, 16), m.swordGoldMat);
+  cap.rotation.x = Math.PI / 2;
+  cap.position.y = -0.118;
   const jewel = addSword('Guard jewel', new THREE.OctahedronGeometry(1), m.swordGemMat);
   jewel.position.y = 0.12;
   jewel.scale.set(0.018, 0.023, 0.029);
@@ -594,6 +718,7 @@ export function buildHeroClothing(bones: HeroClothingBoneSet, mats: HeroClothing
     tunicFlapL: makeSkirt(bones, mats, add, 'TunicLeft', Math.PI / 2, true, 0.264),
     tunicFlapR: makeSkirt(bones, mats, add, 'TunicRight', -Math.PI / 2, true, 0.264),
     compassPivot: makeWaist(bones, mats, add),
-    ...makeCowl(bones, mats, add), ...makeBlade(mats, add),
+    scabbardSocket: makeScabbard(bones, mats, add),
+    ...makeMantle(bones, mats, add), ...makeBlade(mats, add),
   };
 }

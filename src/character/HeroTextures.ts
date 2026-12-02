@@ -49,34 +49,72 @@ function stitch(ctx: CanvasRenderingContext2D, seam: Path2D, thread: string): vo
   ctx.restore();
 }
 
+/** Embroidery with a recessed thread shadow, a crisp ivory body and a sunlit top sheen. */
+function embroider(ctx: CanvasRenderingContext2D, path: Path2D, width: number): void {
+  ctx.save();
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'square';
+  ctx.translate(0.8, 1.4);
+  ctx.strokeStyle = 'rgba(8,38,66,0.55)';
+  ctx.lineWidth = width + 1.6;
+  ctx.stroke(path);
+  ctx.translate(-0.8, -1.4);
+  ctx.strokeStyle = '#EEF6EE';
+  ctx.lineWidth = width;
+  ctx.stroke(path);
+  ctx.translate(-0.3, -0.7);
+  ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+  ctx.lineWidth = Math.max(0.8, width * 0.28);
+  ctx.stroke(path);
+  ctx.restore();
+}
+
 export function createTunicTexture(): THREE.CanvasTexture {
   const tex = paintedTexture(512, ctx => {
-    fabricGround(ctx, '#1C92D1', '#1474AC');
-    const ivory = '#EBF4E9';
-    const chest = new Path2D('M-53 20 L-36 45 L-14 40 L0 58 L14 40 L36 45 L53 20 M-34 61 L-21 52 L-9 64 L-21 76 Z M34 61 L21 52 L9 64 L21 76 Z M0 66 L12 79 L0 94 L-12 79 Z M-7 99 L0 108 L7 99');
+    fabricGround(ctx, '#1F98D6', '#1270A8');
+    // Soft painted fold shading: long vertical cloth valleys, darker toward the hem.
+    for (let x = 0; x < 512; x += 32) {
+      const fold = ctx.createLinearGradient(x, 0, x + 32, 0);
+      fold.addColorStop(0, 'rgba(9,48,88,0)');
+      fold.addColorStop(0.5, 'rgba(9,48,88,0.085)');
+      fold.addColorStop(1, 'rgba(9,48,88,0)');
+      ctx.fillStyle = fold;
+      ctx.fillRect(x, 120, 32, 392);
+    }
+    const sheen = ctx.createLinearGradient(0, 0, 0, 512);
+    sheen.addColorStop(0, 'rgba(160,226,255,0.10)');
+    sheen.addColorStop(0.3, 'rgba(160,226,255,0)');
+    sheen.addColorStop(0.85, 'rgba(6,30,60,0)');
+    sheen.addColorStop(1, 'rgba(6,30,60,0.16)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Crisp geometric chest yoke: stepped chevron, twin lozenges, a central diamond and drop.
+    const chest = new Path2D('M-56 20 L-38 46 L-15 41 L0 59 L15 41 L38 46 L56 20 M-34 61 L-21 52 L-9 64 L-21 76 Z M34 61 L21 52 L9 64 L21 76 Z M0 66 L12 79 L0 94 L-12 79 Z M-7 100 L0 109 L7 100');
+    const chestFine = new Path2D('M-46 30 L-36 40 M46 30 L36 40 M-25 64 L-21 60 L-17 64 L-21 68 Z M25 64 L21 60 L17 64 L21 68 Z M-3 80 L0 77 L3 80 L0 83 Z');
     const hem = new Path2D('M-64 485 Q-33 488 -9 486 L-9 478 L-18 469 Q-7 473 0 480 Q7 473 18 469 L9 478 L9 486 Q33 488 64 485 M-48 476 L-42 467 L-38 475 Z M48 476 L42 467 L38 475 Z');
+    const hemSteps = new Path2D('M-64 494 L-56 494 L-56 490 L-48 490 L-48 494 L-40 494 L-40 490 L-32 490 L-32 494 M32 494 L40 494 L40 490 L48 490 L48 494 L56 494 L56 490 L64 490 L64 494');
     // Front and back crests straddle a lathe's seam and opposite meridian.
     for (const x of [0, 256, 512]) {
       ctx.save();
       ctx.translate(x, 0);
-      ctx.strokeStyle = ivory;
-      ctx.lineWidth = 4;
-      ctx.stroke(chest);
+      embroider(ctx, chest, 3.4);
+      embroider(ctx, chestFine, 1.4);
       ctx.restore();
     }
-    ctx.strokeStyle = ivory;
-    ctx.lineWidth = 4;
-    ctx.stroke(new Path2D('M0 10 Q64 0 128 9 T256 9 T384 9 T512 10'));
+    embroider(ctx, new Path2D('M0 10 Q64 0 128 9 T256 9 T384 9 T512 10'), 3.2);
+    embroider(ctx, new Path2D('M0 16 Q64 7 128 15 T256 15 T384 15 T512 16'), 1.1);
     for (let x = 0; x <= 512; x += 128) {
       ctx.save();
       ctx.translate(x, 0);
-      ctx.lineWidth = 3.5;
-      ctx.stroke(hem);
+      embroider(ctx, hem, 3);
+      embroider(ctx, hemSteps, 1.4);
       ctx.restore();
     }
-    stitch(ctx, new Path2D('M0 498 H512 M128 12 V477 M384 12 V477'), 'rgba(178,213,218,.63)');
+    stitch(ctx, new Path2D('M0 502 H512 M128 12 V477 M384 12 V477'), 'rgba(190,226,232,.7)');
   });
   tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -99,10 +137,14 @@ function paintLeather(ctx: CanvasRenderingContext2D, base: string, highlight: st
     ctx.quadraticCurveTo(x + length * 0.6, y - 2, x + length, y - 1 + random() * 3);
     ctx.stroke();
   }
-  ctx.fillStyle = 'rgba(245,207,158,.26)';
+  // Burnished dark edges with a warm sunlit crest just inside them.
+  ctx.fillStyle = 'rgba(38,22,14,.45)';
+  ctx.fillRect(0, 0, 256, 3);
+  ctx.fillRect(0, 253, 256, 3);
+  ctx.fillStyle = 'rgba(250,214,164,.34)';
   ctx.fillRect(0, 4, 256, 2);
   ctx.fillRect(0, 250, 256, 1);
-  stitch(ctx, new Path2D('M0 13 H256 M0 242 H256'), '#C2A180');
+  stitch(ctx, new Path2D('M0 13 H256 M0 242 H256'), '#D9B98E');
 }
 
 export function createLeatherTexture(baseHex = '#654733', highlightHex = '#896449'): THREE.CanvasTexture {
@@ -133,23 +175,122 @@ export function createEmbossedLeatherTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function createScarfTexture(): THREE.CanvasTexture {
-  return paintedTexture(256, ctx => {
-    fabricGround(ctx, '#49535E', '#2E363F');
-    const ribs = new Path2D();
-    for (let x = -8; x < 264; x += 8) {
-      for (let y = -6; y < 256; y += 8) {
-        ribs.moveTo(x, y);
-        ribs.quadraticCurveTo(x + 1, y + 4, x + 3, y + 6);
-        ribs.lineTo(x + 6, y);
-      }
+/** Hand-loomed wool: warm ivory twill, soft weft slubs and darker pile in the valleys. */
+function wovenWool(ctx: CanvasRenderingContext2D, w: number, h: number, seed: number): void {
+  const wash = ctx.createLinearGradient(0, 0, 0, h);
+  wash.addColorStop(0, '#EFE4CC');
+  wash.addColorStop(0.55, '#E4D5B6');
+  wash.addColorStop(1, '#D3C09C');
+  ctx.fillStyle = wash;
+  ctx.fillRect(0, 0, w, h);
+  const random = createSeededRandom(seed);
+  // Diagonal twill ribs.
+  ctx.strokeStyle = 'rgba(120,92,58,0.10)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  for (let x = -h; x < w + h; x += 5) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + h * 0.55, h);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,250,236,0.12)';
+  ctx.beginPath();
+  for (let x = -h + 2; x < w + h; x += 5) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + h * 0.55, h);
+  }
+  ctx.stroke();
+  // Weft slubs.
+  for (let i = 0; i < 520; i++) {
+    const x = random() * w, y = random() * h;
+    ctx.fillStyle = i % 2 ? 'rgba(255,248,228,0.22)' : 'rgba(118,88,56,0.12)';
+    ctx.fillRect(x, y, 2 + random() * 7, 1);
+  }
+}
+
+/** Antique Hylian gold braid with a dark bed, bright crest and stamped step motif. */
+function goldTrim(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, vertical: boolean): void {
+  ctx.save();
+  ctx.fillStyle = '#5A3A16';
+  ctx.fillRect(x, y, w, h);
+  const g = vertical ? ctx.createLinearGradient(x, 0, x + w, 0) : ctx.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0.08, '#8A6224');
+  g.addColorStop(0.35, '#E8C766');
+  g.addColorStop(0.55, '#F7E3A0');
+  g.addColorStop(0.8, '#B68833');
+  g.addColorStop(0.95, '#6E4A1C');
+  ctx.fillStyle = g;
+  if (vertical) ctx.fillRect(x + 1, y, w - 2, h);
+  else ctx.fillRect(x, y + 1, w, h - 2);
+  ctx.strokeStyle = 'rgba(70,42,14,0.75)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  const step = Math.max(w, h) > 0 ? (vertical ? w : h) * 0.9 : 8;
+  if (vertical) {
+    for (let yy = y; yy < y + h; yy += step) {
+      ctx.moveTo(x + w * 0.25, yy);
+      ctx.lineTo(x + w * 0.5, yy + step * 0.5);
+      ctx.lineTo(x + w * 0.75, yy);
     }
-    ctx.strokeStyle = 'rgba(199,207,200,.11)';
-    ctx.stroke(ribs);
-    ctx.fillStyle = '#424B53';
-    ctx.fillRect(0, 227, 256, 5);
-    ctx.fillRect(0, 237, 256, 2);
+  } else {
+    for (let xx = x; xx < x + w; xx += step) {
+      ctx.moveTo(xx, y + h * 0.25);
+      ctx.lineTo(xx + step * 0.5, y + h * 0.5);
+      ctx.lineTo(xx, y + h * 0.75);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Cowl & shoulder drape: woven ivory wool, madder-red woven bands and a gold hem (v = 0). */
+export function createScarfTexture(): THREE.CanvasTexture {
+  const tex = paintedTexture(256, ctx => {
+    wovenWool(ctx, 256, 256, 4421);
+    // Madder bands sit just above the hem; a thin pair rides higher on the roll.
+    ctx.fillStyle = '#A8442E';
+    ctx.fillRect(0, 214, 256, 9);
+    ctx.fillStyle = 'rgba(168,68,46,0.85)';
+    ctx.fillRect(0, 200, 256, 3);
+    ctx.fillRect(0, 92, 256, 3);
+    ctx.fillRect(0, 99, 256, 2);
+    // Little woven lozenges in the main band.
+    ctx.fillStyle = '#F1E3C4';
+    for (let x = 4; x < 256; x += 16) {
+      ctx.beginPath();
+      ctx.moveTo(x, 218.5);
+      ctx.lineTo(x + 4, 215);
+      ctx.lineTo(x + 8, 218.5);
+      ctx.lineTo(x + 4, 222);
+      ctx.closePath();
+      ctx.fill();
+    }
+    goldTrim(ctx, 0, 236, 256, 20, false);
   });
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/** Scarf tails: u across the cloth (gold-bound selvedges), v from knot (0) to pointed tip (1). */
+export function createScarfTailTexture(): THREE.CanvasTexture {
+  const tex = paintedTexture(256, ctx => {
+    wovenWool(ctx, 256, 256, 9127);
+    // Long madder stripes run down the tail, then a woven band near the tip.
+    ctx.fillStyle = '#A8442E';
+    ctx.fillRect(34, 0, 8, 256);
+    ctx.fillRect(214, 0, 8, 256);
+    ctx.fillStyle = 'rgba(168,68,46,0.8)';
+    ctx.fillRect(48, 0, 3, 256);
+    ctx.fillRect(205, 0, 3, 256);
+    ctx.fillRect(0, 40, 256, 10);
+    ctx.fillRect(0, 56, 256, 3);
+    goldTrim(ctx, 0, 0, 22, 256, true);
+    goldTrim(ctx, 234, 0, 22, 256, true);
+    goldTrim(ctx, 0, 0, 256, 22, false);
+  });
+  tex.anisotropy = 4;
+  return tex;
 }
 
 export function createChainmailTexture(): THREE.CanvasTexture {
@@ -212,7 +353,7 @@ export function createTrousersTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-const irisPalette = { ring: '#082034', upper: '#0D4B7A', mid: '#1396DC', lower: '#29D8FF', pupil: '#071019' };
+const irisPalette = { ring: '#04121F', upper: '#0A3D66', mid: '#1588CE', lower: '#3FE0FF', pupil: '#050B12' };
 
 export function createIrisTexture(): THREE.CanvasTexture {
   return paintedTexture(256, ctx => {
@@ -223,40 +364,59 @@ export function createIrisTexture(): THREE.CanvasTexture {
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
     };
+    // Dark limbal ring framing a deep painterly cerulean iris.
     disc(0, 0, 127.5, irisPalette.ring);
-    const color = ctx.createLinearGradient(0, -117, 0, 117);
+    const color = ctx.createLinearGradient(0, -112, 0, 112);
     color.addColorStop(0, irisPalette.upper);
-    color.addColorStop(0.34, '#115C86');
-    color.addColorStop(0.64, irisPalette.mid);
-    color.addColorStop(1, irisPalette.lower);
-    disc(0, 0, 117, color);
+    color.addColorStop(0.3, '#0F5A8E');
+    color.addColorStop(0.62, irisPalette.mid);
+    color.addColorStop(0.9, irisPalette.lower);
+    color.addColorStop(1, '#2FB4E0');
+    disc(0, 0, 112, color);
+    // Radial stroma fibres.
     const random = createSeededRandom(785);
-    for (let i = 0; i < 180; i++) {
-      const a = i * Math.PI / 90 + random() * 0.025;
-      const start = 58 + random() * 35, end = start + 5 + random() * 18;
-      ctx.strokeStyle = i % 3 ? 'rgba(5,52,84,.13)' : 'rgba(169,240,246,.20)';
-      ctx.lineWidth = 0.6 + random() * 0.9;
+    for (let i = 0; i < 220; i++) {
+      const a = i * Math.PI / 110 + random() * 0.025;
+      const start = 46 + random() * 30, end = start + 12 + random() * 34;
+      ctx.strokeStyle = i % 3 ? 'rgba(4,40,70,.18)' : 'rgba(170,240,250,.24)';
+      ctx.lineWidth = 0.6 + random() * 1.1;
       ctx.beginPath();
       ctx.moveTo(start * Math.cos(a), start * Math.sin(a));
-      ctx.lineTo(end * Math.cos(a + 0.018), end * Math.sin(a + 0.018));
+      ctx.lineTo(end * Math.cos(a + 0.02), end * Math.sin(a + 0.02));
       ctx.stroke();
     }
-    const crescent = ctx.createRadialGradient(0, -16, 58, 0, -16, 110);
-    crescent.addColorStop(0, 'rgba(41,216,255,0)');
-    crescent.addColorStop(0.8, 'rgba(41,216,255,.62)');
-    crescent.addColorStop(1, 'rgba(41,216,255,0)');
+    // Luminous lower crescent: sky bounce through the cornea.
+    const crescent = ctx.createRadialGradient(0, -22, 54, 0, -22, 116);
+    crescent.addColorStop(0, 'rgba(80,232,255,0)');
+    crescent.addColorStop(0.72, 'rgba(96,236,255,.78)');
+    crescent.addColorStop(1, 'rgba(96,236,255,0)');
     ctx.fillStyle = crescent;
     ctx.beginPath();
-    ctx.arc(0, -16, 110, 0.14 * Math.PI, 0.86 * Math.PI);
+    ctx.arc(0, -22, 116, 0.12 * Math.PI, 0.88 * Math.PI);
     ctx.fill();
-    const innerShadow = ctx.createRadialGradient(0, -12, 49, 0, -12, 100);
-    innerShadow.addColorStop(0, 'rgba(7,40,58,.92)');
-    innerShadow.addColorStop(0.52, 'rgba(7,52,73,.38)');
-    innerShadow.addColorStop(1, 'rgba(7,52,73,0)');
-    disc(0, -12, 100, innerShadow);
-    disc(0, -12, 55, irisPalette.pupil);
-    disc(-31, -49, 17, '#FCFFFF');
-    disc(39, 43, 6, '#E7FCFF');
+    // Upper-lid cast shadow: a soft dark cap across the top third.
+    const lidShadow = ctx.createLinearGradient(0, -128, 0, -10);
+    lidShadow.addColorStop(0, 'rgba(2,14,28,.92)');
+    lidShadow.addColorStop(0.55, 'rgba(2,20,38,.55)');
+    lidShadow.addColorStop(1, 'rgba(2,20,38,0)');
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, 112, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = lidShadow;
+    ctx.fillRect(-128, -128, 256, 118);
+    ctx.restore();
+    // Inner limbal darkening around the pupil.
+    const innerShadow = ctx.createRadialGradient(0, -8, 40, 0, -8, 86);
+    innerShadow.addColorStop(0, 'rgba(4,30,50,.9)');
+    innerShadow.addColorStop(0.5, 'rgba(4,40,62,.32)');
+    innerShadow.addColorStop(1, 'rgba(4,40,62,0)');
+    disc(0, -8, 86, innerShadow);
+    disc(0, -8, 44, irisPalette.pupil);
+    // Crisp dual catchlights: big sun key upper-left, small sky bounce lower-right.
+    disc(-30, -44, 19, '#FFFFFF');
+    disc(-12, -56, 6, 'rgba(255,255,255,.85)');
+    disc(38, 40, 8, '#E9FDFF');
   });
 }
 
@@ -268,37 +428,68 @@ export function createBladeTexture(): THREE.CanvasTexture {
   canvas.height = height;
   const ctx = canvas.getContext('2d')!;
 
-  // Polished steel-turquoise BotW blade gradient
+  // Cel-metal bevels: bright honed edges, cool steel flats, a deep teal fuller channel.
   const grad = ctx.createLinearGradient(0, 0, width, 0);
-  grad.addColorStop(0, '#D4F5F3');
-  grad.addColorStop(0.32, '#71C6CD');
-  grad.addColorStop(0.5, '#3C93A6');
-  grad.addColorStop(0.68, '#71C6CD');
-  grad.addColorStop(1, '#D4F5F3');
+  grad.addColorStop(0, '#F2FFFE');
+  grad.addColorStop(0.07, '#CDEFF0');
+  grad.addColorStop(0.1, '#7FC4CC');
+  grad.addColorStop(0.3, '#9ED8DC');
+  grad.addColorStop(0.39, '#5FAAB8');
+  grad.addColorStop(0.42, '#1E5468');
+  grad.addColorStop(0.5, '#164658');
+  grad.addColorStop(0.58, '#1E5468');
+  grad.addColorStop(0.61, '#5FAAB8');
+  grad.addColorStop(0.7, '#9ED8DC');
+  grad.addColorStop(0.9, '#7FC4CC');
+  grad.addColorStop(0.93, '#CDEFF0');
+  grad.addColorStop(1, '#F2FFFE');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
+  // Crisp specular bevel lines either side of the fuller.
+  ctx.fillStyle = 'rgba(236,255,255,0.85)';
+  ctx.fillRect(width * 0.355, 30, 2, height - 60);
+  ctx.fillRect(width * 0.63, 30, 2, height - 60);
+  // The fuller fades out toward the point.
+  const fade = ctx.createLinearGradient(0, 0, 0, 120);
+  fade.addColorStop(0, 'rgba(158,216,220,1)');
+  fade.addColorStop(1, 'rgba(158,216,220,0)');
+  ctx.fillStyle = fade;
+  ctx.fillRect(width * 0.36, 0, width * 0.28, 120);
 
-  // Etched glowing cyan Sheikah/Zonai runes along center fuller
-  ctx.strokeStyle = '#92FFF6';
+  // Luminous cyan relic glyphs inlaid along the fuller.
+  ctx.strokeStyle = '#A6FFF7';
   ctx.shadowColor = '#4CE8D6';
-  ctx.shadowBlur = 10;
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(width * 0.5, 44);
-  ctx.lineTo(width * 0.5, height - 48);
-  ctx.stroke();
-
-  for (let y = 90; y < height - 90; y += 56) {
-    ctx.beginPath();
-    ctx.moveTo(width * 0.5, y - 16);
-    ctx.lineTo(width * 0.5 + 14, y);
-    ctx.lineTo(width * 0.5, y + 16);
-    ctx.lineTo(width * 0.5 - 14, y);
-    ctx.closePath();
-    ctx.stroke();
+  ctx.shadowBlur = 9;
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const cx = width * 0.5;
+  const glyphs = [
+    'M0 -14 L0 14 M-7 -6 L0 0 L7 -6',
+    'M-7 -12 L7 -12 L0 0 L7 12 L-7 12',
+    'M0 -14 L-8 0 L0 14 L8 0 Z M0 -5 L0 5',
+    'M-7 -12 L-7 12 M-7 0 L7 -10 M-7 0 L7 10',
+    'M-8 -10 Q0 -16 8 -10 L0 0 L8 10 Q0 16 -8 10',
+    'M0 -14 L0 14 M-8 -8 L8 -8 M-8 8 L8 8',
+  ];
+  let k = 0;
+  for (let y = height - 96; y > 150; y -= 50) {
+    ctx.save();
+    ctx.translate(cx, y);
+    ctx.stroke(new Path2D(glyphs[k++ % glyphs.length]));
+    ctx.restore();
   }
+  ctx.shadowBlur = 0;
+  // Thin channel line linking the glyphs.
+  ctx.strokeStyle = 'rgba(120,250,240,0.55)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(cx, height - 40);
+  ctx.lineTo(cx, 128);
+  ctx.stroke();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   return tex;
 }

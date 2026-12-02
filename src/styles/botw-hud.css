@@ -19,13 +19,13 @@
   background:
     linear-gradient(
       180deg,
-      rgba(9, 13, 17, 0.5) 0%,
-      rgba(9, 13, 17, 0.14) 30%,
-      rgba(9, 13, 17, 0) 50%,
-      rgba(9, 13, 17, 0.12) 70%,
-      rgba(9, 13, 17, 0.55) 100%
+      rgba(16, 28, 42, 0.16) 0%,
+      rgba(16, 28, 42, 0.04) 20%,
+      rgba(16, 28, 42, 0) 42%,
+      rgba(9, 13, 17, 0.08) 74%,
+      rgba(9, 13, 17, 0.44) 100%
     ),
-    radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(9, 13, 17, 0.35) 100%);
+    radial-gradient(125% 95% at 50% 44%, transparent 62%, rgba(12, 20, 30, 0.14) 100%);
 }
 
 .ws-title__head,
@@ -61,8 +61,8 @@
   font-weight: 600;
   letter-spacing: 0.2em;
   line-height: 1;
-  filter: drop-shadow(0 2px 0 rgba(52, 37, 12, 0.55)) drop-shadow(0 0 18px rgba(229, 188, 94, 0.38))
-    drop-shadow(0 4px 14px rgba(0, 0, 0, 0.4));
+  filter: drop-shadow(0 2px 0 rgba(42, 30, 10, 0.68)) drop-shadow(0 0 18px rgba(229, 188, 94, 0.42))
+    drop-shadow(0 3px 16px rgba(10, 18, 28, 0.58));
 }
 
 .ws-title__head .ws-rule {

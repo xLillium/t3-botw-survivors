@@ -4966,6 +4966,13 @@ body[data-ws-touch='true'] .ws-ui .ws-foot--touch {
     visibility 0s linear 0s;
 }
 
+.ws-ui[data-rotate-gate='true'] .ws-pause {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: none;
+}
+
 .ws-rotate-gate__inner {
   display: flex;
   flex-direction: column;
@@ -5050,6 +5057,14 @@ body[data-ws-touch='true'] .ws-ui .ws-foot--touch {
 
 .ws-install-modal {
   z-index: 9;
+  background: rgba(6, 10, 14, 0.78);
+}
+
+.ws-ui[data-install-open='true'] .ws-title,
+.ws-ui[data-install-open='true'] .ws-pause,
+.ws-ui[data-install-open='true'] .ws-rotate-gate {
+  opacity: 0.12;
+  pointer-events: none;
 }
 
 .ws-ui[data-install-open='true'] .ws-install-modal {
@@ -5057,17 +5072,18 @@ body[data-ws-touch='true'] .ws-ui .ws-foot--touch {
   visibility: visible;
   pointer-events: auto;
   transition:
-    opacity 0.26s ease,
+    opacity 0.22s ease,
     visibility 0s linear 0s;
 }
 
 .ws-ui[data-install-open='true'] .ws-install-modal .ws-panel {
-  animation: ws-panel-in 0.4s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+  animation: ws-panel-in 0.34s cubic-bezier(0.2, 0.9, 0.25, 1) both;
 }
 
 .ws-install-modal__panel {
   width: min(440px, 100%);
   padding: 22px 20px 18px;
+  background: linear-gradient(180deg, rgba(22, 31, 39, 0.98), rgba(11, 16, 21, 0.99));
   outline: none;
 }
 

@@ -234,8 +234,13 @@ export class InputController {
   }
 
   private updateKnob(): void {
-    this.stick?.style.setProperty('--stick-mag', this.pointer.length().toFixed(3));
-    this.stick?.style.setProperty('--stick-angle', THREE.MathUtils.radToDeg(this.pointer.angle()) + 'deg');
+    const mag = this.pointer.length();
+    this.stick?.style.setProperty('--stick-mag', mag.toFixed(3));
+    if (mag > 0.001) {
+      // CSS conic-gradient convention: 0deg = up (12 o'clock), increasing clockwise.
+      const deg = (THREE.MathUtils.radToDeg(Math.atan2(this.pointer.x, -this.pointer.y)) + 360) % 360;
+      this.stick?.style.setProperty('--stick-angle', deg.toFixed(1) + 'deg');
+    }
     if (!this.knob) return;
     const travel = this.pointerState.radius;
     const x = (this.pointer.x * travel).toFixed(1);

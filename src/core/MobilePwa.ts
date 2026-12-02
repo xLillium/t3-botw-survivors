@@ -167,7 +167,7 @@ export class MobilePwa {
     const isStandalone = this.fullscreen.matches || this.standalone.matches ||
       (navigator as Navigator & { standalone?: boolean }).standalone === true;
     const isIosSafari = isIos && !isStandalone;
-    const isPortrait = window.innerHeight >= window.innerWidth;
+    const isPortrait = window.innerHeight > window.innerWidth;
     return {
       isMobile: isTouch && (Math.min(window.innerWidth, window.innerHeight) <= 600 || isIos || /Android|Mobi/i.test(ua)),
       isTouch, isPortrait, isLandscape: !isPortrait, isStandalone,

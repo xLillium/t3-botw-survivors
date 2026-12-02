@@ -390,16 +390,16 @@ export class HeroShowcase {
     const wrap = document.createElement('div');
     wrap.id = 'hero-showcase-ui';
     wrap.style.cssText =
-      'position:fixed;inset:0;pointer-events:none;font-family:Georgia,serif;color:#F5EEDB;z-index:40;display:flex;flex-direction:column;justify-content:space-between;padding:18px 22px;';
+      'position:fixed;inset:0;pointer-events:none;font-family:Georgia,serif;color:#F5EEDB;z-index:40;display:flex;flex-direction:column;justify-content:space-between;padding:max(12px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));';
 
     const topBar = document.createElement('div');
-    topBar.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;';
+    topBar.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;';
 
     const title = document.createElement('div');
     title.id = 'showcase-clip-title';
     title.textContent = 'Aelion · Idle & Living Fidget';
     title.style.cssText =
-      'background:rgba(16,24,30,0.78);border:1px solid rgba(232,190,82,0.55);padding:8px 18px;border-radius:8px;font-size:18px;letter-spacing:0.06em;box-shadow:0 4px 18px rgba(0,0,0,0.28);';
+      'background:rgba(16,24,30,0.82);border:1px solid rgba(232,190,82,0.55);padding:8px 14px;border-radius:8px;font-size:clamp(14px,2.4vw,18px);letter-spacing:0.06em;box-shadow:0 4px 18px rgba(0,0,0,0.28);';
     topBar.appendChild(title);
 
     if (this.onExit) {
@@ -407,20 +407,20 @@ export class HeroShowcase {
       backBtn.type = 'button';
       backBtn.textContent = 'Return to Game';
       backBtn.style.cssText =
-        'pointer-events:auto;cursor:pointer;background:rgba(20,30,36,0.86);color:#F5EEDB;border:1px solid #E5BC5E;padding:8px 16px;border-radius:8px;font-size:14px;font-family:inherit;';
+        'pointer-events:auto;cursor:pointer;min-height:44px;background:rgba(20,30,36,0.9);color:#F5EEDB;border:1px solid #E5BC5E;padding:8px 16px;border-radius:8px;font-size:14px;font-family:inherit;';
       backBtn.onclick = () => this.onExit?.();
       topBar.appendChild(backBtn);
     }
 
     const bar = document.createElement('div');
     bar.style.cssText =
-      'display:flex;flex-wrap:wrap;gap:6px;justify-content:center;pointer-events:auto;max-width:960px;margin:0 auto;';
+      'display:flex;flex-wrap:wrap;gap:6px;justify-content:center;pointer-events:auto;max-width:min(960px,100%);margin:0 auto;max-height:32dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:2px;';
     for (const c of SHOWCASE_CLIPS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = c.label;
       btn.style.cssText =
-        'cursor:pointer;background:rgba(18,26,32,0.78);color:#F5EEDB;border:1px solid rgba(232,190,82,0.35);padding:5px 10px;border-radius:6px;font-size:12px;font-family:system-ui,sans-serif;';
+        'cursor:pointer;min-height:34px;background:rgba(18,26,32,0.82);color:#F5EEDB;border:1px solid rgba(232,190,82,0.35);padding:5px 10px;border-radius:6px;font-size:12px;font-family:system-ui,sans-serif;';
       btn.onclick = () => this.selectClip(c.id, true);
       this.buttonMap.set(c.id, btn);
       bar.appendChild(btn);
@@ -430,14 +430,14 @@ export class HeroShowcase {
     const presetBar = document.createElement('div');
     presetBar.id = 'showcase-camera-presets';
     presetBar.style.cssText =
-      'display:flex;flex-wrap:wrap;gap:6px;justify-content:center;pointer-events:auto;align-self:center;padding:5px 8px;border-radius:999px;background:rgba(10,16,22,0.52);border:1px solid rgba(232,190,82,0.28);backdrop-filter:blur(4px);';
+      'display:flex;flex-wrap:nowrap;overflow-x:auto;max-width:100%;gap:6px;justify-content:center;pointer-events:auto;align-self:center;padding:5px 8px;border-radius:999px;background:rgba(10,16,22,0.72);border:1px solid rgba(232,190,82,0.28);-webkit-overflow-scrolling:touch;';
     for (const id of PRESET_ORDER) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = HERO_CAMERA_PRESETS[id].label;
       btn.dataset.preset = id;
       btn.style.cssText =
-        'pointer-events:auto;cursor:pointer;color:#F5EEDB;background:rgba(14,22,28,0.72);border:1px solid rgba(232,190,82,0.55);padding:4px 12px;border-radius:999px;font-size:12px;letter-spacing:0.04em;font-family:system-ui,sans-serif;transition:background 0.15s,border-color 0.15s;';
+        'pointer-events:auto;cursor:pointer;white-space:nowrap;min-height:32px;color:#F5EEDB;background:rgba(14,22,28,0.84);border:1px solid rgba(232,190,82,0.55);padding:4px 12px;border-radius:999px;font-size:12px;letter-spacing:0.04em;font-family:system-ui,sans-serif;transition:background 0.15s,border-color 0.15s;';
       btn.onclick = () => this.applyPreset(id, false);
       this.presetButtons.set(id, btn);
       presetBar.appendChild(btn);

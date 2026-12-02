@@ -4,6 +4,7 @@ import { AelionAnimator, type HeroMotionInput } from '../character/AelionAnimato
 import { AelionRig } from '../character/AelionRig';
 import { HeroCameraRig } from '../core/CameraRig';
 import { InputController } from '../core/InputController';
+import { MobilePwa, type MobileEnvState } from '../core/MobilePwa';
 import { PostPipeline, type GraphicsQuality } from '../core/PostPipeline';
 import { setGlobalClimaxRim } from '../utils/toonMaterial';
 import { Loop } from '../core/Loop';
@@ -105,8 +106,11 @@ export class Game {
   private readonly heroAnimator: AelionAnimator;
   private readonly cameraRig: HeroCameraRig;
   private readonly sound = new SoundEngine();
+  private readonly mobilePwa = new MobilePwa();
   private readonly ui: GameUI;
   private readonly input: InputController;
+  private unsubscribeMobilePwa: (() => void) | null = null;
+  private pausedByRotateGate = false;
 
   private readonly loop = new Loop(
     (delta, elapsed) => this.update(delta, elapsed),
@@ -154,7 +158,9 @@ export class Game {
     const stick = this.getElement('#touch-stick');
     const knob = this.getElement('#touch-knob');
     const dashButton = this.getElement('#dash-button');
-    this.input = new InputController(stick, knob, dashButton);
+    const moveZone = document.querySelector<HTMLElement>('#touch-move-zone');
+    this.input = new InputController(stick, knob, dashButton, moveZone);
+    this.mobilePwa.registerServiceWorker();
 
     // Build sunlit BotW plateau world, pooled enemies, pickups, VFX, and Hero Aelion
     this.world = new BotwWorld(this.scene);
@@ -270,9 +276,11 @@ export class Game {
       },
       onTogglePause: () => {
         this.sound.unlock();
+        this.pausedByRotateGate = false;
         const isPaused = this.snapshot.phase === 'paused';
         this.engine.setPaused(!isPaused);
         this.snapshot = this.engine.getSnapshot();
+        this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
         this.ui.update(this.snapshot);
       },
       onContinueEndless: () => {
@@ -309,11 +317,31 @@ export class Game {
       },
       onOpenHeroShowcase: options.onOpenHeroShowcase,
       onUiSound: (kind) => this.sound.playUi(kind),
+      onRequestInstall: () => {
+        this.sound.unlock();
+        void this.mobilePwa.requestInstall().then((outcome) => {
+          if (outcome === 'ios-guide') this.ui.openInstallGuide();
+        });
+      },
+      onToggleFullscreen: () => {
+        this.sound.unlock();
+        void this.mobilePwa.toggleFullscreen();
+      },
+      onDismissInstall: () => {
+        this.mobilePwa.dismissInstall();
+      },
+      onDismissRotatePrompt: () => {
+        this.mobilePwa.dismissRotatePrompt();
+        this.resumeIfPausedByRotateGate();
+      },
     });
     this.syncMetaBonuses();
     this.ui.setMetaSnapshot(this.meta.getSnapshot());
     this.ui.setQuality(this.qualityLevel);
     this.ui.setMuted(this.sound.isMuted());
+    this.ui.setMobileState(this.mobilePwa.getState());
+    this.unsubscribeMobilePwa = this.mobilePwa.onStateChange((state) => this.handleMobileStateChange(state));
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
 
     // Initial title-screen snapshot with Aelion standing heroically on the sunlit Sun Dial plaza!
     this.snapshot = this.engine.getSnapshot();
@@ -331,6 +359,10 @@ export class Game {
 
   dispose(): void {
     this.loop.stop();
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.unsubscribeMobilePwa?.();
+    this.unsubscribeMobilePwa = null;
+    this.mobilePwa.dispose();
     this.input.dispose();
     this.ui.dispose();
     this.sound.dispose();
@@ -398,6 +430,7 @@ export class Game {
   }
 
   private startNewRun(): void {
+    this.pausedByRotateGate = false;
     this.input.clearInputs();
     this.ui.openModal(null);
     this.ui.setRunReward(null);
@@ -413,12 +446,52 @@ export class Game {
     this.engine.startRun();
     this.resetPresentationState(true);
     this.snapshot = this.engine.getSnapshot();
+    this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
     this.processMetaProgress(this.snapshot);
     this.world.syncObstacles(this.snapshot.obstacles);
     this.smoothFacing = this.snapshot.player.facingAngle;
     this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z);
     this.ui.update(this.snapshot);
   }
+
+  private handleMobileStateChange(state: MobileEnvState): void {
+    this.ui.setMobileState(state);
+    if (state.rotatedMidRun && state.isPortrait) {
+      if (this.snapshot.phase === 'playing' && !this.manualMode && !this.pausedForScreenshot) {
+        this.pausedByRotateGate = true;
+        this.input.clearInputs();
+        this.engine.setPaused(true);
+        this.snapshot = this.engine.getSnapshot();
+        this.mobilePwa.setActiveGameplay(false);
+        this.ui.update(this.snapshot);
+      }
+    } else if (!state.rotatedMidRun && this.pausedByRotateGate) {
+      this.resumeIfPausedByRotateGate();
+    }
+  }
+
+  private resumeIfPausedByRotateGate(): void {
+    if (!this.pausedByRotateGate) return;
+    this.pausedByRotateGate = false;
+    if (this.snapshot.phase === 'paused') {
+      this.engine.setPaused(false);
+      this.snapshot = this.engine.getSnapshot();
+      this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
+      this.ui.update(this.snapshot);
+    }
+  }
+
+  private readonly onVisibilityChange = (): void => {
+    if (!document.hidden) return;
+    this.input.clearInputs();
+    if (this.snapshot.phase === 'playing' && !this.manualMode && !this.pausedForScreenshot) {
+      this.pausedByRotateGate = false;
+      this.engine.setPaused(true);
+      this.snapshot = this.engine.getSnapshot();
+      this.mobilePwa.setActiveGameplay(false);
+      this.ui.update(this.snapshot);
+    }
+  };
 
   private update(delta: number, _elapsed: number): void {
     this.frame += 1;
@@ -449,6 +522,7 @@ export class Game {
     }
 
     this.snapshot = this.engine.step(delta, this.inputIntent);
+    this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
     this.processMetaProgress(this.snapshot);
     this.syncVisuals(delta, this.snapshot);
     this.sound.processEvents(this.snapshot.events);
@@ -647,13 +721,15 @@ export class Game {
   private effectiveWorldQuality(): GraphicsQuality {
     if (this.qualityLevel === 'low') return 'low';
     const width = this.canvas.clientWidth || window.innerWidth;
-    return width <= 540 ? 'low' : 'high';
+    const height = this.canvas.clientHeight || window.innerHeight;
+    return Math.min(width, height) <= 540 ? 'low' : 'high';
   }
 
   private computeMaxDpr(): number {
     if (this.qualityLevel === 'low') return 1.25;
     const width = this.canvas.clientWidth || window.innerWidth;
-    return width <= 540 ? 1.5 : 2;
+    const height = this.canvas.clientHeight || window.innerHeight;
+    return Math.min(width, height) <= 540 ? 1.5 : 2;
   }
 
   private render(): void {
@@ -699,11 +775,13 @@ export class Game {
     const applyState = (
       state: 'title' | 'playing' | 'levelup' | 'boss' | 'victory' | 'gameover',
     ): WorldSnapshot => {
+      this.pausedByRotateGate = false;
       this.runActive = false;
       this.ui.openModal(null);
       this.ui.setRunReward(null);
       this.resetPresentationState(false);
       this.snapshot = this.engine.forceTestState(state);
+      this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
       this.world.syncObstacles(this.snapshot.obstacles);
       this.smoothFacing = this.snapshot.player.facingAngle;
       this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z, state === 'title');

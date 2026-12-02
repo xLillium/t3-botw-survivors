@@ -1,4 +1,6 @@
+import type { MobileEnvState } from '../core/MobilePwa';
 import type { GraphicsQuality } from '../core/PostPipeline';
+export type { MobileEnvState };
 /**
  * WILDSONG: Echoes of the Ruins — DOM HUD & menu layer.
  *
@@ -49,22 +51,6 @@ export interface GameUICallbacks {
   onDismissInstall?: () => void;
   /** Player dismissed the portrait rotate pill / mid-run rotate gate ("Continue in Portrait"). */
   onDismissRotatePrompt?: () => void;
-}
-
-/** Device / display environment pushed by the host (Game.ts) whenever it changes. */
-export interface MobileEnvState {
-  isMobile: boolean;
-  isTouch: boolean;
-  isPortrait: boolean;
-  isLandscape: boolean;
-  isStandalone: boolean;
-  isFullscreen: boolean;
-  canInstallPrompt: boolean;
-  isIosSafari: boolean;
-  canFullscreen: boolean;
-  installDismissed: boolean;
-  rotatePromptDismissed: boolean;
-  rotatedMidRun: boolean;
 }
 
 const DEFAULT_MOBILE_STATE: MobileEnvState = {

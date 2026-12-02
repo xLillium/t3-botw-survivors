@@ -13,25 +13,6 @@
     <link rel="icon" type="image/svg+xml" sizes="any" href="/icons/icon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
-    <style>
-      #touch-move-zone {
-        position: absolute;
-        left: 0;
-        bottom: 0;
-        width: 48%;
-        height: max(var(--touch-stick-size), 46dvh);
-        touch-action: none;
-        pointer-events: auto;
-      }
-      #touch-controls #touch-stick {
-        transform: translate(var(--stick-float-x, 0px), var(--stick-float-y, 0px));
-        transition: transform 140ms ease-out, border-color 180ms ease, box-shadow 180ms ease;
-      }
-      #touch-controls #touch-stick[data-active='true'] { transition-duration: 0s; }
-      @media (prefers-reduced-motion: reduce) {
-        #touch-controls #touch-stick { transition: none; }
-      }
-    </style>
     <title>WILDSONG: Echoes of the Ruins</title>
   </head>
   <body>

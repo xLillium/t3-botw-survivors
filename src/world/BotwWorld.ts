@@ -42,20 +42,56 @@ interface DecorSite {
   transform: THREE.Matrix4;
 }
 
+const shadowFootprint = new THREE.Box3();
+
+/**
+ * True when a caster is inside the view, or when the shadow it throws along
+ * the sun beam can land inside it. The beam sweeps a narrow rectangle from the
+ * caster to the end of its shadow; an enlarged sphere would also retain props
+ * far across the beam.
+ */
+function seenOrShading(view: THREE.Frustum, sun: THREE.Vector3, bound: THREE.Sphere, caster: THREE.Box3 | null): boolean {
+  if (view.intersectsSphere(bound)) return true;
+  if (!caster) return false;
+  const footprint = shadowFootprint.copy(caster);
+  const reach = (footprint.max.y - footprint.min.y) / Math.max(.05, sun.y);
+  const dx = -sun.x * reach, dz = -sun.z * reach;
+  footprint.min.x += Math.min(0, dx);
+  footprint.max.x += Math.max(0, dx);
+  footprint.min.z += Math.min(0, dz);
+  footprint.max.z += Math.max(0, dz);
+  return view.intersectsBox(footprint);
+}
+
 // Keep habitat/layout matrices intact while packing just the plants inside the
 // view into the GPU buffer. One instanced draw per species on all WebGL2 GPUs.
+// Re-packing is skipped while the view, the sun and the layout stand still, and
+// only the slots that actually changed are re-uploaded.
 class CulledDecor {
   private readonly transforms: THREE.Matrix4[] = [];
   private readonly bounds: THREE.Sphere[] = [];
   private readonly tints: THREE.Color[] = [];
   private readonly visibleIds: Int32Array;
   private readonly casterBounds: THREE.Box3[] = [];
-  private readonly shadowFootprint = new THREE.Box3();
   private sourceCount = 0;
+  private lastLimit = -1;
+  private stale = true;
 
-  constructor(readonly mesh: THREE.InstancedMesh) {
-    this.visibleIds = new Int32Array(mesh.instanceMatrix.count);
+  private readonly offscreen: Uint8Array;
+  private viewCount = 0;
+  private allCount = 0;
+
+  constructor(readonly mesh: THREE.InstancedMesh, private readonly sway = .85, private readonly casterPad = .35,
+    private readonly splitPasses = true) {
+    this.visibleIds = new Int32Array(mesh.instanceMatrix.count).fill(-1);
+    this.offscreen = new Uint8Array(mesh.instanceMatrix.count);
+    if (splitPasses) {
+      // The colour/depth passes draw the in-view prefix, the sun pass all packed casters.
+      mesh.onBeforeRender = () => { if (mesh.count === this.allCount) mesh.count = this.viewCount; };
+      mesh.onBeforeShadow = () => { if (this.viewCount === mesh.count) mesh.count = this.allCount; };
+    }
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.instanceColor?.setUsage(THREE.DynamicDrawUsage);
     mesh.geometry.computeBoundingSphere();
     mesh.geometry.computeBoundingBox();
     mesh.frustumCulled = false;
@@ -63,50 +99,98 @@ class CulledDecor {
 
   captureLayout(): void {
     this.sourceCount = this.mesh.count;
-    this.visibleIds.fill(-1);
     for (let i = 0; i < this.sourceCount; i++) {
-      const pose = this.transforms[i] ??= new THREE.Matrix4();
-      this.mesh.getMatrixAt(i, pose);
-      const sphere = this.bounds[i] ??= new THREE.Sphere();
-      sphere.copy(this.mesh.geometry.boundingSphere!).applyMatrix4(pose);
-      if (this.mesh.castShadow) {
-        const box = this.casterBounds[i] ??= new THREE.Box3();
-        box.copy(this.mesh.geometry.boundingBox!).applyMatrix4(pose).expandByScalar(.35);
-      }
-      sphere.radius += .85; // Maximum wind displacement.
+      this.mesh.getMatrixAt(i, this.transforms[i] ??= new THREE.Matrix4());
+      this.refreshBounds(i);
       if (this.mesh.instanceColor) this.mesh.getColorAt(i, this.tints[i] ??= new THREE.Color());
+    }
+    this.invalidate();
+  }
+
+  /** Source layout written by the owner instead of read back from the GPU buffer. */
+  setLayoutCount(count: number): void {
+    if (count === this.sourceCount) return;
+    for (let i = this.sourceCount; i < count; i++) {
+      this.transforms[i] ??= new THREE.Matrix4();
+      this.tints[i] ??= new THREE.Color(1, 1, 1);
+      this.refreshBounds(i);
+    }
+    this.sourceCount = count;
+    this.stale = true;
+  }
+
+  setLayoutAt(i: number, transform: THREE.Matrix4): void {
+    (this.transforms[i] ??= new THREE.Matrix4()).copy(transform);
+    this.refreshBounds(i);
+    this.invalidate();
+  }
+
+  setTintAt(i: number, tint: THREE.Color): void {
+    (this.tints[i] ??= new THREE.Color()).copy(tint);
+    this.invalidate();
+  }
+
+  private refreshBounds(i: number): void {
+    const pose = this.transforms[i];
+    const sphere = this.bounds[i] ??= new THREE.Sphere();
+    sphere.copy(this.mesh.geometry.boundingSphere!).applyMatrix4(pose);
+    sphere.radius += this.sway; // Maximum wind/vertex displacement.
+    if (this.mesh.castShadow) {
+      const box = this.casterBounds[i] ??= new THREE.Box3();
+      box.copy(this.mesh.geometry.boundingBox!).applyMatrix4(pose).expandByScalar(this.casterPad);
     }
   }
 
-  cull(view: THREE.Frustum, sun: THREE.Vector3, limit = this.sourceCount): void {
-    let count = 0, dirty = false;
-    for (let i = 0; i < Math.min(this.sourceCount, limit); i++) {
-      const bound = this.bounds[i];
-      if (!view.intersectsSphere(bound)) {
-        if (!this.mesh.castShadow) continue;
-        // The beam sweeps a narrow rectangle from the caster to the end of its
-        // shadow. An enlarged sphere also retains trees far across the beam.
-        const footprint = this.shadowFootprint.copy(this.casterBounds[i]);
-        const reach = (footprint.max.y - footprint.min.y) / sun.y;
-        const dx = -sun.x * reach, dz = -sun.z * reach;
-        footprint.min.x += Math.min(0, dx);
-        footprint.max.x += Math.max(0, dx);
-        footprint.min.z += Math.min(0, dz);
-        footprint.max.z += Math.max(0, dz);
-        if (!view.intersectsBox(footprint)) continue;
-      }
+  private invalidate(): void {
+    this.visibleIds.fill(-1);
+    this.stale = true;
+  }
+
+  cull(view: THREE.Frustum, sun: THREE.Vector3, viewChanged: boolean, limit = this.sourceCount): void {
+    // Owners may overwrite mesh.count (quality changes); re-pack after that too.
+    const owned = this.mesh.count === this.allCount || this.mesh.count === this.viewCount;
+    if (!viewChanged && !this.stale && limit === this.lastLimit && owned) return;
+    this.stale = false;
+    this.lastLimit = limit;
+    let count = 0, firstDirty = -1;
+    const caster = this.mesh.castShadow;
+    const n = Math.min(this.sourceCount, limit);
+    const pack = (i: number) => {
       if (this.visibleIds[count] !== i) {
         this.mesh.setMatrixAt(count, this.transforms[i]);
         if (this.mesh.instanceColor) this.mesh.setColorAt(count, this.tints[i]);
         this.visibleIds[count] = i;
-        dirty = true;
+        if (firstDirty < 0) firstDirty = count;
       }
       count++;
+    };
+    if (this.splitPasses && caster) {
+      // In-view instances first; casters that only shade the view follow and
+      // are drawn by the shadow pass alone.
+      for (let i = 0; i < n; i++) {
+        this.offscreen[i] = 0;
+        if (view.intersectsSphere(this.bounds[i])) pack(i);
+        else if (seenOrShading(view, sun, this.bounds[i], this.casterBounds[i])) this.offscreen[i] = 1;
+      }
+      this.viewCount = count;
+      for (let i = 0; i < n; i++) if (this.offscreen[i]) pack(i);
+    } else {
+      for (let i = 0; i < n; i++) {
+        if (seenOrShading(view, sun, this.bounds[i], caster ? this.casterBounds[i] : null)) pack(i);
+      }
+      this.viewCount = count;
     }
-    this.mesh.count = count;
-    if (dirty) {
-      this.mesh.instanceMatrix.needsUpdate = true;
-      if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    this.mesh.count = this.allCount = count;
+    if (firstDirty >= 0) {
+      // Upload just the re-packed tail. Ranges accumulate until the next draw.
+      const matrices = this.mesh.instanceMatrix;
+      matrices.addUpdateRange(firstDirty * 16, (count - firstDirty) * 16);
+      matrices.needsUpdate = true;
+      const colors = this.mesh.instanceColor;
+      if (colors) {
+        colors.addUpdateRange(firstDirty * 3, (count - firstDirty) * 3);
+        colors.needsUpdate = true;
+      }
     }
   }
 }
@@ -222,33 +306,153 @@ const MAX_POTS = 64;
 const DAY_MOTES = 108;
 const MOTE_COUNT = DAY_MOTES * 3;
 
-// Bake fixed children in group-local coordinates; animated children are added afterwards.
-function mergeStaticChildren(group: THREE.Group): void {
+/**
+ * Split a non-indexed panorama into azimuth wedges around the origin. Every
+ * triangle keeps its exact vertices and normals; only the wedges facing the
+ * camera reach the GPU once each wedge is frustum culled on its own.
+ */
+function splitByAzimuth(source: THREE.BufferGeometry, wedges: number): THREE.BufferGeometry[] {
+  const position = source.attributes.position;
+  const triangles = position.count / 3;
+  const owner = new Uint16Array(triangles);
+  const sizes = new Uint32Array(wedges);
+  for (let t = 0; t < triangles; t++) {
+    let x = 0, z = 0;
+    for (let v = t * 3; v < t * 3 + 3; v++) { x += position.getX(v); z += position.getZ(v); }
+    const angle = Math.atan2(z, x) / TAU + .5;
+    const wedge = Math.min(wedges - 1, Math.floor(angle * wedges));
+    owner[t] = wedge;
+    sizes[wedge]++;
+  }
+  const names = Object.keys(source.attributes);
+  return Array.from({ length: wedges }, (_, w) => {
+    const geometry = new THREE.BufferGeometry();
+    for (const name of names) {
+      const from = source.attributes[name] as THREE.BufferAttribute;
+      const stride = from.itemSize * 3;
+      const data = new Float32Array(sizes[w] * stride);
+      let offset = 0;
+      for (let t = 0; t < triangles; t++) {
+        if (owner[t] !== w) continue;
+        data.set((from.array as Float32Array).subarray(t * stride, t * stride + stride), offset);
+        offset += stride;
+      }
+      geometry.setAttribute(name, new THREE.BufferAttribute(data, from.itemSize, from.normalized));
+    }
+    geometry.computeBoundingSphere();
+    return geometry;
+  });
+}
+
+/**
+ * Static scenery never moves after construction. Skip its per-frame local
+ * matrix compose and world matrix multiply inside scene.updateMatrixWorld().
+ */
+function freezeStatic(object: THREE.Object3D): void {
+  object.updateWorldMatrix(true, true);
+  object.traverse(node => {
+    node.matrixAutoUpdate = false;
+    node.matrixWorldAutoUpdate = false;
+  });
+}
+
+interface RuinSite {
+  bound: THREE.Sphere;
+  caster: THREE.Box3 | null;
+  shown: boolean;
+}
+
+/** One merged draw per material; its index lists only the vertex runs of shown sites. */
+interface RuinBatch {
+  geometry: THREE.BufferGeometry;
+  runs: { site: number; start: number; count: number }[];
+}
+
+/**
+ * Bake fixed children in group-local coordinates into one plain mesh per
+ * material, holding exactly the vertices the former single merge held, grouped
+ * per site. A site that can neither be seen nor shade the view is dropped from
+ * the index (and so from both the colour and the shadow pass). Plain meshes keep
+ * the shared materials on their existing shader programs.
+ * `siteOf` maps each direct child of the group to its site index.
+ */
+function batchStaticSites(group: THREE.Group, siteCount: number, siteOf: (child: THREE.Object3D) => number) {
   group.updateWorldMatrix(true, true);
   const inverse = new THREE.Matrix4().copy(group.matrixWorld).invert();
   const transform = new THREE.Matrix4();
-  const batches = new Map<THREE.Material, { parts: THREE.BufferGeometry[]; cast: boolean; receive: boolean }>();
-  group.traverse(object => {
-    if (!(object instanceof THREE.Mesh)) return;
-    let batch = batches.get(object.material);
-    if (!batch) {
-      batch = { parts: [], cast: false, receive: false };
-      batches.set(object.material, batch);
-    }
-    batch.cast ||= object.castShadow;
-    batch.receive ||= object.receiveShadow;
-    const source = object.geometry;
-    const geometry = source.index ? source.toNonIndexed() : source.clone();
-    geometry.applyMatrix4(transform.multiplyMatrices(inverse, object.matrixWorld));
-    batch.parts.push(geometry);
-  });
+  const parts = new Map<THREE.Material, { sites: THREE.BufferGeometry[][]; cast: boolean; receive: boolean }>();
+  const boxes = Array.from({ length: siteCount }, () => new THREE.Box3());
+  const casts = new Uint8Array(siteCount);
+  for (const child of group.children) {
+    const site = siteOf(child);
+    child.traverse(object => {
+      if (!(object instanceof THREE.Mesh)) return;
+      let batch = parts.get(object.material);
+      if (!batch) {
+        batch = { sites: Array.from({ length: siteCount }, () => []), cast: false, receive: false };
+        parts.set(object.material, batch);
+      }
+      batch.cast ||= object.castShadow;
+      batch.receive ||= object.receiveShadow;
+      const source = object.geometry;
+      const geometry = source.index ? source.toNonIndexed() : source.clone();
+      geometry.applyMatrix4(transform.multiplyMatrices(inverse, object.matrixWorld));
+      geometry.computeBoundingBox();
+      boxes[site].union(geometry.boundingBox!);
+      batch.sites[site].push(geometry);
+    });
+  }
   group.clear();
-  for (const [material, batch] of batches) {
-    const mesh = new THREE.Mesh(mergeGeometries(batch.parts)!, material);
+  const sites: RuinSite[] = boxes.map(box => ({
+    bound: box.getBoundingSphere(new THREE.Sphere()),
+    caster: null,
+    shown: true,
+  }));
+  const batches: RuinBatch[] = [];
+  for (const [material, batch] of parts) {
+    const runs: RuinBatch['runs'] = [];
+    const ordered: THREE.BufferGeometry[] = [];
+    let start = 0;
+    for (let s = 0; s < siteCount; s++) {
+      for (const part of batch.sites[s]) {
+        const count = part.attributes.position.count;
+        runs.push({ site: s, start, count });
+        ordered.push(part);
+        start += count;
+      }
+      // A merged batch casts as a whole: any site with parts in it shades.
+      if (batch.cast && batch.sites[s].length) casts[s] = 1;
+    }
+    const geometry = mergeGeometries(ordered)!;
+    for (const part of ordered) part.dispose();
+    const index = new Uint32Array(start);
+    for (let v = 0; v < start; v++) index[v] = v;
+    geometry.setIndex(new THREE.BufferAttribute(index, 1).setUsage(THREE.DynamicDrawUsage));
+    const mesh = new THREE.Mesh(geometry, material);
     mesh.castShadow = batch.cast;
     mesh.receiveShadow = batch.receive;
     group.add(mesh);
-    for (const part of batch.parts) part.dispose();
+    batches.push({ geometry, runs });
+  }
+  for (let s = 0; s < siteCount; s++) {
+    if (casts[s]) sites[s].caster = boxes[s].clone().expandByScalar(.35);
+  }
+  return { sites, batches };
+}
+
+/** Rewrite the index with the runs of shown sites; upload just that prefix. */
+function packRuinBatch(batch: RuinBatch, sites: RuinSite[]): void {
+  const index = batch.geometry.index!;
+  const array = index.array as Uint32Array;
+  let n = 0;
+  for (const run of batch.runs) {
+    if (!sites[run.site].shown) continue;
+    for (let v = run.start, end = run.start + run.count; v < end; v++) array[n++] = v;
+  }
+  batch.geometry.setDrawRange(0, n);
+  if (n) {
+    index.addUpdateRange(0, n);
+    index.needsUpdate = true;
   }
 }
 
@@ -388,7 +592,6 @@ export class BotwWorld {
 
   private readonly shrineCoreGeo: THREE.BufferGeometry;
 
-  private readonly shrineTowers: THREE.InstancedMesh;
   private readonly shrineGlyphs: THREE.InstancedMesh;
   private readonly shrineBeams: THREE.InstancedMesh;
   private readonly shrineState = new THREE.InstancedBufferAttribute(new Float32Array(SHRINE_COUNT * 4), 4);
@@ -406,7 +609,14 @@ export class BotwWorld {
     this.previousSceneRender.call(scene, renderer, scene, camera, geometry, material, group);
     this.clipMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
       .multiply(this.root.matrixWorld);
-    this.decorFrustum.setFromProjectionMatrix(this.clipMatrix);
+    const sun = this.meadowUniforms.uSunDir.value;
+    // Re-cull only when the view or the sun beam moved past float noise.
+    const viewChanged = !this.clipMatrix.equals(this.lastClipMatrix) || !sun.equals(this.lastCullSun);
+    if (viewChanged) {
+      this.lastClipMatrix.copy(this.clipMatrix);
+      this.lastCullSun.copy(sun);
+      this.decorFrustum.setFromProjectionMatrix(this.clipMatrix);
+    }
     // A convex ground disk under all four corner rays occludes the entire horizon.
     // Test below the lowest meadow elevation to include margin for the rolling terrain.
     let seesHorizon = false;
@@ -419,20 +629,47 @@ export class BotwWorld {
       if (x * x + z * z > 42 * 42) { seesHorizon = true; break; }
     }
     this.horizon.visible = seesHorizon;
-    const drift = this.cloudUniforms.uScroll.value;
-    let cloudsVisible = false;
-    for (let i = 0; i < this.cloudBounds.length; i++) {
-      const bound = this.cloudSphere.copy(this.cloudBounds[i]);
-      bound.center.x = THREE.MathUtils.euclideanModulo(bound.center.x + drift.x * .14 + 152, 304) - 152;
-      bound.center.z = THREE.MathUtils.euclideanModulo(bound.center.z + drift.y * .14 + 152, 304) - 152;
-      if (this.decorFrustum.intersectsSphere(bound)) { cloudsVisible = true; break; }
+    if (seesHorizon) {
+      // Each cloud batch draws only while one of its drifting banks is in view.
+      const drift = this.cloudUniforms.uScroll.value;
+      for (let c = 0; c < this.cloudBatches.length; c++) {
+        const batch = this.cloudBatches[c];
+        let cloudsVisible = false;
+        for (let i = 0; i < batch.banks.length; i++) {
+          const bound = this.cloudSphere.copy(this.cloudBounds[batch.banks[i]]);
+          bound.center.x = THREE.MathUtils.euclideanModulo(bound.center.x + drift.x * .14 + 152, 304) - 152;
+          bound.center.z = THREE.MathUtils.euclideanModulo(bound.center.z + drift.y * .14 + 152, 304) - 152;
+          if (this.decorFrustum.intersectsSphere(bound)) { cloudsVisible = true; break; }
+        }
+        batch.mesh.visible = cloudsVisible;
+      }
     }
-    this.cloudGroup.children[0].visible = cloudsVisible;
     for (let i = 0; i < this.culledBatches.length; i++) {
       const batch = this.culledBatches[i];
-      batch.cull(this.decorFrustum, this.meadowUniforms.uSunDir.value, batch.mesh === this.ferns ? this.fernLimit : undefined);
+      batch.cull(this.decorFrustum, sun, viewChanged, batch.mesh === this.ferns ? this.fernLimit : undefined);
+    }
+    // Ruins are one merged draw per material. Drop each site that can neither
+    // be seen nor shade the view from its index; repack only on a flip.
+    if (viewChanged || this.ruinSitesStale) {
+      this.ruinSitesStale = false;
+      let flipped = false;
+      for (let s = 0; s < this.ruinSites.length; s++) {
+        const site = this.ruinSites[s];
+        const show = seenOrShading(this.decorFrustum, sun, site.bound, site.caster);
+        if (show === site.shown) continue;
+        site.shown = show;
+        flipped = true;
+      }
+      if (flipped) for (const batch of this.ruinBatches) packRuinBatch(batch, this.ruinSites);
     }
   };
+  private readonly lastClipMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  private readonly lastCullSun = new THREE.Vector3();
+  private readonly cloudBatches: { mesh: THREE.Mesh; banks: number[] }[] = [];
+  private readonly ruinSites: RuinSite[] = [];
+  private readonly ruinBatches: RuinBatch[] = [];
+  private ruinSitesStale = false;
+  private towerCulling!: CulledDecor;
   private readonly culledBatches: CulledDecor[] = [];
   private readonly groves: { sites: DecorSite[]; mesh: THREE.InstancedMesh }[] = [];
   private readonly trees: THREE.InstancedMesh;
@@ -641,7 +878,6 @@ export class BotwWorld {
     // 7. Ruins & Interactive Shrines containers
     this.root.add(this.obstaclesGroup);
     const shrines = this.buildShrines();
-    this.shrineTowers = shrines.towers;
     this.shrineGlyphs = shrines.glyphs;
     this.shrineBeams = shrines.beams;
     const perimeter = this.buildPerimeter();
@@ -649,7 +885,9 @@ export class BotwWorld {
     this.crowns = perimeter.crowns;
     this.ferns = perimeter.ferns;
     this.fences = perimeter.fences;
+    const beforeWildlife = new Set(this.root.children);
     this.wildlife = new AmbientWildlife(this.root);
+    const wildlifeNodes = this.root.children.filter(child => !beforeWildlife.has(child));
     this.seedPerimeterSites();
     this.placePerimeter();
 
@@ -662,6 +900,17 @@ export class BotwWorld {
     // 9. Floating Golden Pollen & Wind Leaf Motes
     this.moteMesh = this.buildFloatingMotes();
     this.root.add(this.moteMesh);
+
+    // Freeze the static scene graph. The sun rig, the player-centred sky dome,
+    // wildlife and the self-managed grass keep their automatic matrices.
+    const animated = new Set<THREE.Object3D>([this.sunLight, this.sunLight.target, this.shrineBounce,
+      this.horizon, this.meadowGrass.group, ...wildlifeNodes]);
+    for (const child of this.root.children) if (!animated.has(child)) freezeStatic(child);
+    for (const child of this.horizon.children) if (child !== this.skyMesh) freezeStatic(child);
+    for (const node of [this.root, this.horizon]) {
+      node.updateMatrix();
+      node.matrixAutoUpdate = false;
+    }
     this.previousSceneRender = scene.onBeforeRender;
     scene.onBeforeRender = this.prepareScene;
   }
@@ -678,12 +927,8 @@ export class BotwWorld {
     this.lastObstacleKey = sig;
     this.cachedObstacles = obstacles.slice();
 
-    // Clear previous ruin instances cleanly (geometries & materials are shared)
-    while (this.obstaclesGroup.children.length > 0) {
-      const mesh = this.obstaclesGroup.children[0] as THREE.Mesh;
-      mesh.geometry.dispose();
-      this.obstaclesGroup.remove(mesh);
-    }
+    // Clear previous ruin batches cleanly (source geometries & materials are shared)
+    this.clearRuinBatches();
 
     this.ruinPerches.length = 0;
     const rng = createSeededRandom(88421);
@@ -709,7 +954,7 @@ export class BotwWorld {
     }
 
     // Warp the contact gradients to the actual landscape, including shrine bases.
-    // These are temporary source geometries; mergeStaticChildren bakes one draw.
+    // These are temporary source geometries; batchStaticSites bakes one draw.
     const contacts: THREE.BufferGeometry[] = [];
     for (const obs of obstacles) {
       const contact = this.contactGeo.clone();
@@ -722,11 +967,33 @@ export class BotwWorld {
       contacts.push(contact);
       this.obstaclesGroup.add(new THREE.Mesh(contact, this.contactMat));
     }
-    mergeStaticChildren(this.obstaclesGroup);
+    // Site i owns ruin child i and contact child obstacles.length + i.
+    this.batchRuinSites(obstacles.length);
     for (const contact of contacts) contact.dispose();
     // Re-apply foliage placement culling around obstacle footprints
     this.meadowGrass.refreshPlacement((x, z, footprint) => this.clearForDecor(x, z, footprint));
     this.placePerimeter();
+  }
+
+  private batchRuinSites(siteCount: number): void {
+    const children = this.obstaclesGroup.children;
+    const siteOf = new Map<THREE.Object3D, number>();
+    // Ruin i was added first, its contact gradient after all ruins.
+    for (let i = 0; i < children.length; i++) siteOf.set(children[i], i % siteCount);
+    const { sites, batches } = batchStaticSites(this.obstaclesGroup, siteCount, child => siteOf.get(child)!);
+    this.ruinSites.length = 0;
+    this.ruinSites.push(...sites);
+    this.ruinBatches.length = 0;
+    this.ruinBatches.push(...batches);
+    this.ruinSitesStale = true;
+    freezeStatic(this.obstaclesGroup);
+  }
+
+  private clearRuinBatches(): void {
+    for (const child of this.obstaclesGroup.children) (child as THREE.Mesh).geometry.dispose();
+    this.obstaclesGroup.clear();
+    this.ruinSites.length = 0;
+    this.ruinBatches.length = 0;
   }
 
   public getDepthPrepassExclusions(): THREE.Object3D[] {
@@ -1066,7 +1333,7 @@ export class BotwWorld {
     this.root.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) obj.dispose();
     });
-    for (const mesh of this.obstaclesGroup.children) (mesh as THREE.Mesh).geometry.dispose();
+    this.clearRuinBatches();
     this.sunLight.shadow.dispose();
     this.scene.remove(this.root);
     for (const geo of this.ownedGeometries) {
@@ -1320,11 +1587,24 @@ export class BotwWorld {
       this.cloudBounds.push(new THREE.Sphere(new THREE.Vector3(cx, altitude, cz), width + height + depth));
       banks.push(g);
     }
-    const clouds = new THREE.Mesh(this.trackGeo(combine(banks)), cloudMat);
-    clouds.name = 'SunlitCumulusBanks';
-    clouds.renderOrder = -900;
-    clouds.frustumCulled = false;
-    this.cloudGroup.add(clouds);
+    // Six draws by bearing, each shown only while one of its drifting banks is
+    // inside the view. The banks keep their exact geometry and wrap behaviour.
+    const groups = 6;
+    for (let g = 0; g < groups; g++) {
+      const members: number[] = [];
+      for (let bank = 0; bank < banks.length; bank++) {
+        const center = this.cloudBounds[bank].center;
+        const bearing = Math.atan2(center.z, center.x) / TAU + .5;
+        if (Math.min(groups - 1, Math.floor(bearing * groups)) === g) members.push(bank);
+      }
+      if (!members.length) continue;
+      const clouds = new THREE.Mesh(this.trackGeo(combine(members.map(bank => banks[bank]))), cloudMat);
+      clouds.name = 'SunlitCumulusBanks';
+      clouds.renderOrder = -900;
+      clouds.frustumCulled = false;
+      this.cloudGroup.add(clouds);
+      this.cloudBatches.push({ mesh: clouds, banks: members });
+    }
 
     return uniforms;
   }
@@ -1421,10 +1701,14 @@ export class BotwWorld {
       );
 
     const ridges = [this.buildRidge(0), this.buildRidge(1), this.buildRidge(2), this.buildRidge(3), this.buildRidge(4)];
-    const mountains = new THREE.Mesh(this.trackGeo(combine(ridges)), mountainMaterial);
-    this.distantScenery.add(mountains);
-    mountains.frustumCulled = false;
-    mountains.renderOrder = -820;
+    const ring = combine(ridges);
+    // Eight 45-degree wedges: a view toward the horizon draws two to four.
+    for (const wedge of splitByAzimuth(ring, 8)) {
+      const mountains = new THREE.Mesh(this.trackGeo(wedge), mountainMaterial);
+      mountains.renderOrder = -820;
+      this.distantScenery.add(mountains);
+    }
+    ring.dispose();
     this.horizon.add(this.distantScenery);
 
     // Sunlit Valley Cloud Sea surrounding the plateau cliff drop (radius 48..126m at y = -4.6m)
@@ -3386,6 +3670,10 @@ export class BotwWorld {
     };
     const towers = pool('AncientShrineObelisks', combine(pieces), bodyMat);
     towers.castShadow = towers.receiveShadow = true;
+    // Shrines off screen whose shadows cannot reach the view skip both passes.
+    // The vertex shader conforms the dressing to the slope and spins the crown.
+    this.towerCulling = new CulledDecor(towers, 1.3, 1.3);
+    this.culledBatches.push(this.towerCulling);
     const glyphs = pool('ShrineChargeGlyphs', new THREE.RingGeometry(.30, 1.13, 96, 9)
       .rotateX(-Math.PI / 2), glyphMat);
     // Encode the conforming ground halo in the additive beam batch.
@@ -3408,7 +3696,8 @@ export class BotwWorld {
 
   private updateShrines(shrines: ShrineState[], playerX: number, playerZ: number): void {
     const count = Math.min(shrines.length, SHRINE_COUNT);
-    let moved = this.shrineTowers.count !== count;
+    let moved = this.shrineGlyphs.count !== count;
+    this.towerCulling.setLayoutCount(count);
     let lit = false;
     let nearestEmitter = Infinity;
     this.shrineBounce.intensity = 0;
@@ -3422,7 +3711,7 @@ export class BotwWorld {
         this.shrineSites[k] = x; this.shrineSites[k + 1] = z; this.shrineSites[k + 2] = radius;
         const y = getTerrainHeight(x, z), matrix = this.dummyObj.matrix;
         matrix.makeTranslation(x, y, z);
-        this.shrineTowers.setMatrixAt(i, matrix);
+        this.towerCulling.setLayoutAt(i, matrix);
         this.shrineBeams.setMatrixAt(i, matrix);
         matrix.makeScale(radius, 1, radius).setPosition(x, y, z);
         this.shrineSpill.value[i].set(x, z, 1 / (radius + 5.3), 0);
@@ -3447,7 +3736,7 @@ export class BotwWorld {
       stateChanged = true;
       this.shrineState.setXYZW(i, charge, status === 'dormant' ? .43 : .95, opacity, tint);
       this.tmpColorA.setHex(tint);
-      this.shrineTowers.setColorAt(i, this.tmpColorA);
+      this.towerCulling.setTintAt(i, this.tmpColorA);
       this.shrineGlyphs.setColorAt(i, this.tmpColorA);
       this.shrineBeams.setColorAt(i, this.tmpColorA);
     }
@@ -3456,15 +3745,13 @@ export class BotwWorld {
       for (let i = count; i < SHRINE_COUNT; i++) this.shrineSpill.value[i].w = 0;
       this.meadowGrass.refreshPlacement((x, z, footprint) => this.clearForDecor(x, z, footprint));
       this.placePerimeter();
-      this.shrineTowers.instanceMatrix.needsUpdate = true;
       this.shrineGlyphs.instanceMatrix.needsUpdate = true;
       this.shrineBeams.instanceMatrix.needsUpdate = true;
     }
-    this.shrineTowers.count = this.shrineGlyphs.count = this.shrineBeams.count = count;
+    this.shrineGlyphs.count = this.shrineBeams.count = count;
     this.shrineBeams.visible = lit;
     if (stateChanged) {
       this.shrineState.needsUpdate = true;
-      this.shrineTowers.instanceColor!.needsUpdate = true;
       this.shrineGlyphs.instanceColor!.needsUpdate = true;
       this.shrineBeams.instanceColor!.needsUpdate = true;
     }

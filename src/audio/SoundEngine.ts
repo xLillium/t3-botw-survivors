@@ -109,6 +109,7 @@ type AudioCtor = typeof AudioContext;
 
 export class SoundEngine {
   private graph: AudioGraph | null = null;
+  private preparedGraph: AudioGraph | null = null;
   private muted = false;
   private unlocked = false;
   private disposed = false;
@@ -152,6 +153,8 @@ export class SoundEngine {
   private windPhaseScale = 0.35;
   private lastWindLevel = -1;
   private lastWindFreq = -1;
+  private nextWindUpdate = 0;
+  private nextCutoffUpdate = 0;
   private readonly jitterMemory = new Map<string, { p: number; v: number }>();
   private duckKey = '';
   private combatIntensity = 0;
@@ -172,6 +175,7 @@ export class SoundEngine {
     } catch {
       this.muted = false;
     }
+    this.preparedGraph = this.prepareGraph();
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     for (const type of this.gestureEvents) {
       window.addEventListener(type, this.onGesture, { capture: true, passive: true });
@@ -186,27 +190,14 @@ export class SoundEngine {
   unlock(): void {
     if (this.disposed || document.hidden) return;
     if (!this.graph) {
-      const w = window as unknown as { AudioContext?: AudioCtor; webkitAudioContext?: AudioCtor };
-      const Ctor = w.AudioContext ?? w.webkitAudioContext;
-      if (!Ctor) return;
-      let ctx: AudioContext;
-      try {
-        ctx = new Ctor({ latencyHint: 'interactive' });
-      } catch {
-        return;
-      }
-      // Build the fixed noise and room impulse without advancing the score's seed.
-      const scoreRng = this.rng;
-      this.rng = createSeededRandom(0x494d5055);
-      try {
-        this.graph = this.buildGraph(ctx);
-      } finally {
-        this.rng = scoreRng;
-      }
+      this.graph = this.preparedGraph ?? this.prepareGraph();
+      if (!this.graph) return;
+      this.preparedGraph = null;
+      this.graph.windSource.start();
       this.lastWindLevel = -1;
-      this.applyWind();
     }
     const { ctx } = this.graph;
+    if (this.unlocked && ctx.state === 'running') return;
     // iOS: a silent buffer started inside the gesture fully unlocks output.
     try {
       const silent = ctx.createBuffer(1, 1, ctx.sampleRate);
@@ -327,16 +318,16 @@ export class SoundEngine {
     const j = this.vary('step', 0.09, 0.15);
     const side = foot === 'left' ? -1 : 1;
     const t = g.ctx.currentTime + 0.003;
-    const bus = this.varyBus(g, j.vol * (running ? 1.15 : 0.9), 400);
+    const vol = j.vol * (running ? 1.15 : 0.9);
+    const bus = g.sfx;
     const f = j.pitch * (1 + 0.05 * side);
-    this.noise(g, { t, attack: 0.004, release: running ? 0.075 : 0.105, peak: 0.034, out: bus, filter: 'bandpass', freq: (running ? 2300 : 1750) * f, q: 0.9 });
-    this.noise(g, { t, attack: 0.003, release: 0.06, peak: 0.035, out: bus, filter: 'lowpass', freq: 460 * f, q: 0.7 });
-    this.tone(g, { freq: (running ? 84 : 72) * j.pitch * (1 - 0.05 * side), freqEnd: 44, t, attack: 0.004, release: running ? 0.07 : 0.09, peak: 0.05, out: bus });
+    this.noise(g, { t, attack: 0.004, release: running ? 0.075 : 0.105, peak: 0.034 * vol, out: bus, filter: 'bandpass', freq: (running ? 2300 : 1750) * f, q: 0.9 });
+    this.noise(g, { t, attack: 0.003, release: 0.06, peak: 0.035 * vol, out: bus, filter: 'lowpass', freq: 460 * f, q: 0.7 });
+    this.tone(g, { freq: (running ? 84 : 72) * j.pitch * (1 - 0.05 * side), freqEnd: 44, t, attack: 0.004, release: running ? 0.07 : 0.09, peak: 0.05 * vol, out: bus });
   }
 
   processEvents(events: readonly GameplayEvent[]): void {
-    const g = this.activeGraph();
-    if (!g || events.length === 0) return;
+    if (events.length === 0 || !this.activeGraph()) return;
     let hits = 0;
     let kills = 0;
     let casts = 0;
@@ -430,11 +421,12 @@ export class SoundEngine {
     this.disposed = true;
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.removeGestureListeners();
-    const g = this.graph;
-    this.graph = null;
+    const windStarted = this.graph !== null;
+    const g = this.graph ?? this.preparedGraph;
+    this.preparedGraph = this.graph = null;
     if (g) {
       try {
-        g.windSource.stop();
+        if (windStarted) g.windSource.stop();
         g.windSource.disconnect();
         g.windBand.disconnect();
         g.windLow.disconnect();
@@ -455,6 +447,31 @@ export class SoundEngine {
   /* ================================================================ */
   /* Graph                                                             */
   /* ================================================================ */
+
+  // Prepare the native-rate convolution and noise buffers while the title loads.
+  // Sources and scheduling start on a gesture. Browsers requiring activation for
+  // context creation get another chance inside unlock().
+  private prepareGraph(): AudioGraph | null {
+    const w = window as unknown as { AudioContext?: AudioCtor; webkitAudioContext?: AudioCtor };
+    const Ctor = w.AudioContext ?? w.webkitAudioContext;
+    if (!Ctor) return null;
+    let ctx: AudioContext;
+    try {
+      ctx = new Ctor({ latencyHint: 'interactive' });
+    } catch {
+      return null;
+    }
+    const scoreRng = this.rng;
+    this.rng = createSeededRandom(0x494d5055);
+    try {
+      return this.buildGraph(ctx);
+    } catch {
+      void ctx.close().catch(() => undefined);
+      return null;
+    } finally {
+      this.rng = scoreRng;
+    }
+  }
 
   private buildGraph(ctx: AudioContext): AudioGraph {
     const master = ctx.createGain();
@@ -538,7 +555,6 @@ export class SoundEngine {
     windBand.connect(windLow);
     windLow.connect(windGain);
     windGain.connect(hitstopDuck);
-    windSource.start();
 
     // Ambient layer with a soft filtered echo
     const ambientIn = ctx.createGain();
@@ -592,7 +608,9 @@ export class SoundEngine {
   private makeWindBed(ctx: AudioContext, seconds: number): AudioBuffer {
     const len = Math.floor(ctx.sampleRate * seconds);
     const seam = Math.floor(ctx.sampleRate * 0.25);
-    const raw = new Float32Array(len + seam);
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let peak = 0.0001;
     let b0 = 0;
     let b1 = 0;
     let b2 = 0;
@@ -600,7 +618,7 @@ export class SoundEngine {
     let b4 = 0;
     let b5 = 0;
     let b6 = 0;
-    for (let i = 0; i < raw.length; i++) {
+    for (let i = 0; i < len + seam; i++) {
       const w = this.rng() * 2 - 1;
       b0 = 0.99886 * b0 + w * 0.0555179;
       b1 = 0.99332 * b1 + w * 0.0750759;
@@ -608,16 +626,18 @@ export class SoundEngine {
       b3 = 0.8665 * b3 + w * 0.3104856;
       b4 = 0.55 * b4 + w * 0.5329522;
       b5 = -0.7616 * b5 - w * 0.016898;
-      raw[i] = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362;
+      const sample = Math.fround(b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362);
+      if (i < len) {
+        data[i] = sample;
+        if (i >= seam) peak = Math.max(peak, Math.abs(sample));
+      } else {
+        const j = i - len;
+        const blend = j / seam;
+        const mixed = data[j] * blend + sample * (1 - blend);
+        data[j] = mixed;
+        peak = Math.max(peak, Math.abs(mixed));
+      }
       b6 = w * 0.115926;
-    }
-    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    let peak = 0.0001;
-    for (let i = 0; i < len; i++) {
-      const v = i < seam ? raw[i] * (i / seam) + raw[len + i] * (1 - i / seam) : raw[i];
-      data[i] = v;
-      peak = Math.max(peak, Math.abs(v));
     }
     const norm = 0.85 / peak;
     for (let i = 0; i < len; i++) data[i] *= norm;
@@ -641,7 +661,10 @@ export class SoundEngine {
 
   private applyWind(): void {
     const g = this.graph;
-    if (!g || this.disposed || g.ctx.state !== 'running') return;
+    if (!g || this.disposed) return;
+    const wallMs = performance.now();
+    if (this.lastWindLevel >= 0 && wallMs < this.nextWindUpdate) return;
+    this.nextWindUpdate = wallMs + 32;
     const calm = this.windReduced || this.lowQuality;
     const strength = this.windStrength;
     const gust = this.windGust;
@@ -650,9 +673,10 @@ export class SoundEngine {
     const level = (bed + swell) * this.windPhaseScale * WIND_MAX;
     const freq = calm ? 300 + 80 * strength : 260 + 110 * strength + 340 * gust;
     if (Math.abs(level - this.lastWindLevel) < 0.0005 && Math.abs(freq - this.lastWindFreq) < 5) return;
+    if (g.ctx.state !== 'running') return;
+    const now = g.ctx.currentTime;
     this.lastWindLevel = level;
     this.lastWindFreq = freq;
-    const now = g.ctx.currentTime;
     const tc = calm ? 0.7 : 0.28;
     g.windGain.gain.cancelScheduledValues(now);
     g.windGain.gain.setTargetAtTime(level, now, tc);
@@ -705,15 +729,6 @@ export class SoundEngine {
     return { pitch: 1 + p * pitchSpan, vol: 1 + v * volSpan };
   }
 
-  /** Short-lived volume bus feeding the SFX bus, so a whole voice can be scaled in one place. */
-  private varyBus(g: AudioGraph, vol: number, lifeMs: number): GainNode {
-    const bus = g.ctx.createGain();
-    bus.gain.value = vol;
-    bus.connect(g.sfx);
-    window.setTimeout(() => bus.disconnect(), lifeMs);
-    return bus;
-  }
-
   private makeNoise(ctx: AudioContext, seconds: number): AudioBuffer {
     const len = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -728,11 +743,17 @@ export class SoundEngine {
     for (let ch = 0; ch < 2; ch++) {
       const data = buffer.getChannelData(ch);
       let smooth = 0;
-      for (let i = 0; i < len; i++) {
-        const n = this.rng() * 2 - 1;
-        smooth = smooth * 0.35 + n * 0.65; // gentle high-frequency damping
-        const early = i < ctx.sampleRate * 0.012 ? 0 : 1; // tiny pre-delay
-        data[i] = smooth * Math.pow(1 - i / len, decay) * early;
+      const preDelay = Math.ceil(ctx.sampleRate * 0.012);
+      // Interpolate the slow decay between 32-sample anchors; keep every seeded noise sample.
+      for (let start = 0; start < len; start += 32) {
+        const end = Math.min(len, start + 32);
+        let gain = Math.pow(1 - start / len, decay);
+        const delta = (Math.pow(1 - end / len, decay) - gain) / (end - start);
+        for (let i = start; i < end; i++, gain += delta) {
+          const n = this.rng() * 2 - 1;
+          smooth = smooth * 0.35 + n * 0.65;
+          data[i] = i < preDelay ? 0 : smooth * gain;
+        }
       }
     }
     return buffer;
@@ -790,7 +811,8 @@ export class SoundEngine {
   /* Primitives                                                        */
   /* ================================================================ */
 
-  private tone(g: AudioGraph, o: ToneOpts): void {
+  // A layered voice passes its shared filter to its longest tone for cleanup on the audio clock.
+  private tone(g: AudioGraph, o: ToneOpts, releaseFilter?: BiquadFilterNode): void {
     const { ctx } = g;
     const osc = ctx.createOscillator();
     osc.type = o.type ?? 'sine';
@@ -813,6 +835,7 @@ export class SoundEngine {
     osc.onended = () => {
       osc.disconnect();
       env.disconnect();
+      releaseFilter?.disconnect();
     };
   }
 
@@ -848,7 +871,7 @@ export class SoundEngine {
   }
 
   /** Soft hammered-string piano: detuned fundamentals, decaying partials, felt hammer thump. */
-  private piano(g: AudioGraph, midi: number, t: number, vel: number, out: AudioNode): void {
+  private piano(g: AudioGraph, midi: number, t: number, vel: number, out: AudioNode, volume = 1): void {
     const { ctx } = g;
     const f = mtof(midi);
     const low = midi < 52;
@@ -859,8 +882,8 @@ export class SoundEngine {
     lp.frequency.exponentialRampToValueAtTime(500 + vel * 900, t + length * 0.6);
     lp.Q.value = 0.3;
     lp.connect(out);
-    const peak = vel * 0.16;
-    this.tone(g, { freq: f, t, attack: 0.005, release: length, peak: peak * 0.55, out: lp, detune: -2.5 });
+    const peak = vel * 0.16 * volume;
+    this.tone(g, { freq: f, t, attack: 0.005, release: length, peak: peak * 0.55, out: lp, detune: -2.5 }, lp);
     this.tone(g, { freq: f, t, attack: 0.005, release: length * 0.92, peak: peak * 0.5, out: lp, detune: 2.5 });
     this.tone(g, { type: 'triangle', freq: f * 2, t, attack: 0.004, release: length * 0.45, peak: peak * 0.22, out: lp });
     this.tone(g, { freq: f * 3.005, t, attack: 0.003, release: length * 0.25, peak: peak * 0.09, out: lp });
@@ -868,13 +891,12 @@ export class SoundEngine {
       t,
       attack: 0.001,
       release: 0.045,
-      peak: vel * 0.035,
+      peak: vel * 0.035 * volume,
       out: lp,
       filter: 'bandpass',
       freq: Math.min(5200, f * 4),
       q: 1.4,
     });
-    window.setTimeout(() => lp.disconnect(), (t - ctx.currentTime + length + 0.3) * 1000);
   }
 
   /** Breathy ocarina / wooden flute with delayed vibrato and air noise. */
@@ -986,8 +1008,7 @@ export class SoundEngine {
     lp.connect(out);
     this.tone(g, { type: 'sawtooth', freq: f, t, attack, hold: dur, release: 0.35, peak: vel * 0.07, out: lp, detune: -6 });
     this.tone(g, { type: 'sawtooth', freq: f, t, attack, hold: dur, release: 0.35, peak: vel * 0.07, out: lp, detune: 6 });
-    this.tone(g, { freq: f * 0.5, t, attack, hold: dur, release: 0.4, peak: vel * 0.05, out: lp });
-    window.setTimeout(() => lp.disconnect(), (t - ctx.currentTime + attack + dur + 0.8) * 1000);
+    this.tone(g, { freq: f * 0.5, t, attack, hold: dur, release: 0.4, peak: vel * 0.05, out: lp }, lp);
   }
 
   private drone(g: AudioGraph, midi: number, t: number, dur: number, vel: number, out: AudioNode): void {
@@ -999,8 +1020,7 @@ export class SoundEngine {
     lp.connect(out);
     const f = mtof(midi);
     this.tone(g, { type: 'sawtooth', freq: f, t, attack: dur * 0.4, hold: dur * 0.2, release: dur * 0.5, peak: vel * 0.11, out: lp, detune: -5 });
-    this.tone(g, { type: 'sawtooth', freq: f, t, attack: dur * 0.4, hold: dur * 0.2, release: dur * 0.5, peak: vel * 0.11, out: lp, detune: 5 });
-    window.setTimeout(() => lp.disconnect(), (t - ctx.currentTime + dur * 1.2 + 0.5) * 1000);
+    this.tone(g, { type: 'sawtooth', freq: f, t, attack: dur * 0.4, hold: dur * 0.2, release: dur * 0.5, peak: vel * 0.11, out: lp, detune: 5 }, lp);
   }
 
   /* ================================================================ */
@@ -1042,17 +1062,20 @@ export class SoundEngine {
     const g = this.graph;
     if (!g) return;
     const key = phase === 'paused' ? 'paused' : phase === 'levelup' ? 'levelup' : 'open';
-    const now = g.ctx.currentTime;
+    const wallMs = performance.now();
     if (key !== this.duckKey) {
+      this.nextCutoffUpdate = 0;
       this.duckKey = key;
       const vol = key === 'paused' ? MUSIC_VOLUME * 0.45 : key === 'levelup' ? MUSIC_VOLUME * 0.75 : MUSIC_VOLUME;
-      g.music.gain.setTargetAtTime(vol, now, 0.25);
+      g.music.gain.setTargetAtTime(vol, g.ctx.currentTime, 0.25);
     }
+    if (wallMs < this.nextCutoffUpdate) return;
     const playCutoff = this.mode === 'explore' || this.mode === 'boss' ? 3600 + 10800 * this.combatIntensity : 16000;
     const cutoff = key === 'paused' ? 900 : key === 'levelup' ? 2600 : playCutoff;
     if (Math.abs(cutoff - this.lastCutoff) > 100) {
-      g.musicTone.frequency.setTargetAtTime(cutoff, now, 0.3);
+      g.musicTone.frequency.setTargetAtTime(cutoff, g.ctx.currentTime, 0.3);
       this.lastCutoff = cutoff;
+      this.nextCutoffUpdate = wallMs + 32;
     }
   }
 
@@ -1189,19 +1212,19 @@ export class SoundEngine {
     const j = this.vary(`cast_${id}`, 0.05, 0.12);
     const p = j.pitch;
     const st = 12 * Math.log2(p);
-    const out = this.varyBus(g, j.vol, 900);
+    const out = g.sfx;
     const boost = (evolved ? 1.25 : 1) * (1 + (level - 1) * 0.04);
     switch (id) {
       case 'gale_blade': {
-        this.noise(g, { t, attack: 0.02, release: 0.17, peak: 0.2 * boost, out, filter: 'bandpass', freq: this.rand(800, 1000) * p, freqEnd: 4200 * p, q: 1.3 });
-        this.noise(g, { t: t + 0.01, attack: 0.01, release: 0.1, peak: 0.05, out, filter: 'highpass', freq: 5200 });
-        this.tone(g, { freq: 540 * p, freqEnd: 260 * p, t, attack: 0.005, release: 0.1, peak: 0.04, out });
+        this.noise(g, { t, attack: 0.02, release: 0.17, peak: 0.2 * boost * j.vol, out, filter: 'bandpass', freq: this.rand(800, 1000) * p, freqEnd: 4200 * p, q: 1.3 });
+        this.noise(g, { t: t + 0.01, attack: 0.01, release: 0.1, peak: 0.05 * j.vol, out, filter: 'highpass', freq: 5200 });
+        this.tone(g, { freq: 540 * p, freqEnd: 260 * p, t, attack: 0.005, release: 0.1, peak: 0.04 * j.vol, out });
         // Airy second layer + bright steel transient so the swipe reads crisp, not just whooshy.
-        this.noise(g, { t: t + 0.015, attack: 0.03, release: 0.14, peak: 0.06 * boost, out, filter: 'bandpass', freq: 2600 * p, freqEnd: 7400 * p, q: 2.2 });
-        this.tone(g, { type: 'triangle', freq: 3100 * p, freqEnd: 2300 * p, t, attack: 0.001, release: 0.05, peak: 0.028, out });
+        this.noise(g, { t: t + 0.015, attack: 0.03, release: 0.14, peak: 0.06 * boost * j.vol, out, filter: 'bandpass', freq: 2600 * p, freqEnd: 7400 * p, q: 2.2 });
+        this.tone(g, { type: 'triangle', freq: 3100 * p, freqEnd: 2300 * p, t, attack: 0.001, release: 0.05, peak: 0.028 * j.vol, out });
         if (evolved) {
-          this.noise(g, { t: t + 0.06, attack: 0.02, release: 0.2, peak: 0.16, out, filter: 'bandpass', freq: 1200, freqEnd: 5200, q: 1.1 });
-          this.chime(g, mtof(this.pick(ORB_NOTES)), t + 0.05, 0.03, out, 0.4);
+          this.noise(g, { t: t + 0.06, attack: 0.02, release: 0.2, peak: 0.16 * j.vol, out, filter: 'bandpass', freq: 1200, freqEnd: 5200, q: 1.1 });
+          this.chime(g, mtof(this.pick(ORB_NOTES)), t + 0.05, 0.03 * j.vol, out, 0.4);
         }
         break;
       }
@@ -1219,7 +1242,7 @@ export class SoundEngine {
         lfoGain.connect(osc.frequency);
         const env = ctx.createGain();
         env.gain.setValueAtTime(0.0001, t);
-        env.gain.linearRampToValueAtTime(0.045 * boost, t + 0.05);
+        env.gain.linearRampToValueAtTime(0.045 * boost * j.vol, t + 0.05);
         env.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
         osc.connect(env);
         env.connect(out);
@@ -1231,33 +1254,33 @@ export class SoundEngine {
           env.disconnect();
           lfoGain.disconnect();
         };
-        this.noise(g, { t, attack: 0.04, release: 0.32, peak: 0.05, out, filter: 'bandpass', freq: 1900, freqEnd: 2600, q: 5 });
+        this.noise(g, { t, attack: 0.04, release: 0.32, peak: 0.05 * j.vol, out, filter: 'bandpass', freq: 1900, freqEnd: 2600, q: 5 });
         break;
       }
       case 'spirit_orbs': {
         const n = this.pick(ORB_NOTES) + st;
-        this.chime(g, mtof(n), t, 0.05 * boost, out, 0.7);
+        this.chime(g, mtof(n), t, 0.05 * boost * j.vol, out, 0.7);
         this.chime(g, mtof(n + 7), t + 0.04, 0.025 * j.vol, g.reverbIn, 0.9);
         break;
       }
       case 'ember_bombs': {
-        this.tone(g, { freq: 320 * p, freqEnd: 170 * p, t, attack: 0.004, release: 0.09, peak: 0.12, out });
-        this.noise(g, { t: t + 0.02, attack: 0.02, hold: 0.1, release: 0.18, peak: 0.05 * boost, out, filter: 'highpass', freq: 3200, freqEnd: 5200 });
+        this.tone(g, { freq: 320 * p, freqEnd: 170 * p, t, attack: 0.004, release: 0.09, peak: 0.12 * j.vol, out });
+        this.noise(g, { t: t + 0.02, attack: 0.02, hold: 0.1, release: 0.18, peak: 0.05 * boost * j.vol, out, filter: 'highpass', freq: 3200, freqEnd: 5200 });
         for (let i = 0; i < 3; i++) {
-          this.noise(g, { t: t + 0.05 + i * this.rand(0.04, 0.07), attack: 0.001, release: 0.02, peak: 0.05, out, filter: 'highpass', freq: 4000 });
+          this.noise(g, { t: t + 0.05 + i * this.rand(0.04, 0.07), attack: 0.001, release: 0.02, peak: 0.05 * j.vol, out, filter: 'highpass', freq: 4000 });
         }
         break;
       }
       case 'skyfall_arrows': {
-        this.tone(g, { type: 'triangle', freq: 230 * p, freqEnd: 205 * p, t, attack: 0.002, release: 0.26, peak: 0.14, out });
-        this.tone(g, { freq: 460, t, attack: 0.002, release: 0.12, peak: 0.04, out });
-        this.noise(g, { t, attack: 0.001, release: 0.03, peak: 0.08, out, filter: 'bandpass', freq: 2400, q: 2 });
+        this.tone(g, { type: 'triangle', freq: 230 * p, freqEnd: 205 * p, t, attack: 0.002, release: 0.26, peak: 0.14 * j.vol, out });
+        this.tone(g, { freq: 460, t, attack: 0.002, release: 0.12, peak: 0.04 * j.vol, out });
+        this.noise(g, { t, attack: 0.001, release: 0.03, peak: 0.08 * j.vol, out, filter: 'bandpass', freq: 2400, q: 2 });
         this.bell(g, this.pick([90, 93, 95]) + st, t + 0.05, 0.25 * boost * j.vol, g.reverbIn, 1.4);
         break;
       }
       case 'gale_pulse': {
-        this.noise(g, { t, attack: 0.12, release: 0.45, peak: 0.2 * boost, out, filter: 'lowpass', freq: 380 * p, freqEnd: 2600 * p, q: 1.1 });
-        this.tone(g, { freq: 110 * p, freqEnd: 220 * p, t, attack: 0.08, release: 0.38, peak: 0.07, out });
+        this.noise(g, { t, attack: 0.12, release: 0.45, peak: 0.2 * boost * j.vol, out, filter: 'lowpass', freq: 380 * p, freqEnd: 2600 * p, q: 1.1 });
+        this.tone(g, { freq: 110 * p, freqEnd: 220 * p, t, attack: 0.08, release: 0.38, peak: 0.07 * j.vol, out });
         if (evolved) this.chime(g, mtof(81), t + 0.1, 0.03, g.reverbIn, 1);
         break;
       }
@@ -1433,15 +1456,15 @@ export class SoundEngine {
     if (!g) return;
     const t = g.ctx.currentTime + 0.003;
     const j = this.vary(crit ? 'hit_crit' : 'hit', 0.1, 0.12);
-    const out = this.varyBus(g, j.vol, 500);
+    const out = g.sfx;
     const v = j.pitch;
-    this.noise(g, { t, attack: 0.001, release: 0.032, peak: 0.16, out, filter: 'bandpass', freq: 2100 * v, q: 1.4 });
+    this.noise(g, { t, attack: 0.001, release: 0.032, peak: 0.16 * j.vol, out, filter: 'bandpass', freq: 2100 * v, q: 1.4 });
     // Bright impact transient: a razor click over the body thump.
-    this.noise(g, { t, attack: 0.0005, release: 0.014, peak: crit ? 0.1 : 0.06, out, filter: 'highpass', freq: 6200 * v });
-    this.tone(g, { freq: (crit ? 235 : 180) * v, freqEnd: (crit ? 55 : 90) * v, t, attack: 0.002, release: crit ? 0.12 : 0.065, peak: crit ? 0.27 : 0.16, out });
+    this.noise(g, { t, attack: 0.0005, release: 0.014, peak: (crit ? 0.1 : 0.06) * j.vol, out, filter: 'highpass', freq: 6200 * v });
+    this.tone(g, { freq: (crit ? 235 : 180) * v, freqEnd: (crit ? 55 : 90) * v, t, attack: 0.002, release: crit ? 0.12 : 0.065, peak: (crit ? 0.27 : 0.16) * j.vol, out });
     if (crit) {
-      this.tone(g, { type: 'triangle', freq: 1580 * v, t, attack: 0.001, release: 0.20, peak: 0.07, out });
-      this.tone(g, { freq: 3970 * v, t, attack: 0.001, release: 0.085, peak: 0.035, out });
+      this.tone(g, { type: 'triangle', freq: 1580 * v, t, attack: 0.001, release: 0.20, peak: 0.07 * j.vol, out });
+      this.tone(g, { freq: 3970 * v, t, attack: 0.001, release: 0.085, peak: 0.035 * j.vol, out });
     }
   }
 
@@ -1450,10 +1473,10 @@ export class SoundEngine {
     if (!g) return;
     const t = g.ctx.currentTime + 0.003;
     const j = this.vary('kill', 0.1, 0.12);
-    const out = this.varyBus(g, j.vol, 500);
+    const out = g.sfx;
     const v = 1.02 * j.pitch;
-    this.tone(g, { type: 'triangle', freq: 340 * v, freqEnd: 1000 * v, t, attack: 0.002, release: 0.065, peak: 0.14, out });
-    this.noise(g, { t: t + 0.01, attack: 0.008, release: 0.16, peak: 0.06, out, filter: 'highpass', freq: 1800 * v, freqEnd: 4200 * v });
+    this.tone(g, { type: 'triangle', freq: 340 * v, freqEnd: 1000 * v, t, attack: 0.002, release: 0.065, peak: 0.14 * j.vol, out });
+    this.noise(g, { t: t + 0.01, attack: 0.008, release: 0.16, peak: 0.06 * j.vol, out, filter: 'highpass', freq: 1800 * v, freqEnd: 4200 * v });
   }
 
   private sfxBigKill(isBoss: boolean): void {
@@ -1461,12 +1484,12 @@ export class SoundEngine {
     if (!g) return;
     const t = g.ctx.currentTime + 0.004;
     const j = this.vary(isBoss ? 'kill_boss' : 'kill_elite', 0.04, 0.08);
-    const out = this.varyBus(g, j.vol, 2500);
+    const out = g.sfx;
     const scale = isBoss ? 1.3 : 1;
-    this.tone(g, { freq: 92 * j.pitch, freqEnd: 36 * j.pitch, glide: 0.6, t, attack: 0.004, release: 0.9 * scale, peak: 0.42 * scale, out });
-    this.noise(g, { t, attack: 0.004, release: 0.7 * scale, peak: 0.28, out, filter: 'lowpass', freq: 900, freqEnd: 120 });
+    this.tone(g, { freq: 92 * j.pitch, freqEnd: 36 * j.pitch, glide: 0.6, t, attack: 0.004, release: 0.9 * scale, peak: 0.42 * scale * j.vol, out });
+    this.noise(g, { t, attack: 0.004, release: 0.7 * scale, peak: 0.28 * j.vol, out, filter: 'lowpass', freq: 900, freqEnd: 120 });
     this.bell(g, 50, t + 0.02, 0.6, g.reverbIn, 2.4);
-    this.noise(g, { t: t + 0.02, attack: 0.02, release: 0.3, peak: 0.06, out, filter: 'highpass', freq: 2400 });
+    this.noise(g, { t: t + 0.02, attack: 0.02, release: 0.3, peak: 0.06 * j.vol, out, filter: 'highpass', freq: 2400 });
   }
 
   private sfxExplosion(kind: 'ember' | 'gale' | 'shrine' | 'boss_slam', evolved: boolean, radius: number): void {
@@ -1515,9 +1538,9 @@ export class SoundEngine {
     if (!g) return;
     const t = g.ctx.currentTime + 0.003;
     const j = this.vary('dash', 0.06, 0.1);
-    const out = this.varyBus(g, j.vol, 600);
-    this.noise(g, { t, attack: 0.015, release: 0.17, peak: 0.24, out, filter: 'bandpass', freq: 520 * j.pitch, freqEnd: 3400 * j.pitch, q: 0.9 });
-    this.tone(g, { freq: 300 * j.pitch, freqEnd: 620 * j.pitch, t, attack: 0.01, release: 0.08, peak: 0.04, out });
+    const out = g.sfx;
+    this.noise(g, { t, attack: 0.015, release: 0.17, peak: 0.24 * j.vol, out, filter: 'bandpass', freq: 520 * j.pitch, freqEnd: 3400 * j.pitch, q: 0.9 });
+    this.tone(g, { freq: 300 * j.pitch, freqEnd: 620 * j.pitch, t, attack: 0.01, release: 0.08, peak: 0.04 * j.vol, out });
   }
 
   private sfxHurt(): void {
@@ -1531,10 +1554,9 @@ export class SoundEngine {
     lp.frequency.value = 760;
     lp.connect(out);
     this.tone(g, { type: 'sawtooth', freq: mtof(45), t, attack: 0.006, release: 0.38, peak: 0.1, out: lp });
-    this.tone(g, { type: 'sawtooth', freq: mtof(46), t, attack: 0.006, release: 0.38, peak: 0.085, out: lp });
+    this.tone(g, { type: 'sawtooth', freq: mtof(46), t, attack: 0.006, release: 0.38, peak: 0.085, out: lp }, lp);
     this.tone(g, { freq: 240, freqEnd: 105, t, attack: 0.002, release: 0.1, peak: 0.34, out });
     this.noise(g, { t, attack: 0.001, release: 0.06, peak: 0.2, out, filter: 'bandpass', freq: 720, q: 2 });
-    window.setTimeout(() => lp.disconnect(), 900);
   }
 
   private sfxPickup(kind: string, comboIndex: number): void {
@@ -1549,13 +1571,13 @@ export class SoundEngine {
       this.pickupCursor = t;
       const j = this.vary('pickup_xp', 0.025, 0.12);
       const st = 12 * Math.log2(j.pitch);
-      const bus = this.varyBus(g, j.vol, 800);
+      const bus = g.sfx;
       const idx = Math.max(0, comboIndex);
       // Long chains repeat the upper pentatonic phrase within the glass register.
       const tail = PICKUP_SCALE.length - 5;
       const note = PICKUP_SCALE[idx < PICKUP_SCALE.length ? idx : tail + (idx - tail) % 5];
       const peak = kind === 'xp_large' ? 0.085 : kind === 'xp_medium' ? 0.07 : 0.055;
-      this.chime(g, mtof(note + st), t, peak, bus, kind === 'xp_large' ? 0.44 : 0.28);
+      this.chime(g, mtof(note + st), t, peak * j.vol, bus, kind === 'xp_large' ? 0.44 : 0.28);
       // Glassy resonant partial: a slightly sharp high ring that blooms into the reverb send.
       this.tone(g, { freq: mtof(note + st) * 4.02, t: t + 0.004, attack: 0.002, release: 0.34, peak: peak * 0.1, out: g.reverbIn });
       if (kind === 'xp_large') this.chime(g, mtof(note + 12 + st), t + 0.02, 0.03 * j.vol, g.reverbIn, 1);
@@ -1569,18 +1591,18 @@ export class SoundEngine {
     const t = now + 0.005;
     const j = this.vary(`pickup_${kind}`, 0.025, 0.12);
     const st = 12 * Math.log2(j.pitch);
-    const bus = this.varyBus(sg, j.vol, 4000);
+    const bus = sg.sfx;
     if (kind === 'heart') {
-      for (const [i, m] of [62, 66, 69, 74].entries()) this.piano(sg, m + st, t + i * 0.015, 0.5, bus);
+      for (const [i, m] of [62, 66, 69, 74].entries()) this.piano(sg, m + st, t + i * 0.015, 0.5, bus, j.vol);
       this.chime(sg, mtof(78 + st), t + 0.08, 0.06 * j.vol, sg.reverbIn, 1.2);
     } else if (kind === 'magnet') {
-      this.noise(sg, { t, attack: 0.25, release: 0.3, peak: 0.12, out: bus, filter: 'bandpass', freq: 300 * j.pitch, freqEnd: 2400 * j.pitch, q: 1.4 });
-      this.bell(sg, 74 + st, t + 0.22, 0.5, bus, 1.6);
+      this.noise(sg, { t, attack: 0.25, release: 0.3, peak: 0.12 * j.vol, out: bus, filter: 'bandpass', freq: 300 * j.pitch, freqEnd: 2400 * j.pitch, q: 1.4 });
+      this.bell(sg, 74 + st, t + 0.22, 0.5 * j.vol, bus, 1.6);
       this.bell(sg, 81 + st, t + 0.24, 0.35 * j.vol, sg.reverbIn, 1.6);
     } else if (kind === 'chest') {
       const arp = [74, 78, 81, 86, 90, 93];
-      arp.forEach((m, i) => this.chime(sg, mtof(m + st), t + i * 0.06, 0.06, bus, 0.7));
-      for (const m of [62, 66, 69]) this.piano(sg, m + st, t + 0.38, 0.55, bus);
+      arp.forEach((m, i) => this.chime(sg, mtof(m + st), t + i * 0.06, 0.06 * j.vol, bus, 0.7));
+      for (const m of [62, 66, 69]) this.piano(sg, m + st, t + 0.38, 0.55, bus, j.vol);
       this.bell(sg, 86 + st, t + 0.38, 0.4 * j.vol, sg.reverbIn, 2.2);
     }
   }

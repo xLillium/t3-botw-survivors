@@ -8,3 +8,6 @@ scripts
 test-results
 playwright-report
 *.log
+cook
+.unlazy
+.t3-orch

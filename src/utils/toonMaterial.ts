@@ -23,7 +23,7 @@ export function getBotwToonGradient(soft = false): THREE.DataTexture {
   // Repeated texels hold three broad bands; linear sampling feathers their boundaries.
   const values = soft
     ? new Uint8Array([98, 98, 98, 120, 171, 171, 171, 198, 240, 240, 240, 240])
-    : new Uint8Array([82, 82, 82, 82, 157, 157, 157, 157, 235, 235, 235, 235]);
+    : new Uint8Array([60, 60, 60, 60, 152, 152, 152, 152, 244, 244, 244, 244]);
 
   const data = new Uint8Array(values.length * 4);
   for (let i = 0; i < values.length; i++) {
@@ -157,8 +157,8 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
       `
       vec3 botwViewDir = normalize(vViewPosition + vec3(1e-5));
       float ndv = clamp(dot(normalize(normal + vec3(1e-5)), botwViewDir), 0.0, 1.0);
-      float rim = pow(max(0.0001, 1.0 - ndv), uRimPower);
-      float rimStrength = uRimStrength + uClimax * uClimaxRimBoost;
+      float rim = pow(max(0.0001, 1.0 - ndv), uRimPower + 1.4 * uClimax);
+      float rimStrength = uRimStrength + uClimax * uClimaxRimBoost * 3.5;
       vec3 rimLight = mix(uRimColor, uCoralRim, uClimax) * rim * rimStrength;
       vec3 diffuseLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
       if (uShadowTintStrength > 0.0 || uHairSpecStrength > 0.0) {
@@ -194,7 +194,9 @@ export function createBotwToonMaterial(opts: BotwToonOptions): THREE.MeshToonMat
       diffuseLight += rimLight * mix(0.35, 1.0, smoothstep(-0.35, 0.75, normal.y));
       // Reserve HDR headroom for emissive radiance. Keep the surface hue at the ceiling.
       diffuseLight /= max(1.0, max(diffuseLight.r, max(diffuseLight.g, diffuseLight.b)));
-      outgoingLight = diffuseLight + totalEmissiveRadiance;
+      // Keep just the sunset silhouette above the diffuse ceiling on creature materials.
+      vec3 hotEdge = uCoralRim * uClimax * uClimaxRimBoost * smoothstep(0.20,0.74,rim) * 2.4;
+      outgoingLight = diffuseLight + totalEmissiveRadiance + hotEdge;
       #include <opaque_fragment>
       `,
     );
@@ -258,6 +260,7 @@ export interface DistanceOutlineOptions {
 export function createDistanceScaledOutlineMaterial(opts: DistanceOutlineOptions = {}): THREE.MeshBasicMaterial {
   const mat = new THREE.MeshBasicMaterial({ color: opts.color ?? '#312825', side: THREE.BackSide, fog: true });
   const minScale = Math.max(0, opts.minScale ?? 0.4);
+  mat.userData.inkOutline = true;
   mat.customProgramCacheKey = () => 'botw_dist_outline_v1';
   mat.onBeforeCompile = shader => {
     shader.uniforms.uOutlineWidth = { value: Math.max(0, opts.width ?? 0.006) };
@@ -299,6 +302,7 @@ export function createOutlineMesh(
     color,
     side: THREE.BackSide,
   });
+  mat.userData.inkOutline = true;
   mat.customProgramCacheKey = () => `botw_outline_${thickness.toFixed(4)}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uOutlineThickness = { value: thickness };

@@ -4,7 +4,7 @@ import { getTerrainHeight } from '../types/contracts';
 const TITLE_DIST = 5.7;
 const TITLE_EYE_Y = 1.78;
 const TITLE_FOCUS_Y = 1.25;
-const PORTRAIT_DISTANCE = 1.03;
+const PORTRAIT_DISTANCE = 0.90;
 
 /**
  * Heroic 3/4 Action-Adventure Camera Rig for WILDSONG.
@@ -109,7 +109,9 @@ export class HeroCameraRig {
     this.lookAhead.x += (targetLookX - this.lookAhead.x) * lookAlpha;
     this.lookAhead.z += (targetLookZ - this.lookAhead.z) * lookAlpha;
 
-    this.targetPos.set(playerX + this.lookAhead.x, groundY + 1.0, playerZ + this.lookAhead.z);
+    // Reserve room below the boss HUD for the Stalker turret and the Warden visor.
+    const bossHeadroom = hasBoss && this.camera.aspect >= 1 ? 1 : 0;
+    this.targetPos.set(playerX + this.lookAhead.x, groundY + 1 + bossHeadroom, playerZ + this.lookAhead.z - 0.75 * bossHeadroom);
     this.smoothFocus.lerp(this.targetPos, 1 - Math.exp(-9.5 * safeDt));
 
     // Subtle zoom-out as enemy count rises + boss framing + portrait breathing room
@@ -141,7 +143,7 @@ export class HeroCameraRig {
   }
 
   private framingDistance(): number {
-    // Portrait phones: pull in so Aelion reads ~105-120px tall at 390x844 while the swarm still shows.
+    // Portrait phones: pull in so Aelion reads ~118-128px tall at 390x844 while the swarm still shows.
     if (this.camera.aspect < 0.78) return PORTRAIT_DISTANCE;
     // Keep the hero legible on a short, wide phone while retaining the swarm pull-back.
     if (

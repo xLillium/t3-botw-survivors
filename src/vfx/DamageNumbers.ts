@@ -34,7 +34,7 @@ const POP_TIME = 0.13;
 const NORMAL_LIFE = 0.67;
 const CRIT_LIFE = 0.86;
 // Glyph cell height as a fraction of view depth (~37px cell / ~25px digit at 720p; crits ~45% larger).
-const NORMAL_SIZE = 0.04;
+const NORMAL_SIZE = 0.034;
 const CRIT_SIZE = 0.058;
 
 interface Popup {
@@ -82,7 +82,7 @@ function anchorHeight(kind: EnemyKind): number {
     case 'lizal':
       return 1.95;
     case 'stalker':
-      return 2.2;
+      return 3.8;
     case 'warden':
       return 4.8;
   }
@@ -273,7 +273,7 @@ export class DamageNumbers {
       p.value = Math.min(MAX_VALUE, p.value + damage);
       p.crit = p.crit || crit;
       p.life = p.crit ? CRIT_LIFE : NORMAL_LIFE;
-      p.age = Math.min(p.age, 0.1);
+      // Keep the original lifetime so sustained multi-hits cannot pin a label over the swarm.
       p.sinceHit = 0;
       p.popT = 0;
       p.popFrom = reducedMotion ? 1 : 0.74;
@@ -303,7 +303,7 @@ export class DamageNumbers {
     slot.enemyId = enemyId;
     slot.anchorX = x;
     slot.anchorZ = z;
-    slot.x = x + (this.rng() - 0.5) * 0.3;
+    slot.x = x + ((enemyId & 1) ? 0.46 : -0.46) + (this.rng() - 0.5) * 0.4;
     slot.y = groundY + anchorHeight(enemyKind) + (this.rng() - 0.5) * 0.2;
     slot.z = z + (this.rng() - 0.5) * 0.3;
     slot.vx = reducedMotion ? 0 : (this.rng() - 0.5) * 1.0;
@@ -382,7 +382,9 @@ export class DamageNumbers {
 
       const popK = Math.min(1, p.popT / POP_TIME);
       const pop = reducedMotion ? 1 : p.popFrom + (1 - p.popFrom) * easeOutBack(popK);
-      const fadeK = smooth01(p.life * 0.6, p.life, p.age);
+      const offset = this.placeLabel(p, placed++);
+      const stacked = offset > 0;
+      const fadeK = smooth01(p.life * (stacked ? 0.22 : 0.52), p.life, p.age);
       const fadeIn = smooth01(0, 0.035, p.age + (p.popFrom > 0.5 ? 0.035 : 0));
       const alpha = fadeIn * (1 - fadeK);
       const magnitude = 1 + Math.min(0.09, (p.digitCount - 1) * 0.025);
@@ -390,7 +392,6 @@ export class DamageNumbers {
       const heat = 1 - popK;
       const tilt = p.tilt * (0.35 + 0.65 * (1 - popK));
       const half = (p.digitCount - 1) * 0.5;
-      const offset = this.placeLabel(p, placed++);
 
       for (let d = 0; d < p.digitCount; d++) {
         if (g >= MAX_GLYPHS) break;

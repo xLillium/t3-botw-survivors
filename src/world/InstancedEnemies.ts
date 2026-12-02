@@ -93,7 +93,7 @@ class Surface {
           paletteWeight,
           mat === rig.glowMat ? 2 : palette ? 1 : 0,
           palette?.rimPower ?? 2.6,
-          palette?.climaxRimBoost ?? 0,
+          palette?.climaxRimBoost ?? (palette ? 0.35 : 0),
         );
       }
       const index = geo.index;
@@ -301,6 +301,7 @@ export class InstancedEnemies {
         transparent: surface === dome,
         opacity: surface === dome ? rig.primaryMat.opacity : 1,
       });
+      material.userData.inkOutline = surface === hull;
       material.vertexColors = true;
       const toon = material.onBeforeCompile.bind(material);
       material.onBeforeCompile = (shader, renderer) => {
@@ -340,8 +341,8 @@ export class InstancedEnemies {
             if(vSurface.y<0.5) outgoingLight=diffuseColor.rgb;
             else {
               vec3 radiance = vEmission.rgb;
-              if (vSurface.y>1.5) radiance=mix(radiance,vec3(1.0,0.075,0.028)*max(radiance.r,max(radiance.g,radiance.b)),uClimax);
-              outgoingLight+=radiance*(vEmission.w+(vSurface.y>1.5 ? 2.4*uClimax : 0.0));
+              if (vSurface.y>1.5) radiance=mix(radiance,vec3(1.0,0.105,0.093)*max(radiance.r,max(radiance.g,radiance.b)),uClimax);
+              outgoingLight+=radiance*(vEmission.w+(vSurface.y>1.5 ? 4.4*uClimax : 0.0));
             }
             float flash=vHit.x*vHit.x*vHit.x;
             outgoingLight+=mix(vec3(3.2),vec3(4.0,2.95,1.35),vHit.y)*flash;

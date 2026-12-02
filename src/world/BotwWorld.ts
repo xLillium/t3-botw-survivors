@@ -8,6 +8,8 @@ import {
   type ShrineState,
   type WorldSnapshot,
 } from '../types/contracts';
+import { AmbientWildlife } from './AmbientWildlife';
+import type { WorldWindState } from './WorldWind';
 import { createSeededRandom } from '../utils/random';
 import { createBotwToonMaterial, getBotwToonGradient } from '../utils/toonMaterial';
 import {
@@ -48,8 +50,9 @@ interface MoteSlot {
   ox: number;
   oy: number;
   oz: number;
-  speedX: number;
-  speedZ: number;
+  x: number;
+  z: number;
+  driftSpeed: number;
   bobFreq: number;
   bobPhase: number;
   scale: number;
@@ -57,6 +60,47 @@ interface MoteSlot {
   dayColor: THREE.Color;
 }
 
+const PUSHER_COUNT = 16;
+const FOLIAGE_WIND = /* glsl */ `
+  uniform float uTime, uWindStrength;
+  uniform vec2 uWindDir;
+  uniform vec4 uGustWave;
+  float localGust(vec3 worldPos) {
+    float d = (dot(worldPos.xz, uWindDir) - uGustWave.x) * uGustWave.y;
+    float gust = uGustWave.z * exp(-d * d);
+    return gust;
+  }
+  vec2 foliageBreeze(vec2 anchor, float gust) {
+    float ripple = sin(dot(anchor,uWindDir)*.46 - uTime*1.65 + .42*sin(anchor.y*.31));
+    return uWindDir * ((.16 + .17*ripple)*uWindStrength + .38*gust);
+  }
+  // Each plant has its own yaw and scale. Convert metres into its local basis.
+  vec2 plantLocal(vec2 push) {
+    vec2 x = instanceMatrix[0].xz, z = instanceMatrix[2].xz;
+    return vec2(dot(push,x)/max(.001,dot(x,x)), dot(push,z)/max(.001,dot(z,z)));
+  }
+`;
+const FOLIAGE_PARTING = /* glsl */ `
+  uniform vec4 uPushers[16], uPusherBounds;
+  uniform vec2 uWakeEnds[16];
+  uniform int uPusherCount;
+  vec3 plantParting(vec2 anchor) {
+    vec3 strongest = vec3(0.);
+    if (any(lessThan(anchor,uPusherBounds.xy)) || any(greaterThan(anchor,uPusherBounds.zw))) return strongest;
+    for (int i=0; i<uPusherCount; i++) {
+      vec4 p = uPushers[i];
+      vec2 delta = anchor - p.xy, trail = uWakeEnds[i] - p.xy;
+      float along = clamp(dot(delta,trail)/max(.0001,dot(trail,trail)),0.,1.);
+      delta -= trail*along;
+      float r2 = dot(delta,delta);
+      if (r2 >= p.z*p.z) continue;
+      float dist = sqrt(r2);
+      float bend = (1.-smoothstep(.0,p.z,dist))*p.w*(1.-.78*along);
+      if (bend > strongest.z) strongest = vec3(delta/max(.12,dist)*bend,bend);
+    }
+    return strongest;
+  }
+`;
 const GRASS_COUNT = 9200;
 const SHRINE_COUNT = 3;
 const TAU = Math.PI * 2;
@@ -186,7 +230,7 @@ export class BotwWorld {
     uBellyColor: { value: THREE.Color };
     uRimColor: { value: THREE.Color };
     uSunDir: { value: THREE.Vector3 };
-    uTime: { value: number };
+    uScroll: { value: THREE.Vector2 };
   };
   private readonly mountainUniforms: {
     uRockLit: { value: THREE.Color };
@@ -201,9 +245,27 @@ export class BotwWorld {
   private readonly windUniforms = {
     uTime: { value: 0 },
     uWindStrength: { value: 1.0 },
-    uSunWarmth: { value: 0 },
-    uPlayerPos: { value: new THREE.Vector3(0, 0, 0) },
+    uWindDir: { value: new THREE.Vector2(.8, .6) },
+    uGustWave: { value: new THREE.Vector4() },
+    uPushers: { value: Array.from({ length: PUSHER_COUNT }, () => new THREE.Vector4(0,0,1,0)) },
+    uWakeEnds: { value: Array.from({ length: PUSHER_COUNT }, () => new THREE.Vector2()) },
+    uPusherCount: { value: 0 },
+    uPusherBounds: { value: new THREE.Vector4() },
   };
+
+  private readonly cloudShadowStrength = new THREE.Uniform(.16);
+  private readonly fallbackWind: WorldWindState = {
+    dirX: .8, dirZ: .6, angle: Math.atan2(.6,.8), baseStrength: .45, strength: .45,
+    heroGust: 0, gustWaveFront: 0, gustWaveInvWidth: 0, gustWaveIntensity: 0,
+    scrollX: 0, scrollZ: 0, reducedMotion: false,
+  };
+  private readonly enemyIds = new Int32Array(PUSHER_COUNT).fill(-1);
+  private readonly nearest = new Int32Array(PUSHER_COUNT - 3);
+  private readonly distances = new Float64Array(PUSHER_COUNT - 3);
+  private readonly matched = new Uint8Array(PUSHER_COUNT);
+  private readonly wildlife: AmbientWildlife;
+  private readonly ruinPerches: THREE.Vector3[] = [];
+  private lowQuality = false;
 
   private readonly grassMesh: THREE.InstancedMesh;
   private grassLimit = GRASS_COUNT;
@@ -444,6 +506,7 @@ export class BotwWorld {
     this.crowns = perimeter.crowns;
     this.ferns = perimeter.ferns;
     this.fences = perimeter.fences;
+    this.wildlife = new AmbientWildlife(this.root);
     this.seedPerimeterSites();
     this.placePerimeter();
 
@@ -477,6 +540,7 @@ export class BotwWorld {
       this.obstaclesGroup.remove(mesh);
     }
 
+    this.ruinPerches.length = 0;
     const rng = createSeededRandom(88421);
     for (let i = 0; i < obstacles.length; i++) {
       const obs = obstacles[i];
@@ -506,6 +570,14 @@ export class BotwWorld {
   }
 
   public setQuality(quality: 'high' | 'low'): void {
+    this.lowQuality = quality === 'low';
+    if (this.lowQuality) {
+      this.enemyIds.fill(-1, 6);
+      for (let i = 6; i < PUSHER_COUNT; i++) this.windUniforms.uPushers.value[i].w = 0;
+    }
+    this.wildlife.setQuality(this.lowQuality);
+    this.moteMesh.count = this.lowQuality ? 24 : MOTE_COUNT;
+    this.lastAshMix = -1;
     this.grassLimit = quality === 'low' ? 1800 : GRASS_COUNT;
     this.fernLimit = quality === 'low' ? 36 : 160;
     this.grassMesh.count = Math.min(this.grassLimit, this.availableGrass);
@@ -520,12 +592,122 @@ export class BotwWorld {
     shadow.needsUpdate = true;
   }
 
+  public setSeed(seed: number): void {
+    this.wildlife.setSeed(seed);
+    this.resetWindTrails();
+  }
+
+  public reset(): void {
+    this.wildlife.reset();
+    this.resetWindTrails();
+  }
+
+  private resetWindTrails(): void {
+    this.enemyIds.fill(-1);
+    for (const p of this.windUniforms.uPushers.value) p.w = 0;
+    this.windUniforms.uPusherCount.value = 0;
+    this.fallbackWind.scrollX = this.fallbackWind.scrollZ = 0;
+    for (const m of this.moteSlots) {
+      m.x = m.ox;
+      m.z = m.oz;
+    }
+    this.wildlife.setHabitat(this.grassMesh, this.crowns, this.ruinPerches);
+  }
+
+  private updatePushers(dt: number, snapshot: WorldSnapshot, calm: boolean): void {
+    const slots = this.windUniforms.uPushers.value, ends = this.windUniforms.uWakeEnds.value;
+    const { player, enemies } = snapshot;
+    const limit = this.lowQuality ? 6 : PUSHER_COUNT;
+    const release = Math.exp(-11 * dt), attack = 1 - Math.exp(-22 * dt);
+    const strength = calm ? .56 : 1;
+    const hero = slots[0];
+    const jump = hero.w === 0 || Math.hypot(hero.x-player.x, hero.y-player.z) > 8;
+    hero.set(player.x, player.z, 1.33, hero.w + attack * (strength - hero.w));
+    ends[0].set(hero.x,hero.y);
+    for (let i = 1; i < 3; i++) {
+      const wake = slots[i], previous = slots[i-1];
+      if (jump) wake.set(hero.x, hero.y, 1.15, 0);
+      wake.x += (previous.x-wake.x) * (1 - Math.exp(-dt * 8));
+      wake.y += (previous.y-wake.y) * (1 - Math.exp(-dt * 8));
+      const target = strength * Math.min(1, player.speed * .45) * (1 - i * .29);
+      wake.w += (target - wake.w) * (target > wake.w ? attack : 1-release);
+      ends[i].set(wake.x,wake.y);
+    }
+
+    // Bounded nearest-K insertion. Keep slot identity through changes in distance
+    // order so an expiring footprint never teleports to a different creature.
+    let count = 0;
+    const capacity = limit - 3;
+    this.matched.fill(0);
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      const dx = e.x-player.x, dz = e.z-player.z, dist = dx*dx + dz*dz;
+      if (count === capacity && dist >= this.distances[count-1]) continue;
+      let j = Math.min(count, capacity-1);
+      while (j > 0 && this.distances[j-1] > dist) {
+        this.distances[j] = this.distances[j-1];
+        this.nearest[j] = this.nearest[j-1];
+        j--;
+      }
+      this.nearest[j] = i;
+      this.distances[j] = dist;
+      count = Math.min(capacity, count+1);
+    }
+    for (let rank = 0; rank < count; rank++) {
+      const e = enemies[this.nearest[rank]];
+      let slot = -1;
+      for (let j = 3; j < limit; j++) {
+        if (this.enemyIds[j] === e.id) { slot = j; break; }
+        if (slot < 0 && this.enemyIds[j] === -1) slot = j;
+      }
+      if (slot < 0) continue; // all outgoing slots are still springing back
+      const p = slots[slot], end = ends[slot];
+      if (this.enemyIds[slot] !== e.id || Math.hypot(e.x-p.x, e.z-p.y) > 8) {
+        end.set(e.x, e.z);
+        p.w = 0;
+      }
+      this.enemyIds[slot] = e.id;
+      this.matched[slot] = 1;
+      // The trail endpoint follows with a 0.4 s settling time. The shader
+      // interpolates from the live contact to its recovering footprint.
+      end.x += (e.x-end.x) * (1 - Math.exp(-7.5 * dt));
+      end.y += (e.z-end.y) * (1 - Math.exp(-7.5 * dt));
+      p.set(e.x, e.z, .55 + e.radius*1.12, p.w + attack*(strength-p.w));
+    }
+
+    let last = 2;
+    const bounds = this.windUniforms.uPusherBounds.value.set(Infinity, Infinity, -Infinity, -Infinity);
+    for (let i = 0; i < limit; i++) {
+      const p = slots[i], end = ends[i];
+      if (i >= 3 && !this.matched[i]) {
+        p.w *= release;
+        if (p.w < .012) { this.enemyIds[i] = -1; p.w = 0; }
+      }
+      if (p.w === 0) continue;
+      last = i;
+      bounds.x = Math.min(bounds.x,p.x-p.z,end.x-p.z);
+      bounds.y = Math.min(bounds.y,p.y-p.z,end.y-p.z);
+      bounds.z = Math.max(bounds.z,p.x+p.z,end.x+p.z);
+      bounds.w = Math.max(bounds.w,p.y+p.z,end.y+p.z);
+    }
+    this.windUniforms.uPusherCount.value = last + 1;
+  }
+
   public update(
-    _dt: number,
+    dt: number,
     elapsed: number,
     snapshot: WorldSnapshot,
     reducedMotion = false,
+    wind?: WorldWindState,
   ): void {
+    const step = Math.max(0, Math.min(.1, dt));
+    if (!wind) {
+      wind = this.fallbackWind;
+      wind.scrollX += step * wind.dirX * (reducedMotion ? .15 : 1);
+      wind.scrollZ += step * wind.dirZ * (reducedMotion ? .15 : 1);
+    }
+    reducedMotion ||= wind.reducedMotion;
     const warmth = THREE.MathUtils.clamp(snapshot.sunWarmth || 0, 0, 1);
     const dusk = THREE.MathUtils.smoothstep(warmth, 0, 0.55);
     const climax = THREE.MathUtils.smoothstep(warmth, 0.55, 1);
@@ -592,10 +774,8 @@ export class BotwWorld {
       .setHex(0xfff6d6)
       .lerp(this.tmpColorA.setHex(0xffb057), warmth);
     this.cloudUniforms.uSunDir.value.copy(sunDir);
-    this.cloudUniforms.uTime.value = animTime;
-    if (!reducedMotion) {
-      this.cloudGroup.rotation.y = animTime * 0.011;
-    }
+    this.cloudUniforms.uScroll.value.set(wind.scrollX, wind.scrollZ);
+    this.cloudShadowStrength.value = this.lowQuality ? 0 : .16 * (1 - .65 * climax) * (reducedMotion ? .38 : 1);
 
     // Update Distant Hyrule Mountain Ring & Valley Mist Sea
     this.mountainUniforms.uRockLit.value
@@ -615,11 +795,11 @@ export class BotwWorld {
 
     // 2. Update Wind-Rippling Grass & Wildflowers
     this.windUniforms.uTime.value = animTime;
-    this.windUniforms.uSunWarmth.value = warmth;
-    this.windUniforms.uWindStrength.value = reducedMotion
-      ? 0.0
-      : 1.0 + Math.sin(animTime * 0.45) * 0.25;
-    this.windUniforms.uPlayerPos.value.set(px, py, pz);
+    this.windUniforms.uWindStrength.value = wind.baseStrength * (reducedMotion ? .4 : 1);
+    this.windUniforms.uWindDir.value.set(wind.dirX, wind.dirZ);
+    this.windUniforms.uGustWave.value.set(wind.gustWaveFront, wind.gustWaveInvWidth,
+      reducedMotion ? 0 : wind.gustWaveIntensity, 0);
+    this.updatePushers(step, snapshot, reducedMotion);
 
     // Subtle Sun-Dial centerpiece pulse
     this.centerSunDialRuneMat.emissiveIntensity =
@@ -632,10 +812,12 @@ export class BotwWorld {
     this.updatePots(animTime, snapshot.pots);
 
     // 5. Update Floating Golden Pollen & Wind Leaf Motes
-    this.updateFloatingMotes(animTime, px, pz, reducedMotion, climax);
+    this.updateFloatingMotes(step, animTime, px, pz, reducedMotion, climax, wind);
+    this.wildlife.update(step, snapshot, wind, reducedMotion);
   }
 
   public dispose(): void {
+    this.wildlife.dispose();
     this.root.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) obj.dispose();
     });
@@ -757,7 +939,7 @@ export class BotwWorld {
       uBellyColor: { value: new THREE.Color('#96c2e4') },
       uRimColor: { value: new THREE.Color('#fff6d6') },
       uSunDir: { value: this.noonSunDir.clone() },
-      uTime: { value: 0 },
+      uScroll: { value: new THREE.Vector2() },
     };
 
     const cloudMat = this.trackMat(
@@ -769,9 +951,16 @@ export class BotwWorld {
           varying vec3 vNormalW;
           varying vec3 vViewDir;
           varying float vLocalY;
+          uniform vec2 uScroll;
+          attribute vec2 aCluster;
           void main() {
             vLocalY = position.y;
             vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+            vec2 wrapped = mod(aCluster + uScroll * .78 + 152., 304.) - 152.;
+            // Collapse each entire cloud beyond the horizon before it wraps.
+            float edge = 1. - smoothstep(131.,151.,max(abs(wrapped.x),abs(wrapped.y)));
+            worldPos.xz = wrapped + (worldPos.xz-aCluster)*edge;
+            worldPos.y = mix(instanceMatrix[3].y, worldPos.y, edge);
             vNormalW = normalize(mat3(modelMatrix * instanceMatrix) * normal + vec3(1e-5));
             vViewDir = normalize(cameraPosition - worldPos.xyz + vec3(1e-5));
             vec4 clipPos = projectionMatrix * viewMatrix * worldPos;
@@ -818,6 +1007,8 @@ export class BotwWorld {
     const clusterCount = 14;
 
     const clouds = new THREE.InstancedMesh(puffGeo, cloudMat, clusterCount * 8);
+    const centers = new THREE.InstancedBufferAttribute(new Float32Array(clusterCount * 8 * 2), 2);
+    puffGeo.setAttribute('aCluster', centers);
     clouds.count = 0;
     clouds.renderOrder = -900;
     clouds.frustumCulled = false;
@@ -848,6 +1039,7 @@ export class BotwWorld {
         const sz = sx * 0.65;
         puff.scale.set(sx, sy, sz);
         puff.updateMatrix();
+        centers.setXY(clouds.count, cluster.position.x, cluster.position.z);
         clouds.setMatrixAt(clouds.count++, transform.multiplyMatrices(cluster.matrix, puff.matrix));
       }
     }
@@ -1148,12 +1340,14 @@ export class BotwWorld {
     terrainMat.customProgramCacheKey = () => 'wildsong_meadow_mineral_grain_1';
     terrainMat.onBeforeCompile = (shader, renderer) => {
       baseCompile(shader, renderer);
-      shader.uniforms.uTime = this.windUniforms.uTime;
+      shader.uniforms.uCloudShadowOffset = this.cloudUniforms.uScroll;
+      shader.uniforms.uCloudShadowStrength = this.cloudShadowStrength;
       shader.vertexShader = 'varying vec2 vGround;\n' + shader.vertexShader.replace(
         '#include <begin_vertex>', '#include <begin_vertex>\n vGround = (modelMatrix * vec4(position,1.0)).xz;');
       shader.fragmentShader = `
         varying vec2 vGround;
-        uniform float uTime;
+        uniform vec2 uCloudShadowOffset;
+        uniform float uCloudShadowStrength;
         float groundHash(vec2 p) {
           vec3 q = fract(vec3(p.xyx) * vec3(0.1031,0.11369,0.13787));
           q += dot(q,q.yzx + 19.19);
@@ -1174,8 +1368,13 @@ export class BotwWorld {
         float footprint = max(fwidth(grainUV.x),fwidth(grainUV.y));
         float grain = (groundNoise(grainUV)-0.5) * (1.0-smoothstep(0.5,2.2,footprint));
         float wash = groundNoise(brush * vec2(.85,2.2)) - 0.5;
-        float dapple = groundNoise(vGround * .12 + vec2(uTime * .021, -uTime * .008));
-        diffuseColor.rgb *= 1.0 + grain * .22 + wash * .102 + (dapple-.5) * .10;
+        diffuseColor.rgb *= 1.0 + grain * .22 + wash * .102;
+        if (uCloudShadowStrength > 0.) {
+          vec2 uvCloud = (vGround - uCloudShadowOffset * .78) * .075;
+          float cloud = groundNoise(uvCloud)*.74 + groundNoise(uvCloud*2.15+13.8)*.26;
+          float shade = smoothstep(.33,.66,cloud)*uCloudShadowStrength;
+          diffuseColor.rgb *= mix(vec3(1.),vec3(.29,.49,.79),shade);
+        }
         // The large world map supplies individual slab wear. Resolve the narrow
         // chiseled joints in metres so they stay crisp beside the player's boots.
         float seamAA = max(.005, max(fwidth(vGround.x),fwidth(vGround.y))*.75);
@@ -1367,13 +1566,12 @@ export class BotwWorld {
     leaves.customProgramCacheKey = () => 'wildsong_leaf_sway_1';
     leaves.onBeforeCompile = (shader, renderer) => {
       compile(shader, renderer);
-      shader.uniforms.uTime = this.windUniforms.uTime;
-      shader.uniforms.uWindStrength = this.windUniforms.uWindStrength;
-      shader.vertexShader = 'uniform float uTime, uWindStrength;\n' + shader.vertexShader.replace(
+      Object.assign(shader.uniforms, this.windUniforms);
+      shader.vertexShader = FOLIAGE_WIND + shader.vertexShader.replace(
         '#include <begin_vertex>', `#include <begin_vertex>
-        float wave = sin(dot(instanceMatrix[3].xz,vec2(.31,.18))+uTime*1.7+position.z*.48);
-        transformed.x += wave * uWindStrength * position.y * .024;
-        transformed.z += sin(position.x+uTime*1.23)*uWindStrength*position.y*.008;`);
+        vec3 anchor = instanceMatrix[3].xyz;
+        vec2 bend = foliageBreeze(anchor.xz, localGust(anchor));
+        transformed.xz += plantLocal(bend) * max(0.,position.y)*.18;`);
     };
     const pool = (name: string, parts: THREE.BufferGeometry[], mat: THREE.Material, n: number) => {
       const mesh = new THREE.InstancedMesh(this.trackGeo(combine(parts)), mat, n);
@@ -1470,6 +1668,7 @@ export class BotwWorld {
     this.availableFerns = this.ferns.count;
     this.ferns.count = Math.min(this.fernLimit, this.availableFerns);
     this.applyDecorSites(this.fenceSites, this.fences);
+    this.wildlife.setHabitat(this.grassMesh, this.crowns, this.ruinPerches);
   }
 
   private applyDecorSites(sites: DecorSite[], mesh: THREE.InstancedMesh): void {
@@ -1503,27 +1702,18 @@ export class BotwWorld {
     grassMat.onBeforeCompile = (shader, renderer) => {
       baseCompile(shader, renderer);
       Object.assign(shader.uniforms, this.windUniforms);
-      shader.vertexShader = `
-        uniform float uTime, uWindStrength;
-        uniform vec3 uPlayerPos;
-        varying float vBladeHeight, vCrest;
-      ` + shader.vertexShader.replace('#include <begin_vertex>', `
-        #include <begin_vertex>
-        vBladeHeight = uv.y;
-        vec2 anchor = instanceMatrix[3].xz;
-        vec2 delta = anchor - uPlayerPos.xz;
-        float dist = length(delta);
-        float parted = 1.0 - smoothstep(.16,1.35,dist);
-        float gust = sin(dot(anchor,vec2(.31,.18)) + uTime*2.15 +
-                         .48*sin(anchor.y*.23-uTime*.4));
-        vCrest = .5 + .5*gust;
-        vec2 wind = vec2(.23,.105) * (gust + .33*sin(anchor.y*.65 + uTime*3.1)) * uWindStrength;
-        vec2 push = (wind + delta/max(.18,dist)*parted*.52) * uv.y*uv.y;
-        // Project world wind and boot displacement into each rotated tuft.
-        transformed.x += dot(push,instanceMatrix[0].xz)/max(.001,dot(instanceMatrix[0].xz,instanceMatrix[0].xz));
-        transformed.z += dot(push,instanceMatrix[2].xz)/max(.001,dot(instanceMatrix[2].xz,instanceMatrix[2].xz));
-        transformed.y -= parted*.14*uv.y*uv.y;
-      `);
+      shader.vertexShader = FOLIAGE_WIND + FOLIAGE_PARTING + 'varying float vBladeHeight, vCrest;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', `
+          #include <begin_vertex>
+          vBladeHeight = uv.y;
+          vec3 anchor = instanceMatrix[3].xyz;
+          float gust = localGust(anchor);
+          vCrest = .18 + .82*gust;
+          vec3 part = plantParting(anchor.xz);
+          vec2 offset = foliageBreeze(anchor.xz, gust) + part.xy*.62;
+          transformed.xz += plantLocal(offset)*uv.y*uv.y;
+          transformed.y -= (part.z*.18 + gust*.065)*uv.y*uv.y;
+        `);
       shader.fragmentShader = 'varying float vBladeHeight, vCrest;\n' +
         shader.fragmentShader.replace('#include <color_fragment>', `
           #include <color_fragment>
@@ -1656,25 +1846,16 @@ export class BotwWorld {
       mat.customProgramCacheKey = () => `botw_flower_${cacheId}`;
       mat.onBeforeCompile = (shader, renderer) => {
         baseCompile(shader, renderer);
-        shader.uniforms.uTime = this.windUniforms.uTime;
-        shader.uniforms.uWindStrength = this.windUniforms.uWindStrength;
-        shader.vertexShader =
-          `uniform float uTime;\nuniform float uWindStrength;\n` + shader.vertexShader;
-        shader.vertexShader = shader.vertexShader.replace(
-          '#include <begin_vertex>',
-          `
-          #include <begin_vertex>
-          #ifdef USE_INSTANCING
-            vec3 flwWorld = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-          #else
-            vec3 flwWorld = vec3(0.0);
-          #endif
-          float h = max(0.0, position.y);
-          float sway = sin(flwWorld.x * 0.22 + flwWorld.z * 0.16 + uTime * 2.35) * uWindStrength;
-          transformed.x += sway * 0.22 * h;
-          transformed.z += cos(flwWorld.z * 0.18 + uTime * 1.65) * 0.14 * uWindStrength * h;
-          `,
-        );
+        Object.assign(shader.uniforms, this.windUniforms);
+        shader.vertexShader = FOLIAGE_WIND + FOLIAGE_PARTING + shader.vertexShader.replace(
+          '#include <begin_vertex>', `#include <begin_vertex>
+          vec3 anchor = instanceMatrix[3].xyz;
+          float gust = localGust(anchor);
+          vec3 part = plantParting(anchor.xz);
+          float height = clamp(position.y/.405,0.,1.);
+          transformed.xz += plantLocal(foliageBreeze(anchor.xz,gust)*.65 + part.xy*.35)*height*height;
+          transformed.y -= (.10*part.z + .035*gust)*height*height;
+        `);
       };
       return mat;
     };
@@ -1936,6 +2117,7 @@ export class BotwWorld {
 
     // Fractured upper drum + emerald moss cushion on top
     const topY = 0.4 + 2.75 * hScale;
+    this.ruinPerches.push(group.localToWorld(new THREE.Vector3(.08, topY + .75, -.05)));
     const brokenTop = new THREE.Mesh(this.pillarCapBrokenGeo, this.stoneMainMat);
     brokenTop.position.y = topY + 0.25;
     brokenTop.rotation.y = 0.6;
@@ -1981,6 +2163,7 @@ export class BotwWorld {
     const scale = Math.max(0.78, obs.radius / 1.55);
     group.scale.setScalar(scale);
 
+    this.ruinPerches.push(group.localToWorld(new THREE.Vector3(0, 3.33, -.12)));
     const span = 1.02;
     for (const side of [-1, 1]) {
       const base = new THREE.Mesh(this.pillarBaseGeo, this.stoneDarkMat);
@@ -2244,8 +2427,8 @@ export class BotwWorld {
     }
     if (moved) {
       this.shrineSites.fill(NaN, count * 3);
-      this.placePerimeter();
       this.refreshFoliageMatrices();
+      this.placePerimeter();
       this.shrineTowers.instanceMatrix.needsUpdate = true;
       this.shrineGlyphs.instanceMatrix.needsUpdate = true;
       this.shrineBeams.instanceMatrix.needsUpdate = true;
@@ -2388,8 +2571,8 @@ export class BotwWorld {
         ox: (rng() - 0.5) * 38,
         oy: 0.55 + rng() * 3.8,
         oz: (rng() - 0.5) * 38,
-        speedX: 1.15 + rng() * 1.35,
-        speedZ: 0.35 + (rng() - 0.5) * 0.65,
+        x: 0, z: 0,
+        driftSpeed: 1.15 + rng() * 1.35,
         bobFreq: 1.2 + rng() * 1.6,
         bobPhase: rng() * Math.PI * 2,
         scale: isLeaf ? 1.15 + rng() * 0.55 : 0.65 + rng() * 0.55,
@@ -2397,6 +2580,8 @@ export class BotwWorld {
         dayColor: isLeaf ? windLeaf : i % 2 === 0 ? goldPollen : warmSpark,
       });
 
+      const slot = this.moteSlots[i];
+      slot.x = slot.ox; slot.z = slot.oz;
       mesh.setColorAt(
         i,
         isLeaf ? windLeaf : i % 2 === 0 ? goldPollen : warmSpark,
@@ -2407,32 +2592,34 @@ export class BotwWorld {
   }
 
   private updateFloatingMotes(
+    dt: number,
     animTime: number,
     playerX: number,
     playerZ: number,
     reducedMotion: boolean,
     ashMix: number,
+    wind: WorldWindState,
   ): void {
     const recolor = ashMix !== this.lastAshMix;
     const span = 38;
     const halfSpan = span * 0.5;
 
-    for (let i = 0; i < MOTE_COUNT; i++) {
+    for (let i = 0; i < this.moteMesh.count; i++) {
       const m = this.moteSlots[i];
-      const rawX = m.ox + animTime * m.speedX;
-      const rawZ = m.oz + animTime * m.speedZ;
-
-      // Wrap seamlessly in a 38x38m wind box centered around the player
-      const wx =
-        playerX + ((((rawX - playerX + halfSpan) % span) + span) % span) - halfSpan;
-      const wz =
-        playerZ + ((((rawZ - playerZ + halfSpan) % span) + span) % span) - halfSpan;
+      const x = playerX + THREE.MathUtils.euclideanModulo(m.x - playerX + halfSpan, span) - halfSpan;
+      const z = playerZ + THREE.MathUtils.euclideanModulo(m.z - playerZ + halfSpan, span) - halfSpan;
+      const d = (x*wind.dirX + z*wind.dirZ - wind.gustWaveFront) * wind.gustWaveInvWidth;
+      const gust = reducedMotion ? 0 : wind.gustWaveIntensity * Math.exp(-d*d);
+      const drift = (wind.baseStrength + gust) * m.driftSpeed * dt * (reducedMotion ? .3 : 1);
+      const wx = m.x = x + wind.dirX * drift;
+      const wz = m.z = z + wind.dirZ * drift;
       const groundY = getTerrainHeight(wx, wz);
       const bob = reducedMotion ? 0 : Math.sin(animTime * m.bobFreq + m.bobPhase) * 0.32;
 
       const ember = i % 7 === 0;
       const rising = (m.oy + animTime * (ember ? 0.9 : 0.38)) % 4.6;
-      this.dummyObj.position.set(wx, groundY + THREE.MathUtils.lerp(m.oy, rising, ashMix) + bob, wz);
+      const height = m.isLeaf && !reducedMotion ? 4.6 - ((4.6 - m.oy + animTime * .31) % 4.6) : m.oy;
+      this.dummyObj.position.set(wx, groundY + THREE.MathUtils.lerp(height, rising, ashMix) + bob, wz);
       if (recolor) {
         this.tmpColorA.copy(m.dayColor).lerp(ember ? this.emberColor : this.ashColor, ashMix);
         this.moteMesh.setColorAt(i, this.tmpColorA);
@@ -2446,7 +2633,9 @@ export class BotwWorld {
       } else {
         this.dummyObj.rotation.set(0.3, m.bobPhase, 0.2);
       }
-      this.dummyObj.scale.setScalar(m.scale * (1 + ashMix * 0.35));
+      const leafFade = m.isLeaf && !reducedMotion
+        ? THREE.MathUtils.smoothstep(Math.min(height, 4.6 - height), 0, .35) : 1;
+      this.dummyObj.scale.setScalar(m.scale * (1 + ashMix * .35) * THREE.MathUtils.lerp(leafFade, 1, ashMix));
       this.dummyObj.updateMatrix();
       this.moteMesh.setMatrixAt(i, this.dummyObj.matrix);
     }

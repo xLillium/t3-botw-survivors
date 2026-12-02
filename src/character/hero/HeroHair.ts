@@ -76,8 +76,9 @@ function createHairCraniumShell(): THREE.BufferGeometry {
   const geo = buildLoftedMeshGeometry(rings, false, true);
   paintVertexColors(geo, (_x, y, _z, _u, v, out) => {
     // Rich honey-amber root & nape shading brightening toward sunlit crown highlight
-    const lift = smoothstep(0.02, 0.19, y) * 0.18 + v * 0.10;
-    out.setRGB(0.84 + lift * 0.85, 0.78 + lift * 0.95, 0.70 + lift * 0.95);
+    // Deeper warm-ochre at the hairline and nape, lifting to a sunlit crown.
+    const lift = smoothstep(0.02, 0.19, y) * 0.22 + v * 0.12;
+    out.setRGB(0.74 + lift * 0.95, 0.64 + lift * 1.1, 0.52 + lift * 1.2);
   });
   return geo;
 }
@@ -109,6 +110,7 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
       twist?: number;
       outline?: boolean;
       segments?: number;
+      strands?: number;
     },
   ): THREE.Mesh => {
     const dark = opts?.dark ?? false;
@@ -125,9 +127,11 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
       // Full root that holds its width through the middle, then a long crisp pointed tip.
       widthProfile: (t) => (0.8 + 0.2 * smoothstep(0, 0.2, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.9)), 1.05),
       thicknessProfile: (t) => (0.82 + 0.18 * smoothstep(0, 0.15, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.5)), 0.9),
-      rootColor: dark ? '#A47224' : '#B8842C',
-      midColor: dark ? '#DFC190' : '#FFF3D4',
-      tipColor: dark ? '#F2D8A6' : '#FFFBE6',
+      // Warm-ochre roots fading into sunlit honey-gold tips.
+      rootColor: dark ? '#86591A' : '#9C6A22',
+      midColor: dark ? '#D8B57C' : '#F7E2B4',
+      tipColor: dark ? '#F4D9A2' : '#FFF9E4',
+      strands: opts?.strands ?? 1,
     });
     const mesh = new THREE.Mesh(geo, dark ? mats.hairDarkMat : mats.hairMat);
     mesh.castShadow = true;
@@ -263,6 +267,22 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
   ];
   for (const wsp of wisps) {
     addLock(hairGroup, wsp.pts, wsp.w, 0.016, wsp.out, { dark: wsp.dark, outline: false, segments: 12 });
+  }
+
+  // Delicate tapered strand wisps that break the fringe edge and feather the temples
+  // (hand-crafted close-up detail; same materials, so they batch into the existing draws).
+  const fineWisps: Array<{ pts: Array<[number, number, number]>; w: number; out: [number, number, number]; dark?: boolean }> = [
+    { pts: [[0.004, 0.17, 0.088], [-0.014, 0.13, 0.11], [-0.03, 0.094, 0.107], [-0.036, 0.066, 0.1]], w: 0.012, out: [-0.1, 0.1, 1] },
+    { pts: [[0.03, 0.17, 0.086], [0.04, 0.13, 0.104], [0.05, 0.096, 0.1], [0.056, 0.07, 0.094]], w: 0.011, out: [0.2, 0.1, 1] },
+    { pts: [[-0.05, 0.168, 0.078], [-0.064, 0.126, 0.096], [-0.07, 0.09, 0.094], [-0.072, 0.06, 0.088]], w: 0.011, out: [-0.4, 0.1, 0.9], dark: true },
+    { pts: [[0.022, 0.18, 0.08], [0.02, 0.14, 0.106], [0.018, 0.106, 0.108], [0.02, 0.078, 0.104]], w: 0.01, out: [0, 0.1, 1] },
+    { pts: [[0.07, 0.165, 0.06], [0.084, 0.126, 0.08], [0.09, 0.09, 0.08], [0.094, 0.052, 0.074], [0.092, 0.026, 0.07]], w: 0.011, out: [0.75, 0.05, 0.6] },
+    { pts: [[-0.07, 0.165, 0.058], [-0.086, 0.124, 0.078], [-0.092, 0.086, 0.078], [-0.094, 0.05, 0.072], [-0.09, 0.022, 0.068]], w: 0.011, out: [-0.75, 0.05, 0.6] },
+    { pts: [[0.05, 0.186, 0.05], [0.07, 0.15, 0.084], [0.082, 0.116, 0.088], [0.088, 0.088, 0.082]], w: 0.01, out: [0.45, 0.2, 0.85], dark: true },
+    { pts: [[-0.03, 0.186, 0.06], [-0.048, 0.146, 0.094], [-0.058, 0.11, 0.098], [-0.064, 0.08, 0.094]], w: 0.01, out: [-0.3, 0.2, 0.95] },
+  ];
+  for (const wsp of fineWisps) {
+    addLock(hairGroup, wsp.pts, wsp.w, 0.009, wsp.out, { dark: wsp.dark, outline: false, segments: 10, strands: 0 });
   }
 
   // Tucked dark under-bang accents for crisp forehead shadow depth
@@ -487,9 +507,10 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
       // Narrow pinch right at tie (t=0), lush flare at t=0.25..0.5, crisp tapered tips at t=1!
       widthProfile: (t) => (0.48 + 0.68 * Math.sin(Math.min(1, t * 1.45) * Math.PI * 0.65)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.5)), 0.72),
       thicknessProfile: (t) => (0.55 + 0.55 * Math.sin(Math.min(1, t * 1.4) * Math.PI * 0.65)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.4)), 0.78),
-      rootColor: dark ? '#9A6920' : '#B47E28',
-      midColor: dark ? '#DFC190' : '#FFF2D0',
-      tipColor: dark ? '#F2D8A6' : '#FFFBE6',
+      rootColor: dark ? '#80541A' : '#966520',
+      midColor: dark ? '#D8B57C' : '#F7E2B4',
+      tipColor: dark ? '#F4D9A2' : '#FFF9E4',
+      strands: 1,
     });
 
     assignSmoothSkinWeights(geo, ponytail, (_x, y, _z, idx, w) => {

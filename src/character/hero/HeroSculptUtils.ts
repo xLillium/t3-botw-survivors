@@ -207,6 +207,8 @@ export interface HairClumpOptions {
   rootColor?: THREE.ColorRepresentation;
   midColor?: THREE.ColorRepresentation;
   tipColor?: THREE.ColorRepresentation;
+  /** 0..1 strength of painted strand striations running along the lock (default 0). */
+  strands?: number;
 }
 
 export function buildVolumetricClumpGeometry(opts: HairClumpOptions): THREE.BufferGeometry {
@@ -241,6 +243,8 @@ export function buildVolumetricClumpGeometry(opts: HairClumpOptions): THREE.Buff
   const cMid = new THREE.Color(opts.midColor ?? '#FFFFFF');
   const cTip = new THREE.Color(opts.tipColor ?? '#FFF7D8');
   const cTmp = new THREE.Color();
+  const strandAmt = opts.strands ?? 0;
+  const strandSeed = (opts.points[0].x * 131 + opts.points[0].y * 71) % 6.28;
 
   const tangent = new THREE.Vector3();
   const normal = new THREE.Vector3();
@@ -306,7 +310,12 @@ export function buildVolumetricClumpGeometry(opts: HairClumpOptions): THREE.Buff
       );
       uvs.push(s / radSegs, t);
       // Darken underside of hair lock slightly for crisp self-occlusion depth
-      const ao = ca < -0.2 ? 0.84 : 1.0;
+      let ao = ca < -0.2 ? 0.84 : 1.0;
+      if (strandAmt > 0 && ca > -0.2) {
+        // Painted strand grooves along the lock's face: darker valleys, bright combed crests.
+        const groove = 0.5 + 0.5 * Math.cos(sa * Math.PI * 2.6 + strandSeed);
+        ao *= 1 - strandAmt * 0.13 * groove * (1 - t * 0.5);
+      }
       colors.push(cTmp.r * ao, cTmp.g * ao, cTmp.b * ao);
     }
   }

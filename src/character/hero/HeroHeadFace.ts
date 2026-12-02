@@ -303,10 +303,29 @@ function createSculptedHeadGeometry(): THREE.BufferGeometry {
       const sL = Math.exp(-Math.pow((x - 0.036) / 0.020, 2) - Math.pow((y - 0.062) / 0.013, 2));
       const sR = Math.exp(-Math.pow((x + 0.036) / 0.020, 2) - Math.pow((y - 0.062) / 0.013, 2));
       const noseUnder = Math.exp(-Math.pow(x / 0.009, 2) - Math.pow((y - 0.023) / 0.005, 2));
-      const ao = Math.min(1, (sL + sR) * 0.20 + noseUnder * 0.30);
-      out.r *= 1 - ao * 0.08;
-      out.g *= 1 - ao * 0.22;
-      out.b *= 1 - ao * 0.28;
+      const ao = Math.min(1, (sL + sR) * 0.26 + noseUnder * 0.30);
+      out.r *= 1 - ao * 0.09;
+      out.g *= 1 - ao * 0.24;
+      out.b *= 1 - ao * 0.30;
+
+      // Warm sunlit cheek band across the zygomatic planes.
+      const cheekLit = Math.exp(-Math.pow((Math.abs(x) - 0.05) / 0.02, 2) - Math.pow((y - 0.042) / 0.011, 2));
+      out.r *= 1 + cheekLit * 0.05;
+      out.g *= 1 + cheekLit * 0.025;
+
+      // Soft cast bang shadow across the forehead: deepest under the fringe, ragged where locks part,
+      // fading just above the brows.
+      const bangY = smoothstep(0.066, 0.098, y);
+      const ragged = 0.78 + 0.22 * Math.sin(x * 210 + 0.6) * Math.sin(x * 97 + 1.3);
+      const bang = bangY * Math.exp(-Math.pow(x / 0.085, 2)) * ragged;
+      out.r *= 1 - bang * 0.17;
+      out.g *= 1 - bang * 0.34;
+      out.b *= 1 - bang * 0.4;
+
+      // Determined brow: a warm crease just under the brow ridge into the inner eye corners.
+      const browCrease = Math.exp(-Math.pow((Math.abs(x) - 0.018) / 0.012, 2) - Math.pow((y - 0.072) / 0.006, 2));
+      out.g *= 1 - browCrease * 0.12;
+      out.b *= 1 - browCrease * 0.16;
     }
 
     // Subtle warm under-chin & jawline occlusion

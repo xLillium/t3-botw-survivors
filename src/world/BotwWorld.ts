@@ -172,7 +172,8 @@ function turned(profile: number[][], sides: number, flutes = 0, depth = 0) {
 }
 
 const MAX_POTS = 64;
-const MOTE_COUNT = 108;
+const DAY_MOTES = 108;
+const MOTE_COUNT = DAY_MOTES * 3;
 
 // Bake fixed children in group-local coordinates; animated children are added afterwards.
 function mergeStaticChildren(group: THREE.Group): void {
@@ -389,7 +390,7 @@ export class BotwWorld {
   private readonly tmpVec3 = new THREE.Vector3();
 
   // Palette anchors for Noon (sunWarmth = 0) -> Warden Sunset (sunWarmth = 1)
-  private readonly noonFog = new THREE.Color('#a7d6e4');
+  private readonly noonFog = new THREE.Color('#89c7cf');
   private readonly duskFog = new THREE.Color('#c79d87');
   private readonly climaxFog = new THREE.Color('#522431');
   private readonly climaxZenith = new THREE.Color('#38213f');
@@ -398,13 +399,14 @@ export class BotwWorld {
   private readonly climaxKey = new THREE.Color('#ff8880');
   private readonly climaxSun = new THREE.Color('#ff6630');
   private readonly ashColor = new THREE.Color('#1f1218');
-  private readonly emberColor = new THREE.Color('#ff5a2a').multiplyScalar(5.2);
+  private readonly emberColor = new THREE.Color('#ff431b').multiplyScalar(4.6);
+  private readonly hotEmberColor = new THREE.Color('#ffdaa0').multiplyScalar(5);
   private lastAshMix = -1;
   private readonly noonZenith = new THREE.Color('#4b9be0');
   private readonly sunsetZenith = new THREE.Color('#75658a');
   private readonly noonMidSky = new THREE.Color('#8ad0ee');
   private readonly sunsetMidSky = new THREE.Color('#cf9386');
-  private readonly noonHorizon = new THREE.Color('#f7ecc9');
+  private readonly noonHorizon = new THREE.Color('#c4ddcf');
   private readonly sunsetHorizon = new THREE.Color('#F7C382');
   private readonly noonSunCol = new THREE.Color('#FFF4CC');
   private readonly sunsetSunCol = new THREE.Color('#ffb17a');
@@ -442,6 +444,7 @@ export class BotwWorld {
     this.sunLight.shadow.camera.bottom = -shadowHalf;
     this.sunLight.shadow.bias = -0.00045;
     this.sunLight.shadow.normalBias = 0.028;
+    this.sunLight.shadow.intensity = .84;
     this.root.add(this.sunLight);
     this.root.add(this.sunLight.target);
 
@@ -465,7 +468,7 @@ export class BotwWorld {
     }));
     this.stoneDarkMat = this.trackMat(
       createBotwToonMaterial({
-        color: '#6b6557',
+        color: '#868477', emissive: '#4d6f88', emissiveIntensity: .23,
         map: this.ruinsStoneTex,
         rimColor: '#f5dca4',
         rimStrength: 0.20,
@@ -526,7 +529,7 @@ export class BotwWorld {
     const rgba = new THREE.Float32BufferAttribute(new Float32Array(groundPoints.count * 4), 4);
     for (let i = 0; i < groundPoints.count; i++) {
       const radius = Math.hypot(groundPoints.getX(i), groundPoints.getZ(i));
-      rgba.setXYZW(i, .031, .042, .034, .27 * (1 - THREE.MathUtils.smoothstep(radius, .32, 1)));
+      rgba.setXYZW(i, .074, .146, .196, .22 * (1 - THREE.MathUtils.smoothstep(radius, .32, 1)));
     }
     this.contactGeo = this.trackGeo(contact.setAttribute('color', rgba));
     this.contactMat = this.trackMat(new THREE.MeshBasicMaterial({
@@ -668,7 +671,7 @@ export class BotwWorld {
     }
     this.wildlife.setQuality(this.lowQuality);
     this.shafts.visible = !this.lowQuality;
-    this.moteMesh.count = this.lowQuality ? 24 : MOTE_COUNT;
+    this.moteMesh.count = this.lowQuality ? 24 : DAY_MOTES;
     this.lastAshMix = -1;
     this.meadowGrass.setQuality(quality);
     this.fernLimit = quality === 'low' ? 36 : 160;
@@ -1083,8 +1086,8 @@ export class BotwWorld {
             // Golden sun disc + atmospheric BotW solar corona
             float sunDot = clamp(dot(dir, sDir), 0.0, 1.0);
             float sunDisc = smoothstep(.99965, .99980, sunDot);
-            float sunInnerHalo = pow(max(0.0001, sunDot), 92.0) * (1.08 + uWarmth * 0.28);
-            float sunWideGlow = pow(max(0.0001, sunDot), 3.2) * (0.18 + uWarmth * 0.26) * (1.0 - up * 0.55);
+            float sunInnerHalo = pow(max(0.0001, sunDot), 160.0) * (1.08 + uWarmth * 0.28);
+            float sunWideGlow = pow(max(0.0001, sunDot), 10.0) * (0.18 + uWarmth * 0.26) * (1.0 - up * 0.55);
 
             skyCol *= mix(vec3(1.06,1.30,1.64),vec3(1.),uWarmth);
             float aureole = pow(sunDot, 145.);
@@ -1304,7 +1307,8 @@ export class BotwWorld {
               rock *= .77 + .24*smoothstep(.32,.89,bedding) + .11*gully;
               rock = mix(rock,uRockShadow,.23*smoothstep(.58,.82,gully));
               if (vHaze < .18) {
-                vec3 green = mix(vec3(.067,.16,.115),vec3(.23,.36,.15),band);
+                vec3 green = mix(vec3(.044,.114,.092),vec3(.159,.254,.133),
+                  smoothstep(.3,.72,ndl)*(.84+.16*gully));
                 rock = mix(rock,green, vHaze < .14 ? .97 : smoothstep(.05,.67,n.y));
               }
               // Alpine sunlit snow/limestone ridges on high peaks
@@ -1318,7 +1322,7 @@ export class BotwWorld {
 
               // Atmospheric distance haze thicker near valley base, clearer at peaks
               float baseMist = 1.0 - smoothstep(-4.0, 8.0+2.*gully, vHeight);
-              float haze = clamp(vHaze + baseMist * (.39 + .15*gully), 0.0, 0.93);
+              float haze = clamp(vHaze * .84 + baseMist * (.26 + .12*gully), 0.0, 0.89);
               vec3 aerial = mix(uHazeColor * vec3(.58,.88,1.12),uHazeColor*1.35,vHaze);
               vec3 finalCol = mix(rock, aerial, haze*(1.-.40*cone));
               finalCol += vec3(2.3,.57,.055)*caldera*smoothstep(24.4,26.,vHeight) * (.19+.81*pow(spur,3.));
@@ -1372,7 +1376,7 @@ export class BotwWorld {
             float outerFade = 1.0 - smoothstep(104.0, 126.0, vRad);
             float swirl = sin(vWorldXZ.x * 0.08 + uTime * 0.35) * cos(vWorldXZ.y * 0.07 - uTime * 0.25) * 0.12 + 0.88;
             float bank = botwFbm3(vWorldXZ * vec2(.09,.15) + vec2(uTime*.018,0.));
-            float alpha = innerFade * outerFade * swirl * smoothstep(.18,.76,bank);
+            float alpha = .63 * innerFade * outerFade * swirl * smoothstep(.18,.76,bank);
             gl_FragColor = vec4(uMistColor * 1.03, alpha);
           }
         `,
@@ -1429,11 +1433,11 @@ export class BotwWorld {
           float veil = chord*density*density * smoothstep(0.,.16,mid.y)
                      * (1.-smoothstep(.59,1.,mid.y)) * smoothstep(2.,11.,vGround);
           float dust = .87+.13*sin(mid.x*21.+mid.z*11.+uTime*.24);
-          gl_FragColor = vec4(uColor * vec3(1.8,1.34,.69), .17*veil*dust);
+          gl_FragColor = vec4(uColor * vec3(1.42,.84,.30), .085*veil*dust);
         }`,
     }));
-    const feet = [[-7, -11, 1.7, 17], [-4, -13, .63, 18], [8, -20, 2.4, 22],
-    [-18, 7, 1.7, 20], [23, 9, 2.2, 23], [27, 11, .73, 19], [-5, 32, 1.6, 22], [-32, -18, 2.3, 26]];
+    const feet = [[-1.6, -17, .78, 16], [.15, -20, .39, 19], [2.4, -22, .58, 21],
+      [18, 7, .85, 19], [22.2, 9.5, .47, 21]];
     const mesh = new THREE.InstancedMesh(geo, mat, feet.length);
     mesh.name = 'SunThroughCanopy';
     for (let i = 0; i < feet.length; i++) {
@@ -1457,8 +1461,8 @@ export class BotwWorld {
         void main(){
           vLocal=position; float h=position.y*.5+.5;
           float lobes=.8+.24*sin(position.x*13.+position.z*7.)*sin(h*23.);
-          float bulge=(.54+h*.61 + 8.1*smoothstep(.57,.84,h))*lobes;
-          vec3 p=vec3(position.x*bulge+h*h*5., h*7.4,
+          float bulge=(.54+h*.61 + 6.2*smoothstep(.57,.84,h))*lobes;
+          vec3 p=vec3(position.x*bulge+h*h*5., h*10.8,
                       position.z*bulge);
           p.x += h*(sin(h*15.-uTime*.43)*.38 + .29*sin(position.z*9.+h*12.));
           gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
@@ -1472,7 +1476,7 @@ export class BotwWorld {
     }));
     const plume = new THREE.Mesh(geo, mat);
     plume.name = 'CalderaPlume';
-    plume.position.set(Math.cos(azimuth) * r, 24.7, Math.sin(azimuth) * r);
+    plume.position.set(Math.cos(azimuth) * r, 20.2, Math.sin(azimuth) * r);
     plume.frustumCulled = false;
     this.distantScenery.add(plume);
   }
@@ -1483,6 +1487,7 @@ export class BotwWorld {
     const haze = [.14, .37, .63, .82][layer];
     const segments = 600;
     const forest: number[] = [];
+    const crownShape = layer === 0 ? this.createCrownLobe(2.4) : null;
     const pos: number[] = [], indices: number[] = [], tags: number[] = [];
     // Multiple elevations across the slope give the profiles folded buttresses,
     // small benches and an undercut escarpment beneath each grassy shoulder.
@@ -1492,20 +1497,28 @@ export class BotwWorld {
       const d = Math.atan2(Math.sin(a - center), Math.cos(a - center)) / width;
       return Math.exp(-d * d);
     };
+    const crag = (a: number, center: number, left: number, right: number, height: number) => {
+      const d = Math.atan2(Math.sin(a - center), Math.cos(a - center));
+      return height * Math.max(0, 1 - Math.abs(d) / (d < 0 ? left : right));
+    };
     for (let i = 0; i <= segments; i++) {
       const a = i % segments * TAU / segments;
       const phi = a + layer * 1.81;
       const ridge = .5 + .21 * Math.sin(phi * 4) + .15 * Math.sin(phi * 7 + .9) + .09 * Math.cos(phi * 17);
       const teeth = .9 * Math.sin(phi * 46) + .54 * Math.sin(phi * 83 + .8) + .35 * Math.sin(phi * 111);
       let summit = -3 + ridge * [13, 16, 23, 28][layer] + teeth * [.43, .64, .88, 1.15][layer];
+      // Offset the steep face from its long talus shoulder. Break the skyline
+      // with unequal spires and notches, including the lip beneath the plume.
       if (layer === 1) {
-        const shelf = peak(a, -1.31, .21) * 11 + peak(a, -1.48, .13) * 8;
-        summit *= 1 - .50 * peak(a, -1.67, .14);
-        summit += shelf * (1 - .87 * peak(a, -1.405, .029));
+        summit += crag(a, -1.32,.19,.075,14) + crag(a, -1.39,.14,.026,7)
+          + crag(a, -1.27,.025,.085,6) - crag(a, -1.405,.027,.014,4);
+        summit += crag(a, -1.95,.16,.03,6) + crag(a, -1.9,.05,.10,4);
       } else if (layer === 2) {
-        const volcano = peak(a, -2.35, .125);
-        summit = summit * (1 - volcano) + 28.5 * volcano - 3.2 * peak(a, -2.35, .019);
+        const volcano = peak(a, -2.35, .154);
+        summit += volcano * (21 - summit) + crag(a, -2.379,.087,.032,8)
+          + crag(a, -2.322,.021,.063,5) + crag(a, -2.42,.09,.019,5);
       }
+      if (layer > 0) summit += .9 * Math.sin(phi*87) + .58 * Math.sin(phi*173 + .3);
       const ridgeRadius = radius + 3.8 * Math.sin(phi * 6) + 2 * Math.cos(phi * 13);
       const flute = Math.sin(phi * 37) + .6 * Math.cos(phi * 67);
       for (let j = 0; j < rowR.length; j++) {
@@ -1516,6 +1529,19 @@ export class BotwWorld {
         if (j && i) {
           const k = pos.length / 3 - 1, prev = k - rowR.length;
           indices.push(k, prev, k - 1, prev, prev - 1, k - 1);
+        }
+      }
+      // Overlapping broadleaf crowns grow in stands along two foothill benches.
+      // Append them to the ridge batch so they share its depth and aerial haze.
+      if (crownShape && i % 2 === 0 && i < segments && Math.cos(phi * 17) + Math.sin(phi * 7) > -.85) {
+        for (const row of [4, 6]) {
+          const index = pos.length - (rowR.length - row) * 3;
+          const cx = pos[index], cy = pos[index + 1], cz = pos[index + 2];
+          const w = 1.48 + rng() * 1.15, h = .83 + rng() * .91;
+          const crown = crownShape.attributes.position;
+          for (let k = 0; k < crown.count; k++) {
+            forest.push(cx + crown.getX(k) * w, cy + crown.getY(k) * h, cz + crown.getZ(k) * w);
+          }
         }
       }
       // Individual distant fir spires rooted into the actual near crest.
@@ -1531,6 +1557,7 @@ export class BotwWorld {
         }
       }
     }
+    crownShape?.dispose();
     const geo = new THREE.BufferGeometry();
     for (let i = 0; i < forest.length; i += 3) {
       indices.push(pos.length / 3);
@@ -1692,8 +1719,8 @@ export class BotwWorld {
 
         float meadowMix = clamp(vTerrainMask.z * 0.84 + paintMacro * 0.16, 0.0, 1.0);
         vec3 deepMeadow = vec3(.070,.155,.069);
-        vec3 midMeadow = vec3(0.208, 0.264, 0.054);
-        vec3 sunlitMeadow = vec3(.43,.46,.083);
+        vec3 midMeadow = vec3(.211, .238, .061);
+        vec3 sunlitMeadow = vec3(.355,.35,.080);
         vec3 painterlyGrass = mix(deepMeadow, midMeadow, smoothstep(0.0, 0.52, meadowMix));
         painterlyGrass = mix(painterlyGrass, sunlitMeadow, smoothstep(0.46, 1.0, meadowMix));
 
@@ -1732,8 +1759,8 @@ export class BotwWorld {
           float erodedPath = rawPath + pathNoise * .33 + floor(fineEdge * 6.) * .027;
           trailMask = smoothstep(0.30, 0.56, erodedPath) * smoothstep(0.04, 0.18, rawPath);
 
-          vec3 ochreCore = mix(vec3(0.315, 0.205, 0.086), vec3(0.455, 0.310, 0.135), paintMacro);
-          vec3 dirtBase = mix(ochreCore, diffuseColor.rgb * 1.05, 0.57) * mix(0.90, 1.10, paintStroke);
+          vec3 ochreCore = mix(vec3(.187,.102,.040), vec3(.298,.185,.077), paintMacro);
+          vec3 dirtBase = mix(ochreCore, diffuseColor.rgb * .76, .27) * mix(0.90, 1.10, paintStroke);
           float clast = sampleGravelClasts(wp * 1.65, clastFade * trailMask);
           dirtBase += vec3(0.090, 0.082, 0.066) * max(clast, 0.0) - vec3(0.052, 0.040, 0.026) * max(-clast, 0.0);
 
@@ -1776,13 +1803,15 @@ export class BotwWorld {
             float chisel = 1.0 - smoothstep(0.024, 0.040 + seamAA, minSeam);
             float mossBand = (1.0 - smoothstep(0.018, 0.095 + seamAA, minSeam)) * smoothstep(3.2, 9.5, radius);
             float mossPatch = smoothstep(0.32, 0.72, botwVNoise(wp * 1.45 + vec2(2.1, -3.7)));
-            plazaTex = mix(plazaTex, vec3(0.142, 0.188, 0.048), mossBand * (0.45 + 0.55 * mossPatch));
-            plazaTex *= 1.0 - .58 * chisel;
+            vec3 mortar = mix(vec3(.315,.262,.162), vec3(.26,.281,.146), mossPatch * mossBand);
+            plazaTex = mix(plazaTex, mortar, chisel * (.34 + .29 * mossPatch));
+            plazaTex = mix(plazaTex, vec3(.27,.29,.145), mossBand * mossPatch * .40);
           }
 
           // Mossy overgrown skirt along plaza outer boundary so meadow blends smoothly onto stone
-          float rimOvergrow = smoothstep(7.8, 10.2, radius) * smoothstep(0.38, 0.78, botwVNoise(wp * 0.85 - vec2(1.4, 2.8)) + fineEdge * 0.35);
-          plazaTex = mix(plazaTex, meadowBase * 0.94, rimOvergrow * 0.72);
+          float rimOvergrow = smoothstep(5.8, 9.6, radius) * smoothstep(0.38, 0.78, botwVNoise(wp * 0.85 - vec2(1.4, 2.8)) + fineEdge * 0.35);
+          vec3 driftedSoil = mix(vec3(.32,.23,.118), meadowBase, smoothstep(.27,.67,paintStroke));
+          plazaTex = mix(plazaTex, driftedSoil, rimOvergrow * .92);
 
           baseCol = mix(baseCol, plazaTex, plazaMask);
         }
@@ -1827,7 +1856,7 @@ export class BotwWorld {
         // Cool sky-filled pockets inside drifting cloud shadows (matches grass identically!)
         litTone = mix(shadowTone * 1.10, litTone, mix(.42, 1.0, cloudSun));
 
-        vec3 col = mix(shadowTone, litTone, litStep);
+        vec3 col = mix(shadowTone, litTone, litStep) + meadowShadowBounce(dirShadow, uClimax);
 
         // Subtle warm hill-crest Fresnel highlight
         float rim = pow(max(1e-4, 1.0 - max(dot(N, V), 0.0)), 3.6) * smoothstep(0.15, 0.8, NdotL);
@@ -1836,12 +1865,15 @@ export class BotwWorld {
         // Dramatic Warden sunset warmth without dark Blood Moon crush
         if (uClimax > 0.001) {
           vec3 sunsetGrade = col * vec3(1.12, 0.74, 0.62) + vec3(0.028, 0.009, 0.008) * (0.4 + 0.6 * windCrest);
-          col = mix(col, sunsetGrade, uClimax * 0.52);
+          float mineralValue = dot(baseCol, vec3(.30,.58,.12));
+          vec3 slate = mineralValue * vec3(.36,.43,.66) * (.58 + .42 * cloudSun * dirShadow);
+          sunsetGrade = mix(sunsetGrade, slate, plazaMask * (.78 - .20 * cloudSun * dirShadow));
+          col = mix(col, sunsetGrade, uClimax * (.52 + .4 * plazaMask));
         }
 
         // Strictly sub-bloom linear base clamp, then apply dynamic VFX point lights
         col = clamp(col, vec3(0.0), vec3(0.92));
-        col = col * (1.-.24*vShrineLight) + vec3(.003,.22,.52)*vShrineLight;
+        col = col * (1.-.24*vShrineLight) + vec3(.001,.107,.285)*vShrineLight;
         vec3 viewN = normalize((viewMatrix * vec4(N, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
         outgoingLight = min(col + evalMeadowPointLights(viewN, baseCol), vec3(0.98));
         #include <opaque_fragment>
@@ -2154,6 +2186,15 @@ export class BotwWorld {
           sites.push({ sector: -1, x, z, footprint: footprint * size, transform: this.dummyObj.matrix.clone() });
         }
       }
+      if (name === 'MeadowBoundaryRuins') {
+        // Fallen eastern approach wall. The opening faces the trail to the shrine.
+        const x = 11.35, z = -4.4;
+        this.dummyObj.position.set(x, getTerrainHeight(x, z), z);
+        this.dummyObj.rotation.set(0, -.41, -.035);
+        this.dummyObj.scale.set(1.07, 1.46, 1.07);
+        this.dummyObj.updateMatrix();
+        sites[0] = { sector: -1, x, z, footprint: 2.3, transform: this.dummyObj.matrix.clone() };
+      }
       if (name === 'FloweringScrub') this.groundCover.add(mesh);
       this.groves.push({ sites, mesh });
     };
@@ -2217,8 +2258,12 @@ export class BotwWorld {
     }
     addGrove('FloweringScrub', thicket, leaves, 29, 3, 22, 17, 1.1);
 
+    const fieldstone = this.trackMat(createBotwToonMaterial({
+      color: '#b7ac97', vertexColors: true, ancientStone: true, rimStrength: .045,
+    }));
     this.buildWeatheredProps((name, parts, stands, radius, spread, footprint) =>
-      addGrove(name, parts, timberMat, stands, 1, radius, spread, footprint));
+      addGrove(name, parts, name === 'MeadowBoundaryRuins' ? fieldstone : timberMat,
+        stands, 1, radius, spread, footprint));
     const trunks = pool('PerimeterOakTrunks', wood, timberMat, 24);
     const crowns = pool('PerimeterOakCrowns', foliage, canopyMat, 24);
     // Perimeter oaks sit outside the 23m player-centered shadow frustum; skip shadow pass to save GPU tris.
@@ -2249,8 +2294,8 @@ export class BotwWorld {
       for (let i = 0; i < 5 - 2 * course; i++) {
         const x = (i - 2 + .47 * course) * .81, y = course * .32;
         // Chamfered/chipped block corners avoid a straight rectangular silhouette.
-        const block = turned([[0, -.17], [.48, -.17], [.55, -.11], [.54, .12], [.47, .18], [0, .18]], 8)
-          .scale(.88, 1, .65).rotateZ(.06 * Math.sin(i * 9.)).translate(x, y + .10, 0);
+        const block = turned([[0, -.17], [.56, -.17], [.62, -.11], [.61, .12], [.55, .18], [0, .18]], 4)
+          .rotateY(Math.PI / 4).scale(.96, 1, .80).rotateZ(.09 * Math.sin(i * 9.)).translate(x, y + .10, 0);
         wall.push(paint(block, '#545d55', i % 3 ? '#aa9e80' : '#8c9887'));
         if (course || i === 4) wall.push(paint(this.mossCapGeo.clone().scale(.40, .16, .29)
           .translate(x, y + .23, .04), '#566746', '#989e66'));
@@ -2259,6 +2304,17 @@ export class BotwWorld {
     wall.push(paint(this.pillarCapBrokenGeo.clone().scale(.56, .91, .56)
       .rotateZ(1.33).translate(1.3, .24, .89), '#626662', '#ab9d80'),
       paint(this.lichenOutcropGeo.clone().scale(.90, .59, .78).translate(-1.6, .03, .35), '#5f6b58', '#9da17b'));
+    for (let i = 0; i < 5; i++) {
+      wall.push(paint(this.createCrownLobe(i).scale(.47, .39, .43)
+        .rotateY(i * 2.4).translate(-1.39 + .24 * i, .32 + .07 * Math.sin(i), -.48), '#435d49', '#869668'));
+    }
+    for (let i = 0; i < 44; i++) {
+      const t = i / 44, a = i * 2.4;
+      wall.push(paint(leafSpray().scale(.15 + .06 * t, .055, .074)
+        .rotateZ(.4 - t).rotateY(-a)
+        .translate(-1.08 + (.58 - .29*t)*Math.cos(a), .38 + .47*t, -.43 + .42*Math.sin(a)),
+        '#425c47', i % 3 ? '#8a9b61' : '#697c53'));
+    }
     place('MeadowBoundaryRuins', wall, 17, 13.4, 11, 2.3);
 
     const stump: THREE.BufferGeometry[] = [
@@ -2749,7 +2805,7 @@ export class BotwWorld {
     piece(turned([[0, .49], [.89, .49], [.92, .63], [.81, .77], [.78, 1.08], [.89, 1.17],
     [.88, 1.41], [.76, 1.49], [.63, 2.52], [.54, 3.04], [.61, 3.13], [.58, 3.27], [.39, 3.39], [0, 3.39]],
       48, 8, .13), '#274851', '#638084');
-    const brass = '#ac8650', brassEdge = '#d1b879';
+    const brass = '#99643c', brassEdge = '#e3a15c';
     for (const [r, y] of [[1.14, .28], [.88, 1.17], [.87, 1.38], [.59, 3.16]]) {
       piece(turned([[r - .045, y - .036], [r, y - .035], [r + .024, y], [r, y + .035], [r - .045, y + .036]], 24),
         brass, brassEdge);
@@ -2768,7 +2824,7 @@ export class BotwWorld {
       // Angular gold meander set into the broad shoulder collar.
       for (const [x, y, angle] of [[-.19, 1.27, .62], [.02, 1.27, -.62], [.19, 1.27, .62]]) {
         piece(new THREE.BoxGeometry(.033, .19, .048).rotateZ(angle).translate(x, y, .856).rotateY(yaw),
-          brass, brassEdge);
+          '#d68032', '#ffc676');
       }
       const line = (y0: number, r0: number, y1: number, r1: number, width: number, offset = 0) =>
         piece(limb([cs * r0 - sn * offset, y0, sn * r0 + cs * offset],
@@ -2810,6 +2866,21 @@ export class BotwWorld {
         .translate(2.42 + .2 * Math.cos(a), .16, -1.34 + .2 * Math.sin(a)), '#496642', '#97a75c', 4);
     }
 
+    // A low evergreen bank follows the trail shoulder beside the landing.
+    for (let i = 0; i < 7; i++) {
+      const x = 4.5 + dress() * 2.8, z = -4.7 + dress() * 2.2;
+      const h = .47 + dress() * .64;
+      piece(limb([x, -.12, z], [x + .16, h, z], .072, .029), '#574e37', '#827658', 4);
+      for (let j = 0; j < 47; j++) {
+        const a = j * 2.39996, t = (j + .5) / 47;
+        const reach = h * 1.08 * Math.sqrt(1 - t*t);
+        const leaf = leafSpray().scale(.19 + dress()*.13, .065, .104)
+          .rotateZ(.30 - .76*t).rotateY(-a)
+          .translate(x + .16 + reach*Math.cos(a), h*(.42 + t*.70), z + reach*Math.sin(a));
+        piece(leaf, '#37584f', j % 3 ? '#82995c' : '#68895e', 4);
+      }
+    }
+
     // Same height field used by the simulation, evaluated only on shrine vertices.
     const groundHeight = `
       float shrineGround(vec2 p) {
@@ -2828,11 +2899,11 @@ export class BotwWorld {
       shader.vertexShader = `${groundHeight}
         attribute float shrinePart;
         uniform float uTime;
-        varying float vPart; varying vec3 vRuneTint;\n` +
+        varying float vPart; varying vec3 vRuneTint; varying vec3 vSlatePos;\n` +
         shader.vertexShader.replace('#include <color_vertex>', `#include <color_vertex>
           vColor.rgb = color;
           vRuneTint = instanceColor;
-          vPart = shrinePart;`).replace('#include <begin_vertex>', `#include <begin_vertex>
+          vPart = shrinePart; vSlatePos = position;`).replace('#include <begin_vertex>', `#include <begin_vertex>
           if (shrinePart > 3.5) {
             transformed.y += shrineGround(instanceMatrix[3].xz+position.xz)-instanceMatrix[3].y;
           } else if (shrinePart > 1.5) {
@@ -2840,10 +2911,15 @@ export class BotwWorld {
             transformed.xz = mat2(cos(a),-sin(a),sin(a),cos(a))*transformed.xz;
             transformed.y += .08*sin(a*2.7);
           }`);
-      shader.fragmentShader = 'varying float vPart; varying vec3 vRuneTint;\n' +
-        shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-          if (vPart > .5 && vPart < 2.5) totalEmissiveRadiance += vRuneTint * 3.2;
-          if (vPart > 2.5 && vPart < 3.5) totalEmissiveRadiance += vec3(2.7,.61,.038);`);
+      shader.fragmentShader = 'varying float vPart; varying vec3 vRuneTint; varying vec3 vSlatePos;\n' + MEADOW_NOISE_GLSL +
+        shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+          if (vPart < .5) {
+            vec2 face = vec2(vSlatePos.x + .71*vSlatePos.z, vSlatePos.y);
+            float bed = botwVNoise(face * vec2(5.,40.) + botwVNoise(face*4.));
+            diffuseColor.rgb *= .82 + .36 * bed;
+          }`).replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+          if (vPart > .5 && vPart < 2.5) totalEmissiveRadiance += vRuneTint * 1.13;
+          if (vPart > 2.5 && vPart < 3.5) totalEmissiveRadiance += vec3(1.70,.41,.018);`);
     };
 
     const fxVertex = `
@@ -2895,13 +2971,14 @@ export class BotwWorld {
         vec3 patina=mix(vec3(.048,.096,.105),vec3(.11,.15,.111),grain);
         patina *= mix(.48,1.,smoothstep(.007,.018,grout));
         float dormant=1.-step(.6,vState.y);
-        vec3 ion=vec3(.001,1.75,3.8);
+        vec3 ion=vec3(0.,.61,1.68);
         vec3 lineColor=mix(ion,vec3(3.1,.60,.036),dormant*step(r,.76));
         float pulse=.93+.07*cos(angle*3.-uTime*2.);
-        vec3 light=lineColor*(core*1.58 + halo*.17 + spill*.105)*pulse;
-        light+=vec3(.075,.52,.62)*pow(core,6.);
+        vec3 light=lineColor*(core*.97 + halo*.075 + spill*.027)*pulse;
+        light += vec3(.0,.13,.61) * (4.*core*(1.-core));
+        light+=vec3(.004,.058,.17)*pow(core,6.);
         float skirt=1.-smoothstep(.98,1.13,r);
-        gl_FragColor=vec4(patina+light,skirt);
+        gl_FragColor=vec4(patina*(1.-core)+light,skirt);
       }`);
     glyphMat.blending = THREE.NormalBlending;
     const beamMat = fx(`vec3 p=position;
@@ -2910,7 +2987,7 @@ export class BotwWorld {
         p.y=.12+phase*1.75;
         p.xz*=1.+phase*.09;
         vec4 eye=modelViewMatrix*instanceMatrix*vec4(p,1.);
-        eye.xy+=(uv-.5)*vec2(.055,.105)*sin(phase*3.14159);
+        eye.xy+=(uv-.5)*vec2(.063,.134)*sin(phase*3.14159);
         vFacing=-1.;
         gl_Position=projectionMatrix*eye;
         return;
@@ -2923,7 +3000,7 @@ export class BotwWorld {
       void main() {
         if(vFacing<0.) {
           float spark=1.-smoothstep(.15,.50,length(vUv-.5));
-          gl_FragColor=vec4(.08,2.9,5.1,spark*vState.y); return;
+          gl_FragColor=vec4(.012,1.68,3.5,spark*vState.y); return;
         }
         float foot=smoothstep(.002,.17,vUv.y);
         float taper=1.0-smoothstep(.16,1.0,vUv.y);
@@ -2947,7 +3024,7 @@ export class BotwWorld {
     const glyphs = pool('ShrineChargeGlyphs', new THREE.RingGeometry(.30, 1.13, 96, 9)
       .rotateX(-Math.PI / 2), glyphMat);
     const lightParts: THREE.BufferGeometry[] = [new THREE.CylinderGeometry(.41, .70, 20, 24, 1, true).translate(0, 10, 0)];
-    for (let i = 0; i < 26; i++) {
+    for (let i = 0; i < 39; i++) {
       const a = dress() * TAU, r = 1.6 + dress() * 1.38;
       const spark = new THREE.PlaneGeometry(1, 1);
       const pos = spark.attributes.position;
@@ -2985,7 +3062,7 @@ export class BotwWorld {
       const status = shrine.status, progress = THREE.MathUtils.clamp(shrine.progress, 0, 1);
       const active = status === 'active' || status === 'charging';
       this.shrineSpill.value[i].w = status === 'dormant' ? .35 : .82 + progress * .18;
-      const tint = 0x00b8ff;
+      const tint = 0x00d4ff;
       const opacity = status === 'charging' ? .38 + progress * .27 : active ? .33 : status === 'completed' ? .15 : .04;
       lit ||= opacity > 0;
       const charge = Math.fround(status === 'completed' ? 1 : progress);
@@ -3175,6 +3252,8 @@ export class BotwWorld {
     ashMix: number,
     wind: WorldWindState,
   ): void {
+    const dayCount = this.lowQuality ? 24 : DAY_MOTES;
+    this.moteMesh.count = dayCount + Math.round(2 * dayCount * THREE.MathUtils.smoothstep(ashMix, .2, .85));
     const recolor = ashMix !== this.lastAshMix;
     const span = 38;
     const halfSpan = span * 0.5;
@@ -3193,18 +3272,19 @@ export class BotwWorld {
       const groundY = getTerrainHeight(wx, wz);
       const bob = reducedMotion ? 0 : Math.sin(animTime * m.bobFreq + m.bobPhase) * 0.32;
 
-      const ember = i % 7 === 0;
-      const rising = (m.oy + animTime * (ember ? 0.9 : 0.38)) % 4.6;
+      const ember = i % 3 === 0;
+      const cycle = (m.oy + animTime * (ember ? .72 : .34)) % 4.6;
+      const rising = ember ? cycle : 4.6 - cycle;
       const height = m.isLeaf && !reducedMotion ? 4.6 - ((4.6 - m.oy + animTime * .31) % 4.6) : m.oy;
       this.dummyObj.position.set(wx, groundY + THREE.MathUtils.lerp(height, rising, ashMix) + bob, wz);
       if (recolor) {
-        this.tmpColorA.copy(m.dayColor).lerp(ember ? this.emberColor : this.ashColor, ashMix);
+        this.tmpColorA.copy(m.dayColor).lerp(ember ? (i % 15 === 0 ? this.hotEmberColor : this.emberColor) : this.ashColor, ashMix);
         this.moteMesh.setColorAt(i, this.tmpColorA);
       }
-      if (m.isLeaf && !reducedMotion) {
+      if ((m.isLeaf || (ashMix > .2 && !ember)) && !reducedMotion) {
         this.dummyObj.rotation.set(
           animTime * 1.8 + m.bobPhase,
-          animTime * 1.3,
+          animTime * 1.3 + m.bobPhase,
           Math.sin(animTime * 2.4 + m.bobPhase) * 0.6,
         );
       } else {
@@ -3212,7 +3292,7 @@ export class BotwWorld {
       }
       const leafFade = m.isLeaf && !reducedMotion
         ? THREE.MathUtils.smoothstep(Math.min(height, 4.6 - height), 0, .35) : 1;
-      const size = m.scale * (1 + ashMix * .35) * THREE.MathUtils.lerp(leafFade, 1, ashMix);
+      const size = m.scale * (1 + ashMix * (ember ? -.19 : .21)) * THREE.MathUtils.lerp(leafFade, 1, ashMix);
       const petal = i % 12 === 0;
       this.dummyObj.scale.set(size * (m.isLeaf && !petal ? 1.45 : .78),
         size * (m.isLeaf ? .55 : 1), size * (petal ? 1.38 : .85));

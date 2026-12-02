@@ -40,7 +40,7 @@ const TAU = Math.PI * 2;
 
 export const HIGH_GRASS_COUNT = 39200;
 export const LOW_GRASS_COUNT = 18400;
-const PLAZA_RIM_TARGET = 430;
+const PLAZA_RIM_TARGET = 690;
 const PLAZA_CRACK_TARGET = 370;
 const MEADOW_SPARE_FACTOR = 1.12;
 /** Plaza candidates spread over this leading fraction of the candidate order. */
@@ -495,7 +495,7 @@ const GRASS_VERTEX_MAIN = /* glsl */ `
   float mgDispY = -(length(mgDispXZ) * 0.28 + mgPart.z * 0.2 * mgBladeH * mgBendW) * (1.0 - mgFlat * 0.85);
   vec3 mgDispW = vec3(mgDispXZ.x, mgDispY, mgDispXZ.y);
   // Press blades cleanly below the ground telegraph plane (y = ground + 0.085m) when inside a warning footprint
-  transformed.y *= 1.0 - 0.96 * mgFlat;
+  transformed.y *= (1.0 - 0.96 * mgFlat) * (1.0 - 0.43 * mgPart.z);
   // World displacement -> instance-local (columns of R*S are orthogonal)
   transformed += vec3(dot(mgDispW, mgC0), dot(mgDispW, mgC1), dot(mgDispW, mgC2)) * mgInvSq;
 
@@ -545,8 +545,8 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
 
   // Root takes the exact ground colour, rich emerald-olive body, sunlit golden-chartreuse tips
   vec3 rootCol = vMgGroundColor * 0.98;
-  vec3 midCol = mix(vec3(.065, .180, .078), vec3(0.238, 0.295, 0.067), vMgHueTint);
-  vec3 tipCol = mix(vec3(0.255, 0.349, 0.084), vec3(.51, .49, .086), vMgHueTint);
+  vec3 midCol = mix(vec3(.065, .180, .078), vec3(.23, .257, .064), vMgHueTint);
+  vec3 tipCol = mix(vec3(.224, .272, .067), vec3(.38, .36, .078), vMgHueTint);
   vec3 albedo = mix(rootCol, midCol, smoothstep(0.0, 0.44, h));
   albedo = mix(albedo, tipCol, smoothstep(0.42, 1.0, h));
 
@@ -570,7 +570,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   float sunLightMod = mix(.87, mix(1.40, 1.06, uClimax), cloudSun) + vMgWindCrest * 0.072 + waveHighlight * 0.19;
   vec3 litTone = albedo * mix(vec3(1.0), uSunColor, mix(0.46, 0.70, uWarmth)) * sunLightMod;
   litTone = mix(shadowTone * 1.10, litTone, mix(.42, 1.0, cloudSun));
-  vec3 col = mix(shadowTone, litTone, litStep);
+  vec3 col = mix(shadowTone, litTone, litStep) + meadowShadowBounce(dirShadow, uClimax);
 
   // Root occlusion softens through the lower half of the blade.
   col *= mix(0.78, 1.0, smoothstep(0.0, 0.48, h));
@@ -590,6 +590,8 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   // Warden sunset grade (matches terrain; no Blood Moon blackout)
   if (uClimax > 0.001) {
     vec3 sunsetGrade = col * vec3(1.12, 0.74, 0.62) + vec3(0.028, 0.009, 0.008) * (0.4 + 0.6 * vMgWindCrest);
+    float tipCatch = smoothstep(.72, .98, h) * smoothstep(-.30, .58, NdotL);
+    sunsetGrade += vec3(1.66,.71,.12) * tipCatch * (.42 + .58 * dirShadow);
     col = mix(col, sunsetGrade, uClimax * 0.52);
   }
 
@@ -700,7 +702,7 @@ const FLOWER_FRAGMENT_MAIN = /* glsl */ `
   vec3 litTone = albedo * mix(vec3(1.0), uSunColor, mix(0.38, 0.62, uWarmth))
                * (mix(0.84, 1.08, cloudSun) + vFlCrest * 0.06);
   litTone = mix(shadowTone * 1.12, litTone, mix(0.46, 1.0, cloudSun));
-  vec3 col = mix(shadowTone, litTone, litStep);
+  vec3 col = mix(shadowTone, litTone, litStep) + meadowShadowBounce(dirShadow, uClimax);
 
   // Thin petals glow softly when backlit
   float backBase = max(dot(V, -L), 0.0);
@@ -1101,7 +1103,7 @@ export class MeadowGrass {
       const clump = valueNoise2D(x * 0.55 + 3.3, z * 0.55 - 1.2);
       const bank = valueNoise2D(x * 0.13, z * 0.16) + 0.21 * (1 - Math.abs(pathT * 2 - 1));
       let height = 0.26 + 0.3 * bank + 0.19 * clump + 0.14 * rng();
-      height *= (1 - 0.5 * pathT) * (1 - 0.45 * wornT);
+      height *= (1 - 0.68 * pathT) * (1 - 0.45 * wornT);
       height *= 0.8 + 0.2 * smoothstep(9.0, 11.5, r);
       // Broad tufts so neighbouring clumps overlap into one continuous carpet
       const width = (1.02 + rng() * 0.46) * (1 + 0.2 * smoothstep(30, 46, r));
@@ -1115,7 +1117,7 @@ export class MeadowGrass {
     attempts = 0;
     while (rimCount < PLAZA_RIM_TARGET && attempts < PLAZA_RIM_TARGET * 40) {
       attempts++;
-      const r = 8.7 + rng() * (10.45 - 8.7);
+      const r = 6.15 + rng() * (10.45 - 6.15);
       const theta = rng() * TAU;
       const x = Math.cos(theta) * r;
       const z = Math.sin(theta) * r;

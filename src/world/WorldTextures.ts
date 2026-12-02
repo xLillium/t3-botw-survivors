@@ -255,8 +255,8 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(pxPerMeter, pxPerMeter);
-  // Mossy dark-earth mortar bed underneath stone slabs so cracks read as soil & moss
-  ctx.fillStyle = '#474537';
+  // Silt and pulverized limestone fill the joints almost flush with the flags.
+  ctx.fillStyle = '#a29578';
   ctx.beginPath();
   ctx.arc(0, 0, 10.12, 0, Math.PI * 2);
   ctx.fill();
@@ -265,7 +265,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   // mineral strokes, occasional hairline fissures and creeping moss/lichen along outer joints.
   const courses = [0.02, 1.92, 3.08, 4.55, 6.05, 7.68, 9.24, 10.12];
   const blocks = [6, 12, 16, 20, 24, 28, 32];
-  const stone = ['#b2a380', '#c4b799', '#82958f', '#a27e55', '#d2c8a9', '#919888', '#ae8f69'];
+  const stone = ['#bbac89', '#c1b399', '#aaa993', '#b69e7b', '#c7b99b', '#afb09a', '#b6a486'];
   for (let row = 0; row < blocks.length; row++) {
     const n = blocks[row];
     const step = Math.PI * 2 / n;
@@ -293,17 +293,17 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
       const stainX = Math.cos(mid) * (r0 + r1) * 0.5,
         stainZ = Math.sin(mid) * (r0 + r1) * 0.5;
       const stain = ctx.createRadialGradient(stainX, stainZ, 0, stainX, stainZ, stainR);
-      stain.addColorStop(0, row > 3 ? 'rgba(82,89,61,.38)' : 'rgba(126,103,71,.34)');
+      stain.addColorStop(0, row > 3 ? 'rgba(107,117,77,.26)' : 'rgba(145,119,84,.25)');
       stain.addColorStop(1, 'rgba(126,103,71,0)');
       ctx.fillStyle = stain;
       ctx.fill(slab);
       ctx.save();
       ctx.translate(0.046, 0.082);
-      ctx.strokeStyle = 'rgba(232,217,182,.72)';
+      ctx.strokeStyle = 'rgba(222,207,172,.38)';
       ctx.lineWidth = 0.14;
       ctx.stroke(slab);
       ctx.restore();
-      ctx.strokeStyle = 'rgba(84,78,56,.52)';
+      ctx.strokeStyle = 'rgba(146,133,98,.32)';
       ctx.lineWidth = 0.06;
       ctx.stroke(slab);
       for (let j = 0; j < 42; j++) {
@@ -326,7 +326,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
         ctx.lineTo(r1 - 0.36, -0.05);
         ctx.lineTo(r1 - 0.52, -0.19);
         ctx.lineWidth = 0.032;
-        ctx.strokeStyle = row >= 4 ? '#56673c' : '#695f50';
+        ctx.strokeStyle = row >= 4 ? '#8c9268' : '#9d8e74';
         ctx.stroke();
         ctx.restore();
       }
@@ -348,12 +348,12 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   // Soft creeping moss tufts painted along the outer plaza rim and course cracks
   for (let i = 0; i < 220; i++) {
     const ang = rng() * Math.PI * 2;
-    const rad = i < 150 ? 9.15 + rng() * 1.15 : 5.9 + rng() * 3.5;
+    const rad = i < 150 ? 7.25 + rng() * 3.05 : 5.9 + rng() * 3.5;
     const x = Math.cos(ang) * rad;
     const z = Math.sin(ang) * rad;
     const mr = 0.14 + rng() * (i < 150 ? 0.42 : 0.22);
     const mg = ctx.createRadialGradient(x, z, 0, x, z, mr);
-    mg.addColorStop(0, 'rgba(104, 126, 48, 0.62)');
+    mg.addColorStop(0, 'rgba(128, 132, 76, 0.56)');
     mg.addColorStop(0.55, 'rgba(126, 142, 58, 0.34)');
     mg.addColorStop(1, 'rgba(126, 142, 58, 0)');
     ctx.fillStyle = mg;

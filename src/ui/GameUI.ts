@@ -256,13 +256,18 @@ export class GameUI {
   private muted = false;
   private disposed = false;
 
+  private previousHp = -1;
+  private previousMaxHp = -1;
+  private previousMaxStamina = -1;
+  private previousDashing = false;
   private heartCount = -1;
+  private ariaHp = -1;
+  private ariaMaxHp = -1;
   private heartUnits: number[] = [];
   private heartsLow = false;
   private lastStamina = -1;
   private staminaState = '';
   private staminaDash = '';
-  private levelText = '';
   private lastLevelValue = -1;
   private levelIncreased = false;
   private lastKillsValue = -1;
@@ -270,8 +275,10 @@ export class GameUI {
   private lastXpGainAt = 0;
   private lastXpFlashAt = -1000;
   private lastShrineRupees = -1;
-  private timeText = '';
-  private waveText = '';
+  private clockSecond = -1;
+  private waveNumber = -1;
+  private waveLabel = '';
+  private endless = false;
   private bossVisible = false;
   private bossName = '';
   private bossRatio = 1;
@@ -284,12 +291,16 @@ export class GameUI {
   private lastBannerTimer = 0;
   private killsText = '';
   private xpText = '';
-  private xpLabel = '';
-  private weaponsSig = '';
-  private blessingsSig = '';
+  private xpValue = -1;
+  private xpTarget = -1;
+  private resetDock = true;
+  private weaponSlots: WeaponSlotState[] = [];
+  private blessingSlots: BlessingSlotState[] = [];
+  private bannerVisible = false;
+  private readonly restarts = new Map<HTMLElement, Map<string, number>>();
   private cooldownEls: HTMLElement[] = [];
   private cooldownCache: number[] = [];
-  private choicesSig = '';
+  private choicesLevel = -1;
   private choices: UpgradeChoice[] = [];
   private choiceLocked = false;
   private endSig = '';
@@ -522,6 +533,10 @@ export class GameUI {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const entries of this.restarts.values()) {
+      for (const frame of entries.values()) cancelAnimationFrame(frame);
+    }
+    this.restarts.clear();
     this.root.removeEventListener('click', this.onClick);
     this.root.removeEventListener('pointerover', this.onPointerOver);
     window.removeEventListener('keydown', this.onKeyDown);
@@ -761,7 +776,7 @@ export class GameUI {
     document.body.dataset.wsPhase = phase;
 
     if (phase !== 'levelup') {
-      this.choicesSig = '';
+      this.choicesLevel = -1;
       this.choiceLocked = false;
     }
     if (phase !== 'victory' && phase !== 'gameover') this.endSig = '';
@@ -779,6 +794,7 @@ export class GameUI {
   }
 
   private resetHudCaches(keepBossKills = false): void {
+    this.previousHp = -1;
     this.heartCount = -1;
     this.lastStamina = -1;
     this.bossLag = 1;
@@ -787,9 +803,11 @@ export class GameUI {
     this.root.classList.remove('has-boss');
     this.bannerShown = null;
     this.bannerEl.classList.remove('is-shown');
-    this.weaponsSig = '';
-    this.blessingsSig = '';
+    this.bannerVisible = false;
+    this.cancelRestart(this.bannerEl, 'is-shown');
     if (!keepBossKills) this.bossKills.clear();
+    this.resetDock = true;
+    this.blessingSlots.length = 0;
     this.dashReady = '';
     this.dashFill = '';
     this.lastLevelValue = -1;
@@ -808,6 +826,32 @@ export class GameUI {
 
   private updateVitals(s: WorldSnapshot): void {
     const p = s.player;
+    if (p.hp !== this.previousHp || p.maxHp !== this.previousMaxHp) {
+      this.updateHearts(p);
+      this.previousHp = p.hp;
+      this.previousMaxHp = p.maxHp;
+    }
+    if (p.stamina !== this.lastStamina || p.maxStamina !== this.previousMaxStamina ||
+        p.isDashing !== this.previousDashing || (p.isDashing && this.staminaState === 'recharging')) {
+      this.updateStamina(p);
+      this.previousMaxStamina = p.maxStamina;
+      this.previousDashing = p.isDashing;
+    }
+
+    if (p.level !== this.lastLevelValue) {
+      const lv = String(p.level);
+      const leveled = this.lastLevelValue >= 0;
+      this.levelIncreased = this.lastLevelValue >= 0 && p.level > this.lastLevelValue;
+      this.lastLevelValue = p.level;
+      this.levelValueEl.textContent = lv;
+      if (leveled) {
+        this.retrigger(this.levelValueEl.parentElement as HTMLElement, 'is-bump');
+        this.retrigger(this.levelValueEl, 'is-punch');
+      }
+    }
+  }
+
+  private updateHearts(p: WorldSnapshot['player']): void {
     const maxHp = Math.max(1, p.maxHp);
     const count = Math.max(1, Math.ceil(maxHp / HP_PER_HEART - 1e-6));
     if (count !== this.heartCount) {
@@ -835,13 +879,20 @@ export class GameUI {
       if (prev > units && prev !== -1) this.retrigger(node, 'is-hit');
       else if (prev !== -1 && prev < units) this.retrigger(node, 'is-heal');
     }
-    this.heartsEl.setAttribute('aria-label', `Hearts ${Math.ceil(hp)} of ${Math.round(maxHp)}`);
+    const ariaHp = Math.ceil(hp), ariaMaxHp = Math.round(maxHp);
+    if (ariaHp !== this.ariaHp || ariaMaxHp !== this.ariaMaxHp) {
+      this.ariaHp = ariaHp;
+      this.ariaMaxHp = ariaMaxHp;
+      this.heartsEl.setAttribute('aria-label', `Hearts ${ariaHp} of ${ariaMaxHp}`);
+    }
     const low = hp > 0 && hp <= maxHp * 0.25;
     if (low !== this.heartsLow) {
       this.heartsLow = low;
       this.heartsEl.classList.toggle('is-low', low);
     }
+  }
 
+  private updateStamina(p: WorldSnapshot['player']): void {
     // Stamina wheel
     const maxSt = Math.max(1, p.maxStamina || 100);
     const ratio = Math.max(0, Math.min(1, p.stamina / maxSt));
@@ -870,36 +921,22 @@ export class GameUI {
       this.staminaEl.dataset.state = state;
     }
     this.updateDashButton(p.stamina, ratio);
-
-    const lv = `${p.level}`;
-    if (lv !== this.levelText) {
-      const leveled = this.lastLevelValue >= 0 && p.level !== this.lastLevelValue;
-      this.levelIncreased = this.lastLevelValue >= 0 && p.level > this.lastLevelValue;
-      this.levelText = lv;
-      this.lastLevelValue = p.level;
-      this.levelValueEl.textContent = lv;
-      if (leveled) {
-        this.retrigger(this.levelValueEl.parentElement as HTMLElement, 'is-bump');
-        this.retrigger(this.levelValueEl, 'is-punch');
-      }
-    } else {
-      this.lastLevelValue = p.level;
-    }
   }
 
   private updateClock(s: WorldSnapshot): void {
-    const t = formatTime(s.elapsed);
-    if (t !== this.timeText) {
-      this.timeText = t;
-      this.timeEl.textContent = t;
+    const second = Math.floor(s.elapsed);
+    if (second !== this.clockSecond) {
+      this.clockSecond = second;
+      this.timeEl.textContent = formatTime(second);
     }
+    if (this.waveNumber === s.waveNumber && this.waveLabel === s.waveLabel && this.endless === s.endlessMode) return;
+    this.waveNumber = s.waveNumber;
+    this.waveLabel = s.waveLabel;
+    this.endless = s.endlessMode;
     const label = s.waveLabel ? `Wave ${s.waveNumber} · ${s.waveLabel}` : `Wave ${s.waveNumber}`;
     const wave = s.endlessMode ? `Endless Wilds · ${label}` : label;
-    if (wave !== this.waveText) {
-      this.waveText = wave;
-      this.waveEl.textContent = wave;
-      this.waveEl.classList.toggle('is-endless', s.endlessMode);
-    }
+    this.waveEl.textContent = wave;
+    this.waveEl.classList.toggle('is-endless', s.endlessMode);
   }
 
   private updateBoss(s: WorldSnapshot, dt: number): void {
@@ -921,6 +958,7 @@ export class GameUI {
       this.bossNameEl.textContent = boss.name;
     }
     const ratio = Math.max(0, Math.min(1, boss.hp / Math.max(1, boss.maxHp)));
+    if (ratio === this.bossRatio && ratio === this.bossLag && this.bossFillText && this.bossLagText === this.bossFillText) return;
     if (ratio < this.bossRatio - 1e-4) this.bossLagHold = 0.45;
     this.bossRatio = ratio;
     if (ratio >= this.bossLag) this.bossLag = ratio;
@@ -943,27 +981,29 @@ export class GameUI {
     const refreshed = !!text && bannerTimer > this.lastBannerTimer + 0.05;
     this.lastBannerTimer = bannerTimer;
     // Keep banners brief (1.45s max) so they never linger over active combat
-    if (text && text === this.bannerShown && !refreshed) {
-      if (elapsed - this.bannerShownAtElapsed > 1.45) {
+    if (text === this.bannerShown && !refreshed) {
+      if (this.bannerVisible && elapsed - this.bannerShownAtElapsed > 1.45) {
+        this.bannerVisible = false;
+        this.cancelRestart(this.bannerEl, 'is-shown');
         this.bannerEl.classList.remove('is-shown');
       }
       return;
     }
     this.bannerShown = text;
+    this.bannerVisible = !!text;
     if (text) {
       this.bannerShownAtElapsed = elapsed;
       this.bannerTextEl.textContent = text;
       this.bannerEl.dataset.tone = bannerTone(text);
-      this.bannerEl.classList.remove('is-shown');
-      void this.bannerEl.offsetWidth; // restart slide-in animation
-      this.bannerEl.classList.add('is-shown');
+      this.retrigger(this.bannerEl, 'is-shown');
     } else {
+      this.cancelRestart(this.bannerEl, 'is-shown');
       this.bannerEl.classList.remove('is-shown');
     }
   }
 
   private updateCounters(s: WorldSnapshot): void {
-    const kills = formatCompact(s.player.kills);
+    const kills = s.player.kills === this.lastKillsValue ? this.killsText : formatCompact(s.player.kills);
     if (kills !== this.killsText) {
       const gained = this.lastKillsValue >= 0 && s.player.kills > this.lastKillsValue;
       this.killsText = kills;
@@ -972,7 +1012,7 @@ export class GameUI {
     }
     this.lastKillsValue = s.player.kills;
     const ratio = Math.max(0, Math.min(1, s.player.xp / Math.max(1, s.player.xpToNext)));
-    const xp = ratio.toFixed(3);
+    const xp = ratio === this.lastXpRatio ? this.xpText : ratio.toFixed(3);
     // Flash when the bar fills: a level_up event, a level increment, or the ratio reaching full.
     let filled = this.levelIncreased;
     this.levelIncreased = false;
@@ -1005,23 +1045,28 @@ export class GameUI {
       this.xpFillEl.style.transform = `scaleX(${xp})`;
       this.xpEl.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
     }
-    const label = `${Math.floor(s.player.xp)} / ${Math.ceil(s.player.xpToNext)}`;
-    if (label !== this.xpLabel) {
-      this.xpLabel = label;
-      this.xpLabelEl.textContent = label;
+    const value = Math.floor(s.player.xp);
+    const target = Math.ceil(s.player.xpToNext);
+    if (value !== this.xpValue || target !== this.xpTarget) {
+      this.xpValue = value;
+      this.xpTarget = target;
+      this.xpLabelEl.textContent = `${value} / ${target}`;
     }
   }
 
   private updateDock(weapons: WeaponSlotState[], blessings: BlessingSlotState[]): void {
-    const wSig = weapons.map((w) => `${w.id}:${w.level}:${w.evolved ? 1 : 0}`).join('|');
-    if (wSig !== this.weaponsSig) {
-      const prevIds = new Set(this.weaponsSig.split('|').map((x) => x.split(':')[0]));
-      const prevSig = this.weaponsSig;
-      this.weaponsSig = wSig;
+    let changed = this.resetDock || weapons.length !== this.weaponSlots.length;
+    for (let i = 0; !changed && i < weapons.length; i++) {
+      const w = weapons[i], prev = this.weaponSlots[i];
+      changed = w.id !== prev.id || w.level !== prev.level || w.evolved !== prev.evolved;
+    }
+    if (changed) {
+      const previous = this.weaponSlots;
+      this.weaponSlots = weapons.map(w => ({ ...w }));
       this.dockWeaponsEl.innerHTML = weapons
         .map((w) => {
           const name = w.evolved ? w.evolvedName || w.name : w.name;
-          const fresh = prevSig !== '' && !prevIds.has(w.id);
+          const fresh = !this.resetDock && previous.length > 0 && !previous.some(slot => slot.id === w.id);
           return `<div class="ws-slot ws-slot--weapon${w.evolved ? ' is-evolved' : ''}${fresh ? ' is-new' : ''}" title="${escapeHtml(name)} · LV ${w.level}">
   <span class="ws-slot__icon">${weaponIcon(w.id)}</span>
   <span class="ws-slot__cd"></span>
@@ -1043,9 +1088,12 @@ export class GameUI {
       }
     }
 
-    const bSig = blessings.map((b) => `${b.id}:${b.level}`).join('|');
-    if (bSig !== this.blessingsSig) {
-      this.blessingsSig = bSig;
+    changed = blessings.length !== this.blessingSlots.length;
+    for (let i = 0; !changed && i < blessings.length; i++) {
+      changed = blessings[i].id !== this.blessingSlots[i].id || blessings[i].level !== this.blessingSlots[i].level;
+    }
+    if (changed) {
+      this.blessingSlots = blessings.map(b => ({ ...b }));
       this.dockBlessingsEl.innerHTML = blessings
         .map(
           (b) => `<div class="ws-slot ws-slot--blessing" title="${escapeHtml(b.name)} · LV ${b.level}">
@@ -1056,6 +1104,7 @@ export class GameUI {
         .join('');
       this.dockBlessingsEl.hidden = blessings.length === 0;
     }
+    this.resetDock = false;
   }
 
   /* ---------------------------------------------------------------- */
@@ -1063,9 +1112,9 @@ export class GameUI {
   /* ---------------------------------------------------------------- */
 
   private updateLevelUp(s: WorldSnapshot): void {
-    const sig = `${s.player.level}#${s.upgradeChoices.map((c) => c.id).join('|')}`;
-    if (sig === this.choicesSig) return;
-    this.choicesSig = sig;
+    if (s.player.level === this.choicesLevel && s.upgradeChoices.length === this.choices.length &&
+        s.upgradeChoices.every((choice, index) => choice.id === this.choices[index].id)) return;
+    this.choicesLevel = s.player.level;
     this.choices = s.upgradeChoices.slice(0, 3);
     this.choiceLocked = false;
     this.phaseEnteredAt = performance.now();
@@ -1759,8 +1808,31 @@ export class GameUI {
   /* ---------------------------------------------------------------- */
 
   private retrigger(node: HTMLElement, className: string): void {
+    this.cancelRestart(node, className);
+    if (!node.classList.contains(className)) {
+      node.classList.add(className);
+      return;
+    }
     node.classList.remove(className);
-    void node.offsetWidth;
-    node.classList.add(className);
+    // Let the browser paint the removed class before restarting its CSS animation.
+    const entries = this.restarts.get(node) ?? new Map<string, number>();
+    this.restarts.set(node, entries);
+    entries.set(className, requestAnimationFrame(() => {
+      entries.set(className, requestAnimationFrame(() => {
+        node.classList.add(className);
+        entries.delete(className);
+        if (!entries.size) this.restarts.delete(node);
+      }));
+    }));
+  }
+
+  private cancelRestart(node: HTMLElement, className: string): void {
+    const entries = this.restarts.get(node);
+    const frame = entries?.get(className);
+    if (entries && frame !== undefined) {
+      cancelAnimationFrame(frame);
+      entries.delete(className);
+      if (!entries.size) this.restarts.delete(node);
+    }
   }
 }

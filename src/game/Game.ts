@@ -12,7 +12,7 @@ import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { GameplayEngine } from '../gameplay/GameplayEngine';
 import { MetaStore } from '../meta/MetaStore';
 import { ZERO_META_BONUSES, type MetaSnapshot, type MetaUpgradeId } from '../meta/types';
-import { getTerrainHeight, type InputIntent, type WeaponId, type WorldSnapshot } from '../types/contracts';
+import { getTerrainHeight, type EnemySnapshot, type InputIntent, type WeaponId, type WorldSnapshot } from '../types/contracts';
 import { GameUI } from '../ui/GameUI';
 import { makeDepthUniforms } from '../vfx/DepthShared';
 import { VfxSystem } from '../vfx/VfxSystem';
@@ -114,6 +114,7 @@ export class Game {
   private readonly wind = new WorldWind(0x57494c44);
   private readonly world: BotwWorld;
   private readonly enemyPool: EnemyVisualPool;
+  private readonly pooledBossRoots: THREE.Object3D[];
   private readonly pickupPool: PickupVisualPool;
   private readonly vfx: VfxSystem;
   private readonly heroRig = new AelionRig();
@@ -149,7 +150,12 @@ export class Game {
   private pausedForScreenshot = false;
   private reducedMotion = false;
   private manualMode = false;
-  private maxDpr = 2;
+  private cssWidth = 1;
+  private cssHeight = 1;
+  private sizeDirty = false;
+  private sizeObserver?: ResizeObserver;
+  private dprQuery?: MediaQueryList;
+  private compactMobile = false;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -165,8 +171,19 @@ export class Game {
     try {
       if (localStorage.getItem('wildsong:quality') === 'low') this.qualityLevel = 'low';
     } catch { /* Storage can be unavailable in private browsing. */ }
-    this.maxDpr = this.computeMaxDpr();
-    resizeRenderer(this.renderer, this.camera, this.maxDpr);
+    this.readCanvasSize();
+    this.compactMobile = this.mobilePwa.getState().isMobile;
+    resizeRenderer(this.renderer, this.camera, this.computeMaxDpr());
+    if (typeof ResizeObserver !== 'undefined') {
+      this.sizeObserver = new ResizeObserver(([entry]) => {
+        this.cacheCanvasSize(entry.contentRect.width, entry.contentRect.height);
+      });
+      this.sizeObserver.observe(canvas);
+    } else {
+      window.addEventListener('resize', this.readCanvasSize);
+    }
+    this.watchDpr();
+    this.sizeDirty = false;
     this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, this.qualityLevel, this.depthUniforms);
 
     const stick = this.getElement('#touch-stick');
@@ -284,7 +301,7 @@ export class Game {
       onChooseUpgrade: (choiceId) => {
         this.sound.unlock();
         this.engine.chooseUpgrade(choiceId);
-        this.snapshot = this.engine.getSnapshot();
+        this.snapshot = this.engine.getLiveSnapshot();
         this.processMetaProgress(this.snapshot);
         this.ui.update(this.snapshot);
       },
@@ -293,7 +310,7 @@ export class Game {
         this.pausedByRotateGate = false;
         const isPaused = this.snapshot.phase === 'paused';
         this.engine.setPaused(!isPaused);
-        this.snapshot = this.engine.getSnapshot();
+        this.snapshot = this.engine.getLiveSnapshot();
         this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
         this.ui.update(this.snapshot);
       },
@@ -302,7 +319,7 @@ export class Game {
         this.ui.setRunReward(null);
         this.runActive = this.explicitSeed === null;
         this.engine.continueEndless();
-        this.snapshot = this.engine.getSnapshot();
+        this.snapshot = this.engine.getLiveSnapshot();
         this.ui.update(this.snapshot);
       },
       onToggleQuality: () => this.setQuality(this.qualityLevel === 'high' ? 'low' : 'high'),
@@ -358,11 +375,25 @@ export class Game {
     document.addEventListener('visibilitychange', this.onVisibilityChange);
 
     // Initial title-screen snapshot with Aelion standing heroically on the sunlit Sun Dial plaza!
-    this.snapshot = this.engine.getSnapshot();
+    this.snapshot = this.engine.getLiveSnapshot();
     this.world.syncObstacles(this.snapshot.obstacles);
     this.syncVisuals(1 / 60, this.snapshot);
     this.cameraRig.snapTo(this.snapshot.player.x, this.snapshot.player.z, this.snapshot.phase === 'title');
 
+    // The enemy pool attaches its preallocated boss rigs only on first use.
+    const boss: EnemySnapshot = {
+      id: -1, kind: 'warden', x: 0, z: 0, vx: 0, vz: 0, facingAngle: 0,
+      radius: 1, hp: 1, maxHp: 1, isElite: false, isBoss: true, hitFlash: 0, walkPhase: 0,
+      telegraphKind: 'none', telegraphProgress: 0, telegraphTargetX: 0, telegraphTargetZ: 0, telegraphRadius: 0,
+    };
+    const childCount = this.enemyPool.root.children.length;
+    this.enemyPool.update(0, [boss, { ...boss, id: -2, kind: 'stalker' }], []);
+    this.enemyPool.reset();
+    this.pooledBossRoots = this.enemyPool.root.children.slice(childCount);
+    this.enemyPool.root.remove(...this.pooledBossRoots);
+    this.warmShaders();
+    this.renderer.info.reset();
+    this.postPipeline.render();
     this.installTestHooks();
     this.publishDiagnostics();
   }
@@ -373,6 +404,9 @@ export class Game {
 
   dispose(): void {
     this.loop.stop();
+    this.sizeObserver?.disconnect();
+    this.dprQuery?.removeEventListener('change', this.watchDpr);
+    window.removeEventListener('resize', this.readCanvasSize);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.unsubscribeMobilePwa?.();
     this.unsubscribeMobilePwa = null;
@@ -459,7 +493,7 @@ export class Game {
     this.engine.reset(this.activeSeed);
     this.engine.startRun();
     this.resetPresentationState(true);
-    this.snapshot = this.engine.getSnapshot();
+    this.snapshot = this.engine.getLiveSnapshot();
     this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
     this.processMetaProgress(this.snapshot);
     this.world.syncObstacles(this.snapshot.obstacles);
@@ -469,13 +503,15 @@ export class Game {
   }
 
   private handleMobileStateChange(state: MobileEnvState): void {
+    if (this.compactMobile !== state.isMobile) this.sizeDirty = true;
+    this.compactMobile = state.isMobile;
     this.ui.setMobileState(state);
     if (state.isMobile && state.rotatedMidRun && state.isPortrait) {
       if (this.snapshot.phase === 'playing' && !this.manualMode && !this.pausedForScreenshot) {
         this.pausedByRotateGate = true;
         this.input.clearInputs();
         this.engine.setPaused(true);
-        this.snapshot = this.engine.getSnapshot();
+        this.snapshot = this.engine.getLiveSnapshot();
         this.mobilePwa.setActiveGameplay(false);
         this.ui.update(this.snapshot);
       }
@@ -489,7 +525,7 @@ export class Game {
     this.pausedByRotateGate = false;
     if (this.snapshot.phase === 'paused') {
       this.engine.setPaused(false);
-      this.snapshot = this.engine.getSnapshot();
+      this.snapshot = this.engine.getLiveSnapshot();
       this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
       this.ui.update(this.snapshot);
     }
@@ -501,7 +537,7 @@ export class Game {
     if (this.snapshot.phase === 'playing' && !this.manualMode && !this.pausedForScreenshot) {
       this.pausedByRotateGate = false;
       this.engine.setPaused(true);
-      this.snapshot = this.engine.getSnapshot();
+      this.snapshot = this.engine.getLiveSnapshot();
       this.mobilePwa.setActiveGameplay(false);
       this.ui.update(this.snapshot);
     }
@@ -537,7 +573,7 @@ export class Game {
 
     const prevPhase = this.snapshot.phase;
     const t0 = performance.now();
-    this.snapshot = this.engine.step(delta, this.inputIntent);
+    this.snapshot = this.engine.stepLive(delta, this.inputIntent);
     const t1 = performance.now();
     if (prevPhase === 'playing' && this.snapshot.phase !== 'playing') {
       this.input.clearInputs();
@@ -758,27 +794,87 @@ export class Game {
     );
   }
 
+  private cacheCanvasSize(width: number, height: number): void {
+    width = Math.max(1, Math.round(width));
+    height = Math.max(1, Math.round(height));
+    if (this.cssWidth === width && this.cssHeight === height) return;
+    this.cssWidth = width;
+    this.cssHeight = height;
+    this.sizeDirty = true;
+  }
+
+  private readonly readCanvasSize = (): void => {
+    this.cacheCanvasSize(this.canvas.clientWidth, this.canvas.clientHeight);
+  };
+
+  private readonly watchDpr = (): void => {
+    this.dprQuery?.removeEventListener('change', this.watchDpr);
+    this.dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    this.dprQuery.addEventListener('change', this.watchDpr);
+    this.sizeDirty = true;
+  };
+
+  private warmShaders(): void {
+    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+    const previousTarget = this.renderer.getRenderTarget();
+    const prepareScene = this.scene.onBeforeRender;
+    const sortObjects = this.renderer.sortObjects;
+    const saved: { object: THREE.Object3D; visible: boolean; culled: boolean; count: number }[] = [];
+    const detachedBosses = this.pooledBossRoots.filter(root => !root.parent);
+    try {
+      for (const root of detachedBosses) this.enemyPool.root.add(root);
+      // The gameplay culling hook compacts instance buffers. Keep those live buffers intact.
+      this.scene.onBeforeRender = () => {};
+      // Sorting would cache bounding spheres for the temporary instance counts and poses.
+      this.renderer.sortObjects = false;
+      this.scene.traverse(object => {
+        const instanced = object instanceof THREE.InstancedMesh;
+        saved.push({ object, visible: object.visible, culled: object.frustumCulled, count: instanced ? object.count : 0 });
+        object.visible = true;
+        object.frustumCulled = false;
+        if (instanced && object.instanceMatrix.count > 0) object.count = 1;
+      });
+      this.renderer.setRenderTarget(target);
+      this.renderer.compile(this.scene, this.camera);
+      // A real offscreen draw also initializes shadow variants, vertex bindings and textures.
+      this.renderer.render(this.scene, this.camera);
+    } finally {
+      for (const { object, visible, culled, count } of saved) {
+        object.visible = visible;
+        object.frustumCulled = culled;
+        if (object instanceof THREE.InstancedMesh) object.count = count;
+      }
+      for (const root of detachedBosses) root.removeFromParent();
+      this.scene.onBeforeRender = prepareScene;
+      this.renderer.sortObjects = sortObjects;
+      this.renderer.setRenderTarget(previousTarget);
+      target.dispose();
+    }
+  }
+
   private effectiveWorldQuality(): GraphicsQuality {
     if (this.qualityLevel === 'low') return 'low';
-    const width = this.canvas.clientWidth || window.innerWidth;
-    const height = this.canvas.clientHeight || window.innerHeight;
-    const isMobile = this.mobilePwa.getState().isMobile;
+    const width = this.cssWidth;
+    const height = this.cssHeight;
+    const isMobile = this.compactMobile;
     return width <= 540 || (isMobile && Math.min(width, height) <= 540) ? 'low' : 'high';
   }
 
   private computeMaxDpr(): number {
     if (this.qualityLevel === 'low') return 1.25;
-    const width = this.canvas.clientWidth || window.innerWidth;
-    const height = this.canvas.clientHeight || window.innerHeight;
-    const isMobile = this.mobilePwa.getState().isMobile;
+    const width = this.cssWidth;
+    const height = this.cssHeight;
+    const isMobile = this.compactMobile;
     return width <= 540 || (isMobile && Math.min(width, height) <= 540) ? 1.5 : 2;
   }
 
   private render(): void {
     const tr0 = performance.now();
-    this.maxDpr = this.computeMaxDpr();
-    if (resizeRenderer(this.renderer, this.camera, this.maxDpr)) {
-      this.postPipeline.setSize(this.canvas.clientWidth, this.canvas.clientHeight);
+    if (this.sizeDirty) {
+      this.sizeDirty = false;
+      if (resizeRenderer(this.renderer, this.camera, this.computeMaxDpr())) {
+        this.postPipeline.setSize(this.cssWidth, this.cssHeight);
+      }
       this.world.setQuality(this.effectiveWorldQuality());
       this.engine.setViewAspect(this.camera.aspect);
     }
@@ -799,14 +895,16 @@ export class Game {
   private setQuality(quality: GraphicsQuality): void {
     if ((quality !== 'high' && quality !== 'low') || this.qualityLevel === quality) return;
     this.qualityLevel = quality;
-    this.maxDpr = this.computeMaxDpr();
+    this.readCanvasSize();
+    this.sizeDirty = false;
     this.world.setQuality(this.effectiveWorldQuality());
     this.enemyPool.setLowQuality(quality === 'low');
     this.pickupPool.setQuality(quality);
     this.vfx.setQuality(quality);
     this.sound.setLowQuality(quality === 'low');
     this.postPipeline.dispose();
-    resizeRenderer(this.renderer, this.camera, this.maxDpr);
+    resizeRenderer(this.renderer, this.camera, this.computeMaxDpr());
+    this.engine.setViewAspect(this.camera.aspect);
     this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, quality, this.depthUniforms);
     this.postPipeline.setDepthExclusions([
       this.vfx.root, this.heroAnimator.bladeTrail.mesh, ...this.world.getDepthPrepassExclusions(),
@@ -816,6 +914,7 @@ export class Game {
     this.postPipeline.setPhase(this.snapshot.sunWarmth, this.climax);
     this.postPipeline.setLowHealth(this.lowHealthIntensity, this.sound.getHeartbeatPulse());
     this.postPipeline.setReducedMotion(this.reducedMotion);
+    this.warmShaders();
     this.ui.setQuality(quality);
     try {
       localStorage.setItem('wildsong:quality', quality);
@@ -913,7 +1012,7 @@ export class Game {
     };
 
     window.__WILDSONG_DEBUG__ = {
-      getSnapshot: () => this.snapshot,
+      getSnapshot: () => this.engine.getSnapshot(),
       setQuality: (quality) => this.setQuality(quality),
       setBloomEnabled: (enabled) => {
         this.bloomEnabled = enabled;
@@ -955,7 +1054,7 @@ export class Game {
         const choice = this.snapshot.upgradeChoices[index];
         if (!choice) return false;
         const ok = this.engine.chooseUpgrade(choice.id);
-        this.snapshot = this.engine.getSnapshot();
+        this.snapshot = this.engine.getLiveSnapshot();
         this.ui.update(this.snapshot);
         return ok;
       },
@@ -983,7 +1082,7 @@ export class Game {
         this.syncMetaBonuses();
         this.engine.reset(this.activeSeed);
         this.resetPresentationState(true);
-        this.snapshot = this.engine.getSnapshot();
+        this.snapshot = this.engine.getLiveSnapshot();
         this.world.syncObstacles(this.snapshot.obstacles);
         this.publishDiagnostics();
       },
@@ -1031,14 +1130,12 @@ export class Game {
     };
   }
 
-  private measureHeroScreenHeightPx(): number {
+  private measureHeroScreenHeightPx(groundY: number): number {
     const p = this.snapshot.player;
-    const groundY = getTerrainHeight(p.x, p.z);
-    this.camera.updateMatrixWorld();
     this.tmpHeroFeet.set(p.x, groundY, p.z).project(this.camera);
     // Aelion rig total standing height from boots (0) to hair crest (~1.84m)
     this.tmpHeroHead.set(p.x, groundY + 1.84, p.z).project(this.camera);
-    const heightCss = Math.max(1, this.canvas.clientHeight);
+    const heightCss = this.cssHeight;
     return Math.round(Math.abs(this.tmpHeroHead.y - this.tmpHeroFeet.y) * 0.5 * heightCss * 10) / 10;
   }
 
@@ -1063,7 +1160,7 @@ export class Game {
     d.player.position.y = getTerrainHeight(p.x, p.z);
     d.player.position.z = p.z;
     d.player.speed = p.speed;
-    d.player.screenHeightPx = this.measureHeroScreenHeightPx();
+    d.player.screenHeightPx = this.measureHeroScreenHeightPx(d.player.position.y);
     d.renderer.calls = info.render.calls;
     d.renderer.triangles = info.render.triangles;
     d.renderer.geometries = info.memory.geometries;
@@ -1086,8 +1183,8 @@ export class Game {
     pf.renderCpuMs = Math.round(pt.renderCpuMs * 1000) / 1000;
     pf.diagMs = Math.round(pt.diagMs * 1000) / 1000;
     pf.totalCpuMs = Math.round(pt.totalCpuMs * 1000) / 1000;
-    d.canvas.clientWidth = this.canvas.clientWidth;
-    d.canvas.clientHeight = this.canvas.clientHeight;
+    d.canvas.clientWidth = this.cssWidth;
+    d.canvas.clientHeight = this.cssHeight;
     d.canvas.width = this.canvas.width;
     d.canvas.height = this.canvas.height;
     d.canvas.dpr = this.renderer.getPixelRatio();

@@ -22,10 +22,11 @@ export class Loop {
 
   private readonly tick = (time: number) => {
     if (!this.running) return;
-    const deltaSeconds = Math.min((time - this.lastTime) / 1000, 0.05);
+    // A queued rAF can carry a timestamp from before synchronous startup finished.
+    const deltaSeconds = Math.max(0, Math.min((time - this.lastTime) / 1000, 0.05));
     this.lastTime = time;
     this.update(deltaSeconds, time / 1000);
     this.render();
-    this.frameId = requestAnimationFrame(this.tick);
+    if (this.running) this.frameId = requestAnimationFrame(this.tick);
   };
 }

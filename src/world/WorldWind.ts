@@ -155,10 +155,13 @@ export class WorldWind implements WorldWindState {
     if (this.gustActive) {
       this.gustAge += safeDt;
       this.gustWaveFront += this.gustSpeed * safeDt;
-      const fadeIn = Math.min(1, this.gustAge / 0.55);
+      // Ease into the travelling pressure front so petals, canopy and ash
+      // catch the breeze together without a kink at peak strength.
+      const attack = Math.min(1, this.gustAge / 0.55);
+      const fadeIn = attack * attack * (3 - 2 * attack);
       const distPastEnd = this.gustWaveFront - this.gustEndDot;
       const fadeOut = distPastEnd <= 0 ? 1 : Math.max(0, 1 - distPastEnd / 18);
-      this.gustWaveIntensity = this.gustPeak * fadeIn * fadeOut;
+      this.gustWaveIntensity = this.gustPeak * fadeIn * fadeOut * fadeOut * (3 - 2 * fadeOut);
       if (fadeOut <= 0.001) {
         this.gustActive = false;
         this.gustWaveIntensity = 0;

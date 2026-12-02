@@ -251,8 +251,8 @@ class DecayEnvelope {
   }
 }
 
-const BASE_BLOOM = 0.44;
-const MAX_BLOOM = 0.62;
+const BASE_BLOOM = 0.48;
+const MAX_BLOOM = 0.68;
 
 function validBurst(x: number, y: number, strength: number, duration: number): boolean {
   return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(strength) && strength > 0
@@ -262,7 +262,7 @@ function validBurst(x: number, y: number, strength: number, duration: number): b
 const screenCoord = (value: number) => THREE.MathUtils.clamp(value, -2, 3);
 
 export class PostPipeline {
-  readonly bloomThreshold = 1.14;
+  readonly bloomThreshold = 1.08;
   readonly depthUniforms: DepthSharedUniforms;
   private readonly depthTarget = new THREE.WebGLRenderTarget(1, 1, {
     minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
@@ -308,7 +308,7 @@ export class PostPipeline {
       luminanceThreshold: this.bloomThreshold,
       luminanceSmoothing: 0.08,
       intensity: BASE_BLOOM,
-      radius: 0.50,
+      radius: 0.54,
       resolutionScale: quality === 'low' ? 0.5 : 1,
     });
     const effects: Effect[] = [];

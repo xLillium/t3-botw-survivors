@@ -117,21 +117,30 @@ export class HeroCameraRig {
     this.lookAhead.x += (targetLookX - this.lookAhead.x) * lookAlpha;
     this.lookAhead.z += (targetLookZ - this.lookAhead.z) * lookAlpha;
 
-    // Reserve room below the boss HUD for the Stalker turret and the Warden visor.
     const portrait = this.camera.aspect < 1;
-    const bossHeadroom = hasBoss ? 1.75 : 0;
-    const boss = hasBoss && portrait ? bossAnchors.get(this.camera) : undefined;
-    // Portrait has little lateral room. Track the midpoint along X, with a cap
-    // so distant spawns never pull the hero outside the playable view.
-    const biasX = boss ? THREE.MathUtils.clamp((boss.x - playerX) * 0.46, -3.1, 3.1) : 0;
-    this.targetPos.set(playerX + this.lookAhead.x * (boss ? 0.35 : 1) + biasX,
-      groundY + 1 + bossHeadroom, playerZ + this.lookAhead.z - 1.28 * bossHeadroom);
+    const boss = hasBoss ? bossAnchors.get(this.camera) : undefined;
+    // Keep both actors on screen as they circle and exchange near/far positions.
+    // The stronger depth bias offsets the perspective magnification on near-side bosses.
+    const dx = boss ? boss.x - playerX : 0;
+    const dz = boss ? boss.z - playerZ : 0;
+    const biasX = THREE.MathUtils.clamp(dx * (portrait ? 0.56 : 0.46), -4.5, 4.5);
+    const biasZ = THREE.MathUtils.clamp(dz * (dz > 0 ? 0.62 : 0.42), -4.5, 6);
+    const lead = boss ? 0.25 : 1;
+    this.targetPos.set(playerX + this.lookAhead.x * lead + biasX,
+      groundY + (hasBoss ? 1.94 : 1), playerZ + this.lookAhead.z * lead + biasZ);
     this.smoothFocus.lerp(this.targetPos, 1 - Math.exp(-9.5 * safeDt));
 
     // Subtle zoom-out as enemy count rises + boss framing + portrait breathing room
     const swarmZoom = THREE.MathUtils.clamp((enemyCount - 12) / 85, 0, 1) * 0.14;
     const bossZoom = hasBoss ? (portrait ? 0.33 : 0.16) : 0;
-    const desiredZoom = this.framingDistance() + swarmZoom + bossZoom;
+    let desiredZoom = this.framingDistance() + swarmZoom + bossZoom;
+    if (portrait && boss) {
+      // Fit the near legs and Aelion into the horizontal FOV of a narrow phone.
+      const halfWidth = Math.max(Math.abs(dx - biasX) + 2.45, Math.abs(biasX) + 0.85);
+      const halfFov = Math.tan(THREE.MathUtils.degToRad(this.currentFov * 0.5)) * this.camera.aspect;
+      const distance = halfWidth / Math.max(0.10, halfFov) + 0.78 * Math.max(0, dz - biasZ);
+      desiredZoom = Math.max(desiredZoom, Math.min(2.18, distance / this.baseOffset.length()));
+    }
     this.currentZoom += (desiredZoom - this.currentZoom) * (1 - Math.exp(-2.6 * safeDt));
 
     // Subtle heroic FOV punch during Wind-Dash!

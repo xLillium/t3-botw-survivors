@@ -546,14 +546,15 @@ export function createWindSlashMaterial(
         float strokeLength = smoothstep(0.06, 0.30, vUv.x) * (1.0 - smoothstep(0.69, 0.98, vUv.x));
         vec3 edge = mix(uBodyColor, uCoreColor, 0.08 + 0.28 * head) * min(2.8, uIntensity + head);
         vec3 col = mix(pigment, edge, max(nib, 0.48 * bristle));
-        float coverage = max(nib, max(wash * (0.13 + 0.19 * ink.r), 0.38 * bristle));
-        float swept = mix(1.0, smoothstep(0.07,0.58,head), uSweepFocus);
+        float coverage = max(nib, max(wash * (0.23 + 0.31 * ink.r), 0.38 * bristle));
+        float swept = mix(1.0, smoothstep(0.30,0.73,head) * smoothstep(0.72,0.88,vUv.y), uSweepFocus);
         float alpha = coverage * tipFade * uOpacity * strokeLength * swept;
         if (alpha < 0.01) discard;
         // Preserve the colored edge when the climax grade compresses highlights.
         float peak = max(0.001, max(col.r, max(col.g, col.b)));
         vec3 chroma = col / peak;
-        gl_FragColor = vec4(chroma * chroma * min(peak, 2.7), clamp(alpha, 0.0, 1.0));
+        vec3 tip = uCoreColor * nib * smoothstep(0.68,0.96,head) * (1.0-uSweepFocus) * 3.2;
+        gl_FragColor = vec4(chroma * chroma * min(peak, 2.7) + tip, clamp(alpha, 0.0, 1.0));
       }
     `,
   });
@@ -623,9 +624,9 @@ export function createGuardianBeamMaterial(depth: DepthSharedUniforms): THREE.Sh
         vec3 across = normalize(vEye - vAxis * dot(vEye, vAxis) + vec3(1e-5));
         float chord = clamp(dot(normalize(vNormal + vec3(1e-5)), across), 0.0, 1.0);
         float radiusSq = 1.0 - chord * chord;
-        float core = exp(-30.0 * radiusSq);
+        float core = exp(-46.0 * radiusSq);
         float halo = exp(-4.2 * radiusSq) * chord;
-        vec3 radiance = vec3(0.04, 2.8, 4.4) * halo + vec3(5.4, 5.8, 6.1) * core;
+        vec3 radiance = vec3(0.018, 1.56, 4.8) * halo + vec3(7.7, 8.3, 8.7) * core;
         gl_FragColor = vec4(radiance, uEnergy * smoothstep(0.0, 0.22, getSceneDepthDiff()));
       }`,
   });
@@ -819,6 +820,13 @@ export function createInstancedSmokeMaterial(textures: ProceduralVfxTextures, de
         float seed = iSmoke.y;
         float puff = sin(position.x * 5.0 + seed) * cos(position.y * 5.0 - seed) * 0.12;
         vec3 p = position + normalize(normal + vec3(1e-5)) * puff;
+        if (iSmoke.z > 1.5) {
+          float h = clamp(position.y + 0.52, 0.0, 1.0);
+          float lobes = sin(11.0*position.x+seed)*cos(8.0*position.z-seed);
+          p.xz *= 1.30 - 0.64*h;
+          p.y += h*h*(0.62+0.38*lobes);
+          p.x += h*h*0.31*sin(seed+iSmoke.x*4.0);
+        }
         vec4 local = vfxInstanceLocal(p);
         vHeight = local.y - iSmoke.w;
         vec4 mvPos = modelViewMatrix * local;
@@ -868,6 +876,11 @@ export function createInstancedSmokeMaterial(textures: ProceduralVfxTextures, de
         } else {
           col = mix(col, vCore * 1.7, early * lit * 0.9);
           col = mix(col, vDark * 0.5, rim * (1.0 - lit) * 0.85);
+        }
+        if (vSmoke.z > 1.5) {
+          float tongue = clamp(0.55-vPos.y + 0.27*(spiral-0.5) + 0.20*ndotv,0.0,1.0);
+          col = mix(vDark,vMid,smoothstep(0.12,0.30,tongue));
+          col = mix(col,vCore,smoothstep(0.67,0.85,tongue)*(1.0-prog));
         }
         gl_FragColor = vec4(max(col, vec3(0.0)), clamp(smoothstep(0.0, 0.75, getSceneDepthDiff()) * smoothstep(0.0, 0.24, vHeight) * mix(0.27, 1.0, puff.a) * smoothstep(0.0, 0.085, density - cut), 0.0, 1.0));
       }

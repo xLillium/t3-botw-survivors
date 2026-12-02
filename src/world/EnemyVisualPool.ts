@@ -251,7 +251,7 @@ export class EnemyVisualPool {
         varying float vLamp;
         void main(){
           float r=dot(vGroundUv,vGroundUv);
-          float alpha=0.52*(1.0-smoothstep(0.18,0.32,r))+0.30*(1.0-smoothstep(0.22,1.0,r));
+          float alpha=0.68*(1.0-smoothstep(0.19,0.30,r))+0.24*(1.0-smoothstep(0.27,1.0,r));
           vec2 footprint = (vGroundUv - vec2(0.0,-0.43))*vec2(2.4,2.1);
           float lamp = vLamp * exp(-2.2*dot(footprint,footprint));
           vec3 shade = mix(vec3(0.031,0.036,0.014),vec3(0.026,0.93,1.08),lamp);
@@ -460,8 +460,9 @@ export class EnemyVisualPool {
             for (let j = 0; j < rig.stalkerLegs.length && shadowIdx < MAX_SHADOW_INSTANCES; j++) {
               const foot = rig.stalkerLegs[j].tibiaPivot.localToWorld(this.tmpPoint.set(0.04, -1.02, 0));
               this.dummyObj.position.copy(foot);
+              this.dummyObj.position.x += 0.10;
               this.dummyObj.rotation.set(0, e.facingAngle - rig.stalkerLegs[j].baseAngle, 0);
-              this.dummyObj.scale.set(0.82, 1, 0.55);
+              this.dummyObj.scale.set(1.16, 1, 0.80);
               this.dummyObj.updateMatrix();
               this.lampCharge.setX(shadowIdx, 0);
               this.shadowMesh.setMatrixAt(shadowIdx++, this.dummyObj.matrix);
@@ -485,7 +486,7 @@ export class EnemyVisualPool {
         this.dummyObj.rotation.set(0, e.facingAngle, 0);
         this.dummyObj.scale.set(shadowDiameter, 1, shadowDiameter * (e.kind === 'lizal' ? 1.28 : 0.84));
         this.dummyObj.updateMatrix();
-        this.lampCharge.setX(shadowIdx, e.kind === 'stalker' ? 0.68 + 0.31 * e.telegraphProgress : 0);
+        this.lampCharge.setX(shadowIdx, e.kind === 'stalker' ? 0.18 + 0.50 * e.telegraphProgress : 0);
         this.shadowMesh.setMatrixAt(shadowIdx++, this.dummyObj.matrix);
       }
 
@@ -920,7 +921,7 @@ export class EnemyVisualPool {
     else this.tmpPerpA.normalize();
     this.tmpPerpB.crossVectors(this.tmpDir, this.tmpPerpA).normalize();
 
-    const spread = (0.085 + heat * 0.05) * Math.min(1, len / 4);
+    const spread = (0.51 + heat * 0.15) * Math.min(1, len / 4);
     const pos = slot.arcPositions;
     const stripB = ARC_POINTS * 6;
     for (let i = 0; i < ARC_POINTS; i++) {
@@ -1109,7 +1110,7 @@ export class EnemyVisualPool {
             float core = band(r, coreR, aa);
             float coreRim = band(abs(r-coreR-0.035), 0.03, aa);
             float swirl = 0.5 + 0.5*sin(ang*5.0 + r*14.0 - uTime*9.0);
-            vec3 coreCol = mix(vec3(1.1,3.0,4.2),vec3(4.5,5.6,6.0),0.38 + 0.34*swirl + 0.26*uHeat);
+            vec3 coreCol = mix(vec3(4.6,5.6,6.1),vec3(7.5,8.2,8.4),0.38 + 0.34*swirl + 0.26*uHeat);
             // Rotating three-gap reticle ring with inward lock ticks; contracts on the pinch.
             float ringR = 0.78 - 0.2*uPinch + 0.08*uHeat;
             float seg = fract((ang - uTime*(2.4 + uHeat*5.0))*0.47746483);
@@ -1306,7 +1307,8 @@ export class EnemyVisualPool {
     this.dummyObj.rotation.set(0, Math.atan2(dx, dz), 0);
     this.dummyObj.scale.set(width, 1, Math.max(1.8, Math.hypot(dx, dz)));
     this.dummyObj.updateMatrix();
-    this.lungeProgress.setX(index, progress);
+    // The sign identifies the laser footprint in the shared warning batch.
+    this.lungeProgress.setX(index, enemy.telegraphKind === 'laser' ? -progress : progress);
     this.lungeMesh.setMatrixAt(index, this.dummyObj.matrix);
   }
 
@@ -1341,6 +1343,18 @@ export class EnemyVisualPool {
           void main() {
             float along = 1.0-vUv.y;
             float x = abs(vUv.x-0.5);
+            if (vProgress < 0.0) {
+              float charge = -vProgress;
+              float d = x * vSpan.x;
+              float pulse = 0.5 + 0.5*cos(3.0*along*vSpan.y + uTime*12.0);
+              float pool = exp(-12.0*d*d) * (0.50 + 0.25*pulse);
+              float trace = exp(-118.0*d*d) * (0.62 + 0.36*charge);
+              float rails = inside(abs(x-0.46)*vSpan.x-0.022);
+              vec3 light = mix(vec3(0.016,0.75,1.18),vec3(0.50,2.1,2.6),trace);
+              gl_FragColor = vec4(mix(light,vec3(0.21,1.56,1.88),rails),
+                                  max(0.78*rails,max(trace,pool)));
+              return;
+            }
             float taperedEdge = mix(0.465, 0.428, along);
             float railD = abs(x - taperedEdge) * vSpan.x;
             float rail = inside(railD - 0.018);
@@ -1368,6 +1382,7 @@ export class EnemyVisualPool {
       }),
     );
     this.lungeLaneGeo.setAttribute('progress', this.lungeProgress);
+    fadeNearLens(mat);
     const mesh = new THREE.InstancedMesh(this.lungeLaneGeo, mat, this.lungeProgress.count);
     mesh.count = 0;
     mesh.frustumCulled = false;

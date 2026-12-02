@@ -1,14 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { EnemyKind, EnemySnapshot } from '../types/contracts';
-import { createBotwToonMaterial as toon, createOutlineMesh as outline, type BotwToonOptions } from '../utils/toonMaterial';
-
-// Keep the build-time palette and hull width available when baking a swarm template.
-function createBotwToonMaterial(options: BotwToonOptions): THREE.MeshToonMaterial {
-  const material = toon(options);
-  material.userData.palette = options;
-  return material;
-}
+import { createOutlineMesh as outline } from '../utils/toonMaterial';
+import { createEnemyToonMaterial as createBotwToonMaterial } from './toonMaterial';
 
 function createOutlineMesh(geometry: THREE.BufferGeometry, thickness: number, color?: string): THREE.Mesh {
   const mesh = outline(geometry, thickness, color);
@@ -588,7 +582,7 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
     emissive: '#09384a',
     emissiveIntensity: 0.30,
     transparent: true,
-    opacity: 0.80,
+    opacity: 0.71,
     jellyGlaze: true,
     rimColor: '#63d2d3',
     rimStrength: 0.16,
@@ -605,7 +599,7 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
   });
   const eyeWhiteMat = createBotwToonMaterial({ color: '#f7d84a', emissive: '#f7d84a', emissiveIntensity: 0.4 });
   const eyePupilMat = new THREE.MeshBasicMaterial({ color: '#1b1624' });
-  const lidMat = createBotwToonMaterial({ color: '#b02162', rimColor: '#fd8182', rimStrength: 0.23 });
+  const lidMat = createBotwToonMaterial({ color: '#cd1667', rimColor: '#fd8182', rimStrength: 0.23 });
   const jelly = part(bodyPivot, bank.chuchuJellyGeo, primaryMat, 0, 0, 0);
   jelly.castShadow = true;
 
@@ -619,7 +613,7 @@ function buildChuchuRig(bank: EnemyGeometryBank): EnemyRigInstance {
   }
 
   for (const side of [-1, 1]) {
-    const lid = part(bodyPivot, bank.eyeWhiteGeo, lidMat, side*0.205,0.475,0.429,1.42,1.27,1.46);
+    const lid = part(bodyPivot, bank.eyeWhiteGeo, lidMat, side*0.205,0.475,0.429,1.55,1.35,1.48);
     lid.rotation.set(-0.4,side*0.39,-side*0.14);
     lid.userData.blinkable = true;
     const eyeW = new THREE.Mesh(bank.eyeWhiteGeo, eyeWhiteMat);
@@ -1157,12 +1151,12 @@ function mossLedge(parent: THREE.Object3D, bank: EnemyGeometryBank, material: TH
   x: number, y: number, z: number, width: number, drop: number, yaw: number) {
   const moss = part(parent, bank.moss, material, x,y,z,width,drop,width*0.68);
   moss.rotation.y = yaw;
-  moss.userData.pigment = 0x688155;
+  moss.userData.pigment = 0x416927;
   for (let i=0;i<5;i++) {
     const t=i/4;
     const tuft=part(moss, bank.rivet, material, t*1.52-0.76, 0.13+0.08*Math.sin(i*2.7),
       0.23+0.12*Math.cos(i*4.1), 0.17,0.17+i%2*0.08,0.26);
-    tuft.userData.pigment = i%2 ? 0x93a45e : 0x596f48;
+    tuft.userData.pigment = i%2 ? 0x9ca74c : 0x62803c;
   }
 }
 
@@ -1175,16 +1169,16 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const primaryMat = createBotwToonMaterial({
     ancientStone: true,
     climaxRimBoost: 0.46,
-    color: '#465b4d',
+    color: '#514031',
     shadowTint:'#33425b', shadowTintStrength:0.23,
-    rimColor: '#d9f4ff',
+    rimColor: '#e1a55a',
     rimStrength: 0.48,
     rimPower: 2.3,
   });
   const secondaryMat = createBotwToonMaterial({
     ancientStone: true,
     climaxRimBoost: 0.32,
-    color: '#ab8052',
+    color: '#84613f',
     rimColor: '#fff2be',
     rimStrength: 0.52,
     rimPower: 2.1,
@@ -1217,7 +1211,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
     foot.userData.pigment = i % 2 ? 0x85805d : 0x73775c;
   }
 
-  const amberMat = createBotwToonMaterial({color:'#e99a43',emissive:'#ff791c',emissiveIntensity:4.7});
+  const amberMat = createBotwToonMaterial({color:'#e99a43',emissive:'#ff861e',emissiveIntensity:5.8});
   for (let i=0;i<7;i++) {
     const a=2*Math.PI*i/7 + 0.21;
     const panel=new THREE.Group();
@@ -1227,7 +1221,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
     part(panel,bank.scroll,primaryMat,0,0,0,0.82,0.82,0.85).userData.tint=0x94a2a3;
     part(panel,bank.scroll,secondaryMat,0,0,0.028,0.72,0.72,0.82);
     part(panel,bank.scroll,amberMat,0.010,0,0.051,0.57,0.55,0.32);
-    if (i%3!==1) mossLedge(panel,bank,primaryMat,0.03,0.21,0.028,0.34,0.31,0.12*i);
+    if (i%3!==1) mossLedge(panel,bank,primaryMat,0.03,0.21,0.078,0.46,0.48,0.12*i);
   }
 
   // Glowing ancient circuit band around chassis
@@ -1239,6 +1233,17 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
     const seam = part(bell, bank.circuit, amberMat, Math.sin(yaw) * 0.72, 0.64,
       Math.cos(yaw) * 0.72, 0.56, 0.44, 0.36);
     seam.rotation.set(-0.48, yaw, 0, 'YXZ');
+  }
+
+  // Overhanging bronze reliefs and moss break the bell's circular shoulder line.
+  for (let i = 0; i < 6; i++) {
+    const yaw = i * Math.PI / 3 + 0.20;
+    const plate = part(bell, bank.shield, secondaryMat, Math.sin(yaw) * 0.66,
+      0.70, Math.cos(yaw) * 0.66, 1.13, 0.78, 0.88);
+    plate.rotation.set(-0.65, yaw, 0.12, 'YXZ');
+    part(plate, bank.scroll, primaryMat, 0, 0.02, 0.08, 0.76, 0.85, 1);
+    part(plate, bank.scroll, amberMat, 0, 0.02, 0.095, 0.63, 0.71, 0.52);
+    if (i % 2 === 0) mossLedge(plate, bank, primaryMat, -0.07, 0.24, 0.13, 0.41, 0.41, 0.16);
   }
 
   // Rotating Turret Head with Glowing Targeting Eye
@@ -1258,7 +1263,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const eyeShutter = new THREE.Group();
   eyeShutter.position.set(0, 0.20, 0.49);
   headPivot.add(eyeShutter);
-  const lensMat = createBotwToonMaterial({ color: '#c4ffff', emissive: '#68eeff', emissiveIntensity: 3.6 });
+  const lensMat = createBotwToonMaterial({ color: '#c4ffff', emissive: '#acffff', emissiveIntensity: 5.2 });
   part(eyeShutter, bank.stalkerEyeLensGeo, lensMat, 0, 0, 0, 1.24, 1.24, 1.12);
   const turretIris = part(eyeShutter, bank.stalkerEyeRimGeo, primaryMat, 0, 0, 0.10, 0.48, 0.48, 0.45);
   turretIris.userData.tint = 0x80919c;
@@ -1291,7 +1296,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
     const femurPivot = new THREE.Group();
     femurPivot.rotation.z = 0.36;
     const femurMesh = new THREE.Mesh(bank.stalkerFemurGeo, secondaryMat);
-    femurMesh.userData.pigment = 0xcfc6b2;
+    femurMesh.userData.pigment = 0xc6ab85;
     femurMesh.castShadow = true;
     const hipJoint = new THREE.Mesh(bank.stalkerJointGeo, glowMat);
     femurPivot.add(hipJoint, femurMesh);
@@ -1306,9 +1311,15 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
     kneeJoint.scale.setScalar(1.65);
     kneeJoint.userData.pigment = 0x322e2b;
     const tibiaMesh = new THREE.Mesh(bank.stalkerTibiaGeo, primaryMat);
-    tibiaMesh.userData.pigment = i % 2 ? 0xb5b39a : 0xc3b99e;
+    tibiaMesh.userData.pigment = i % 2 ? 0xab8b65 : 0xc5ac88;
     tibiaMesh.castShadow = true;
     tibiaPivot.add(kneeJoint, tibiaMesh);
+    // Blackened couplings between the telescopic greaves, visible at gameplay scale.
+    for (let segment = 1; segment < 7; segment++) {
+      const t = segment / 7;
+      const r = THREE.MathUtils.lerp(0.18, 0.068, t);
+      part(tibiaPivot, bank.cuff, secondaryMat, 0, -t * 1.05, 0, r, 0.34, r).userData.pigment = 0x3f352b;
+    }
     part(tibiaPivot, bank.cuff, secondaryMat, 0, -0.32, 0, 0.121, 0.35, 0.121);
     part(tibiaPivot, bank.cuff, secondaryMat, 0, -0.61, 0, 0.087, 0.28, 0.087);
     part(tibiaPivot,bank.cuff,glowMat,0,-0.14,0,0.137,0.37,0.137);
@@ -1357,7 +1368,7 @@ function buildStalkerRig(bank: EnemyGeometryBank): EnemyRigInstance {
       lensMat,
       (bell.children[0] as THREE.Mesh).material as THREE.Material,
     ],
-    basePrimaryHex: 0x465b4d,
+    basePrimaryHex: 0x514031,
     elitePrimaryHex: 0x594a6e,
     lastFlash: -1,
     lastElite: false,
@@ -1373,7 +1384,7 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const primaryMat = createBotwToonMaterial({
     ancientStone: true,
     climaxRimBoost: 1.02,
-    color: '#486269',
+    color: '#35484c',
     rimColor: '#ffad7a',
     rimStrength: 0.58,
     rimPower: 2.1,
@@ -1381,7 +1392,7 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const secondaryMat = createBotwToonMaterial({
     ancientStone: true,
     climaxRimBoost: 0.85,
-    color: '#b1885e',
+    color: '#81664d',
     rimColor: '#fff2be',
     rimStrength: 0.56,
     rimPower: 2.0,
@@ -1392,12 +1403,12 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
     emissiveIntensity: 2.4,
   });
 
-  const emberMat = createBotwToonMaterial({color:'#ff823b',emissive:'#ff561a',emissiveIntensity:4.9});
+  const emberMat = createBotwToonMaterial({color:'#ff823b',emissive:'#ff4d18',emissiveIntensity:3.2});
   part(bodyPivot, bank.wardenPelvisGeo, primaryMat, 0, 0.06, 0);
   part(bodyPivot, bank.cuff, secondaryMat, 0, 0.24, 0, 0.57, 0.69, 0.55);
   const chest = part(bodyPivot, bank.wardenChestGeo, primaryMat, 0, 1.01, 0);
-  const outline = createOutlineMesh(bank.wardenChestGeo, 0.044, '#ff634f');
-  (outline.material as THREE.MeshBasicMaterial).color.multiplyScalar(2.4);
+  const outline = createOutlineMesh(bank.wardenChestGeo, 0.025, '#4f3034');
+  (outline.material as THREE.MeshBasicMaterial).color.multiplyScalar(0.65);
   chest.add(outline);
   function ink(mesh: THREE.Mesh) {
     const hull = new THREE.Mesh(mesh.geometry, outline.material);
@@ -1442,10 +1453,13 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   const socket = part(bodyPivot, bank.cuff, primaryMat, 0, 1.12, 0.68, 0.47, 0.72, 0.47);
   socket.rotation.x = Math.PI / 2 - 0.17;
   socket.userData.tint = 0x597c81;
-  const coreMesh = part(bodyPivot, bank.wardenCoreGeo, emberMat, 0, 1.12, 0.75);
+  const coreMesh = part(bodyPivot, bank.wardenCoreGeo, emberMat, 0, 1.12, 0.75, 0.50, 0.64, 0.54);
   const coreRing = part(bodyPivot, bank.wardenCoreRingGeo, secondaryMat, 0, 1.13, 0.81);
-  part(bodyPivot, bank.wardenCoreRingGeo, glowMat, 0, 1.13, 0.82, 0.73, 0.73, 0.46);
-  part(coreMesh,bank.wardenCoreGeo,emberMat,0,0,0,0.79,1.38,1.05);
+  part(bodyPivot, bank.wardenCoreRingGeo, glowMat, 0, 1.13, 0.82, 0.58, 0.58, 0.28);
+  // Dark grille ribs interrupt the furnace and expose three narrow slits.
+  for (const x of [-0.09, 0, 0.09]) {
+    part(bodyPivot, bank.rib, secondaryMat, x, 1.12, 0.87, 0.30, 0.40, 0.45);
+  }
   for (let i = 0; i < 3; i++) {
     const a = i * Math.PI * 2 / 3;
     part(coreRing, bank.shield, secondaryMat, Math.sin(a) * 0.38, Math.cos(a) * 0.38, 0.018, 0.39, 0.43, 0.48).rotation.z = -a;
@@ -1476,6 +1490,12 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
   headPivot.add(eyeShutter);
   part(eyeShutter, bank.stalkerEyeLensGeo, glowMat, 0, 0, 0, 1.48, 0.83, 0.60);
 
+  for (const side of [-1, 1]) {
+    const slit = part(eyeShutter, bank.stalkerEyeLensGeo, emberMat, side * 0.235, 0.032, 0,
+      1.03, 0.32, 0.38);
+    slit.rotation.z = side * 0.31;
+  }
+
   const iris = part(eyeShutter, bank.stalkerEyeRimGeo, primaryMat, 0, 0, 0.073, 0.43, 0.43, 0.38);
   iris.userData.tint = 0x627a7f;
 
@@ -1496,7 +1516,7 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
     const horn=part(mantle,bank.crest,secondaryMat,side*0.23,0.19,-0.04,
       0.90,side>0 ? 1.15 : 0.71,1.4);
     horn.rotation.y=side>0 ? 0.28 : Math.PI-0.42;
-    part(horn,bank.crest,emberMat,0.035,0.056,0.090,0.72,0.71,0.35);
+    part(horn,bank.crest,emberMat,0.035,0.056,0.090,0.45,0.62,0.25);
     mossLedge(mantle,bank,primaryMat,-side*0.10,0.27,0.16,0.36,side>0 ? 0.48 : 0.24,side*0.27);
     if (side>0) mossLedge(mantle,bank,primaryMat,0.11,0.22,-0.23,0.40,0.40,2.89);
     return mantle;
@@ -1515,9 +1535,9 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
     part(shoulder, bank.circuit, emberMat, side * 0.015, -0.38, 0.205, 0.92, 0.68, 0.66).rotation.z = side * 1.30;
     const fist = part(forearm, bank.wardenGauntletGeo, primaryMat, 0, -0.13, 0);
     ink(fist);
-    part(fist,bank.cuff,emberMat,0,-0.15,0,0.34,0.37,0.32);
+    part(fist,bank.cuff,emberMat,0,-0.15,0,0.31,0.16,0.30);
     part(fist, bank.shield, secondaryMat, 0, -0.22, 0.27, 0.87, 0.83, 0.6);
-    part(fist, bank.scroll, emberMat, 0, -0.18, 0.328, 0.54, 0.54, 0.50);
+    part(fist, bank.scroll, emberMat, 0, -0.18, 0.328, 0.42, 0.40, 0.42);
     for (let i = -1; i <= 1; i++) {
       part(fist, bank.shield, primaryMat, i * 0.19, -0.59, 0.24, 0.28, 0.54, 0.68);
       part(fist, bank.rivet, glowMat, i * 0.19, -0.51, 0.30, 0.053, 0.063, 0.043);
@@ -1570,7 +1590,7 @@ function buildWardenRig(bank: EnemyGeometryBank): EnemyRigInstance {
       emberMat,
       (chest.children[0] as THREE.Mesh).material as THREE.Material,
     ],
-    basePrimaryHex: 0x486269,
+    basePrimaryHex: 0x35484c,
     elitePrimaryHex: 0x586168,
     lastFlash: -1,
     lastElite: false,
@@ -1840,8 +1860,8 @@ export function animateEnemyRig(
           rig.glowMat.emissive.setHex(e.telegraphKind === 'slam' ? 0xff3b1f : 0xff9f1c);
           rig.glowMat.emissiveIntensity = 2.2 + tele * 1.8 + climax * 1.65;
         } else {
-          rig.glowMat.color.setHex(0x42f5e3);
-          rig.glowMat.emissive.setHex(0x22e3d0);
+          rig.glowMat.color.setHex(0xff673a);
+          rig.glowMat.emissive.setHex(0xff5726);
           rig.glowMat.emissiveIntensity = 2.1 + climax;
         }
       }

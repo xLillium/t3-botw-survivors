@@ -604,6 +604,10 @@ export class BotwWorld {
     this.placePerimeter();
   }
 
+  public getDepthPrepassExclusions(): THREE.Object3D[] {
+    return [this.grassMesh, this.silentPrincessMesh, this.buttercupMesh, this.poppyMesh];
+  }
+
   public setQuality(quality: 'high' | 'low'): void {
     this.lowQuality = quality === 'low';
     if (this.lowQuality) {
@@ -1763,20 +1767,8 @@ export class BotwWorld {
         .rotateX(Math.PI * .5).translate(x, y, .005), '#827957', '#c0ab82'));
     }
 
-    const leaves = this.trackMat(createBotwToonMaterial({ color: '#ffffff', soft: true, rimStrength: .075 }));
     const timberMat = this.trackMat(createBotwToonMaterial({ color: '#ffffff', rimStrength: .07 }));
-    timberMat.vertexColors = leaves.vertexColors = true;
-    const compile = leaves.onBeforeCompile.bind(leaves);
-    leaves.customProgramCacheKey = () => 'wildsong_leaf_sway_1';
-    leaves.onBeforeCompile = (shader, renderer) => {
-      compile(shader, renderer);
-      Object.assign(shader.uniforms, this.windUniforms);
-      shader.vertexShader = FOLIAGE_WIND + shader.vertexShader.replace(
-        '#include <begin_vertex>', `#include <begin_vertex>
-        vec3 anchor = instanceMatrix[3].xyz;
-        vec2 bend = foliageBreeze(anchor.xz, localGust(anchor));
-        transformed.xz += plantLocal(bend) * max(0.,position.y)*.18;`);
-    };
+    timberMat.vertexColors = true;
     const pool = (name: string, parts: THREE.BufferGeometry[], mat: THREE.Material, n: number) => {
       const mesh = new THREE.InstancedMesh(this.trackGeo(combine(parts)), mat, n);
       mesh.name = name;
@@ -1786,22 +1778,59 @@ export class BotwWorld {
       this.root.add(mesh);
       return mesh;
     };
-    const canopyMat = this.trackMat(createBotwToonMaterial({ color: '#ffffff', soft: true, rimStrength: .045 }));
-    canopyMat.vertexColors = true;
-    canopyMat.customProgramCacheKey = () => 'wildsong_painted_crown_1';
-    canopyMat.onBeforeCompile = (shader, renderer) => {
-      leaves.onBeforeCompile(shader, renderer);
-      shader.vertexShader = 'varying vec3 vLeafMass;\n' + shader.vertexShader.replace(
-        '#include <begin_vertex>', '#include <begin_vertex>\n vLeafMass = position;');
-      shader.fragmentShader = 'varying vec3 vLeafMass;\n' + shader.fragmentShader.replace(
-        '#include <color_fragment>', `#include <color_fragment>
-          vec3 q = vLeafMass;
-          float brushMark = sin(q.x*13. + sin(q.z*6.))*sin(q.z*11.+q.y*8.) + .42*cos(q.x*23.-q.y*18.);
-          float leafLight = smoothstep(.28,.92,brushMark);
-          diffuseColor.rgb *= .94 + .10*leafLight;
-          diffuseColor.rgb += vec3(.010,.012,.002)*leafLight;
-        `);
-    };
+    const leaves = this.trackMat(createBotwToonMaterial({ color: '#ffffff', soft: true, vertexColors: true, rimStrength: .075 }));
+    const canopyMat = this.trackMat(createBotwToonMaterial({ color: '#ffffff', soft: true, vertexColors: true, rimStrength: .045 }));
+    for (const material of [leaves, canopyMat]) {
+      const oak = material === canopyMat;
+      const compile = material.onBeforeCompile.bind(material);
+      material.customProgramCacheKey = () => oak ? 'wildsong_painted_crown_v2' : 'wildsong_leaf_sway_v2';
+      material.onBeforeCompile = (shader, renderer) => {
+        compile(shader, renderer);
+        Object.assign(shader.uniforms, this.meadowUniforms);
+        const varyings = `
+          varying vec3 vFoliageWorldPos;
+          varying float vFoliageCrest;
+          ${oak ? 'varying vec3 vLeafMass;' : ''}
+        `;
+        shader.vertexShader = MEADOW_SPRING_WIND_GLSL + varyings + shader.vertexShader.replace(
+          '#include <begin_vertex>', `#include <begin_vertex>
+          mat4 plantToWorld = modelMatrix * instanceMatrix;
+          vec3 anchor = plantToWorld[3].xyz;
+          float jitter = fract(dot(anchor.xz, vec2(0.137, 0.293)));
+          vec2 windSample = evalMeadowSpringWind(anchor.xz, jitter);
+          float flex = ${oak ? 'smoothstep(2.6, 6.9, position.y)' : 'smoothstep(0.03, 0.48, position.y)'};
+          float flutter = sin(uTime * 4.6 + position.x * 2.5 + position.z * 2.9 + jitter * 6.283)
+                        * (0.028 + 0.05 * windSample.y);
+          vec2 crosswind = vec2(-uWindDir.y, uWindDir.x);
+          vec2 bend = uWindDir * windSample.x + crosswind * flutter * flex * smoothstep(0.0, 0.32, uWindStrength);
+          bend *= flex * ${oak ? '0.72' : '0.20'};
+          // Project metres onto the rotated and scaled, orthogonal instance axes.
+          vec2 xAxis = plantToWorld[0].xz, zAxis = plantToWorld[2].xz;
+          transformed.xz += vec2(dot(bend, xAxis) / max(0.0001, dot(xAxis, xAxis)),
+                                 dot(bend, zAxis) / max(0.0001, dot(zAxis, zAxis)));
+          vFoliageWorldPos = (plantToWorld * vec4(transformed, 1.0)).xyz;
+          vFoliageCrest = windSample.y * flex;
+          ${oak ? 'vLeafMass = position;' : ''}`);
+        shader.fragmentShader = varyings + MEADOW_NOISE_GLSL + MEADOW_CLOUD_SHADOW_GLSL + `
+          uniform vec2 uWindScroll;
+          uniform float uCloudShadowStrength;
+        ` + shader.fragmentShader.replace('#include <opaque_fragment>', `
+          float cloudSun = uCloudShadowStrength > 0.001
+            ? mix(1.0, sampleBotwCloudSun(vFoliageWorldPos.xz, uWindScroll), uCloudShadowStrength)
+            : 1.0;
+          outgoingLight *= mix(vec3(0.66, 0.73, 0.84), vec3(1.0), cloudSun);
+          outgoingLight *= 1.0 + 0.045 * vFoliageCrest * cloudSun;
+          #include <opaque_fragment>`);
+        if (oak) {
+          shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+            vec3 q = vLeafMass;
+            float brushMark = sin(q.x*13. + sin(q.z*6.))*sin(q.z*11.+q.y*8.) + .42*cos(q.x*23.-q.y*18.);
+            float leafLight = smoothstep(.28,.92,brushMark);
+            diffuseColor.rgb *= .94 + .10*leafLight;
+            diffuseColor.rgb += vec3(.010,.012,.002)*leafLight;`);
+        }
+      };
+    }
     const trunks = pool('PerimeterOakTrunks', wood, timberMat, 24);
     const crowns = pool('PerimeterOakCrowns', foliage, canopyMat, 24);
     // Perimeter oaks sit outside the 23m player-centered shadow frustum; skip shadow pass to save GPU tris.

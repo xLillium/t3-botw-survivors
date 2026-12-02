@@ -73,7 +73,7 @@ const MUSIC_VOLUME = 0.5;
 const SFX_VOLUME = 0.85;
 const MASTER_VOLUME = 0.9;
 const LOOKAHEAD = 0.28;
-const WIND_MAX = 0.3;
+const WIND_MAX = 0.095;
 const HITSTOP_DUCK = 0.48;
 
 const AMBIENT_STEP = 60 / 72 / 2; // eighth notes @ 72 BPM
@@ -633,11 +633,11 @@ export class SoundEngine {
     const calm = this.windReduced || this.lowQuality;
     const strength = this.windStrength;
     const gust = this.windGust;
-    const bed = 0.3 + 0.3 * strength;
-    const swell = calm ? 0.08 * gust : gust * (0.35 + 0.25 * strength);
+    const bed = 0.22 + 0.2 * strength;
+    const swell = calm ? 0.08 * gust : gust * (0.42 + 0.22 * strength);
     const level = (bed + swell) * this.windPhaseScale * WIND_MAX;
-    const freq = calm ? 360 + 100 * strength : 320 + 160 * strength + 520 * gust;
-    if (Math.abs(level - this.lastWindLevel) < 0.0015 && Math.abs(freq - this.lastWindFreq) < 6) return;
+    const freq = calm ? 300 + 80 * strength : 260 + 110 * strength + 340 * gust;
+    if (Math.abs(level - this.lastWindLevel) < 0.0005 && Math.abs(freq - this.lastWindFreq) < 5) return;
     this.lastWindLevel = level;
     this.lastWindFreq = freq;
     const now = g.ctx.currentTime;

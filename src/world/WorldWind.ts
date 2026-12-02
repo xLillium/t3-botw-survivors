@@ -150,14 +150,9 @@ export class WorldWind implements WorldWindState {
       Math.sin(elapsed * 0.34 + this.driftPhaseA) * 0.14 +
       Math.sin(elapsed * 0.71 + this.driftPhaseB) * 0.06;
 
-    // Periodic gust waves every 8-15 seconds
-    if (!this.gustActive) {
-      this.nextGustTimer -= safeDt;
-      this.gustWaveIntensity = Math.max(0, this.gustWaveIntensity - safeDt * 1.8);
-      if (this.nextGustTimer <= 0) {
-        this.triggerGust(heroX, heroZ);
-      }
-    } else {
+    // Periodic gust waves starting every 8-15 seconds (timer ticks continuously)
+    this.nextGustTimer -= safeDt;
+    if (this.gustActive) {
       this.gustAge += safeDt;
       this.gustWaveFront += this.gustSpeed * safeDt;
       const fadeIn = Math.min(1, this.gustAge / 0.55);
@@ -168,6 +163,11 @@ export class WorldWind implements WorldWindState {
         this.gustActive = false;
         this.gustWaveIntensity = 0;
       }
+    } else {
+      this.gustWaveIntensity = Math.max(0, this.gustWaveIntensity - safeDt * 1.8);
+    }
+    if (this.nextGustTimer <= 0) {
+      this.triggerGust(heroX, heroZ);
     }
 
     this.heroGust = this.sampleGustAt(heroX, heroZ);

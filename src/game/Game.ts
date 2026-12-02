@@ -18,6 +18,7 @@ import { VfxSystem } from '../vfx/VfxSystem';
 import { BotwWorld } from '../world/BotwWorld';
 import { EnemyVisualPool } from '../world/EnemyVisualPool';
 import { PickupVisualPool } from '../world/PickupVisualPool';
+import { WorldWind, type WorldWindState } from '../world/WorldWind';
 
 export interface GameOptions {
   renderer?: THREE.WebGLRenderer;
@@ -52,6 +53,9 @@ declare global {
       setManualMode: (enabled: boolean) => void;
       getMeta?: () => MetaSnapshot;
       openModal?: (modal: 'shrine' | 'codex' | null) => void;
+      triggerWindGust?: () => void;
+      getWindState?: () => WorldWindState;
+      getHeartbeatPulse?: () => number;
     };
   }
 }
@@ -87,10 +91,12 @@ export class Game {
   private readonly tmpHeroFeet = new THREE.Vector3();
   private readonly tmpHeroHead = new THREE.Vector3();
   private readonly tmpOpticalPos = new THREE.Vector3();
+  private readonly tmpFootPos = new THREE.Vector3();
 
   private readonly engine = new GameplayEngine(0x57494c44);
   private readonly meta = new MetaStore();
   private runActive = false;
+  private readonly wind = new WorldWind(0x57494c44);
   private readonly world: BotwWorld;
   private readonly enemyPool: EnemyVisualPool;
   private readonly pickupPool: PickupVisualPool;
@@ -109,6 +115,12 @@ export class Game {
 
   private readonly moveVec = new THREE.Vector2();
   private readonly inputIntent: InputIntent = { moveX: 0, moveZ: 0, dashPressed: false };
+  private readonly seenEliteIds = new Set<number>();
+  private focusEliteId = -1;
+  private focusEliteTimer = 0;
+  private wasDashing = false;
+  private lowHealthIntensity = 0;
+  private lastVisualEventsRef: WorldSnapshot['events'] | null = null;
 
   private frame = 0;
   private wallElapsed = 0;
@@ -144,11 +156,17 @@ export class Game {
 
     // Build sunlit BotW plateau world, pooled enemies, pickups, VFX, and Hero Aelion
     this.world = new BotwWorld(this.scene);
+    this.world.setSeed(this.activeSeed);
     this.world.setQuality(this.effectiveWorldQuality());
     this.enemyPool = new EnemyVisualPool(this.scene);
+    this.enemyPool.setLowQuality(this.qualityLevel === 'low');
     this.pickupPool = new PickupVisualPool(this.scene);
+    this.pickupPool.setQuality(this.qualityLevel);
     this.vfx = new VfxSystem(this.scene, this.depthUniforms);
     this.vfx.setSeed(this.activeSeed);
+    this.vfx.setQuality(this.qualityLevel);
+    this.sound.setSeed(this.activeSeed);
+    this.sound.setLowQuality(this.qualityLevel === 'low');
     this.vfx.setOpticalCallback((kind, worldX, worldZ, strength, angle) => {
       if (this.reducedMotion) return;
       if (kind === 'crit') {
@@ -209,6 +227,7 @@ export class Game {
     });
 
     this.heroAnimator = new AelionAnimator(this.heroRig);
+    this.heroAnimator.setSeed(this.activeSeed);
     this.vfx.setHeroSockets(
       {
         handL: this.heroRig.bones.handL,
@@ -347,6 +366,31 @@ export class Game {
     }
   }
 
+  private resetPresentationState(reseed = false): void {
+    if (reseed) {
+      this.wind.setSeed(this.activeSeed);
+      this.world.setSeed(this.activeSeed);
+      this.sound.setSeed(this.activeSeed);
+      this.vfx.setSeed(this.activeSeed);
+      this.heroAnimator.setSeed(this.activeSeed);
+    } else {
+      this.wind.reset();
+      this.world.reset();
+    }
+    this.wind.setReducedMotion(this.reducedMotion);
+    this.enemyPool.reset();
+    this.pickupPool.reset();
+    this.vfx.reset();
+    this.postPipeline.reset();
+    this.heroAnimator.reset();
+    this.seenEliteIds.clear();
+    this.focusEliteId = -1;
+    this.focusEliteTimer = 0;
+    this.wasDashing = false;
+    this.lowHealthIntensity = 0;
+    this.lastVisualEventsRef = null;
+  }
+
   private startNewRun(): void {
     this.input.clearInputs();
     this.ui.openModal(null);
@@ -360,12 +404,8 @@ export class Game {
     this.runActive = this.explicitSeed === null;
     if (this.runActive) this.meta.beginRun();
     this.engine.reset(this.activeSeed);
-    this.sound.setSeed(this.activeSeed);
-    this.vfx.setSeed(this.activeSeed);
     this.engine.startRun();
-    this.vfx.reset();
-    this.postPipeline.reset();
-    this.heroAnimator.reset();
+    this.resetPresentationState(true);
     this.snapshot = this.engine.getSnapshot();
     this.processMetaProgress(this.snapshot);
     this.world.syncObstacles(this.snapshot.obstacles);
@@ -406,30 +446,125 @@ export class Game {
     this.processMetaProgress(this.snapshot);
     this.syncVisuals(delta, this.snapshot);
     this.sound.processEvents(this.snapshot.events);
+    this.sound.setWind(
+      THREE.MathUtils.clamp(this.wind.baseStrength, 0, 1),
+      this.wind.heroGust,
+      this.reducedMotion,
+    );
     this.sound.update(delta, this.snapshot);
+    this.postPipeline.setLowHealth(this.lowHealthIntensity, this.sound.getHeartbeatPulse());
     this.ui.update(this.snapshot);
+  }
+
+  private updateThreatGlance(dt: number, snap: WorldSnapshot): void {
+    const p = snap.player;
+    if (snap.phase !== 'playing') {
+      this.motion.threatBearing = null;
+      this.motion.threatUrgency = 0;
+      this.focusEliteTimer = 0;
+      return;
+    }
+
+    const enemies = snap.enemies;
+    let nearestDistSq = 15 * 15;
+    let nearestX = 0;
+    let nearestZ = 0;
+    let foundNearest = false;
+    let focusedX = 0;
+    let focusedZ = 0;
+    let foundFocused = false;
+
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      const dx = e.x - p.x;
+      const dz = e.z - p.z;
+      const distSq = dx * dx + dz * dz;
+      if (e.isElite && !this.seenEliteIds.has(e.id)) {
+        this.seenEliteIds.add(e.id);
+        if (distSq <= 24 * 24) {
+          this.focusEliteId = e.id;
+          this.focusEliteTimer = 1.85;
+        }
+      }
+      if (this.focusEliteTimer > 0 && e.id === this.focusEliteId && distSq <= 24 * 24) {
+        focusedX = dx;
+        focusedZ = dz;
+        foundFocused = true;
+      }
+      if (distSq < nearestDistSq) {
+        nearestDistSq = distSq;
+        nearestX = dx;
+        nearestZ = dz;
+        foundNearest = true;
+      }
+    }
+
+    if (this.focusEliteTimer > 0) {
+      this.focusEliteTimer = Math.max(0, this.focusEliteTimer - dt);
+      if (!foundFocused) this.focusEliteTimer = 0;
+    }
+
+    if (foundFocused && this.focusEliteTimer > 0) {
+      this.motion.threatBearing = Math.atan2(focusedX, focusedZ);
+      this.motion.threatUrgency = 1;
+    } else if (foundNearest) {
+      this.motion.threatBearing = Math.atan2(nearestX, nearestZ);
+      this.motion.threatUrgency = THREE.MathUtils.clamp(1 - Math.sqrt(nearestDistSq) / 15, 0.25, 0.85);
+    } else {
+      this.motion.threatBearing = null;
+      this.motion.threatUrgency = 0;
+    }
   }
 
   private syncVisuals(dt: number, snap: WorldSnapshot): void {
     const animDt = this.reducedMotion ? 0 : dt;
     const animElapsed = this.reducedMotion ? 0 : this.wallElapsed;
+    const p = snap.player;
 
-    // Trigger hero level-up flourish on level_up / evolution events!
-    for (const ev of snap.events) {
-      if (ev.type === 'level_up' || ev.type === 'evolution_unlocked') {
-        this.heroAnimator.triggerLevelUp();
+    // Single world wind updated once per frame and shared by world, hero, VFX, and audio
+    this.wind.update(dt, animElapsed, p.x, p.z);
+    this.vfx.setWind(this.wind.dirX, this.wind.dirZ, this.wind.strength);
+
+    // Deduplicate snapshot events so warmup/static re-renders never double-fire transient flashes
+    const isFreshEvents = snap.events.length > 0 && snap.events !== this.lastVisualEventsRef;
+    if (isFreshEvents) {
+      this.lastVisualEventsRef = snap.events;
+      const maxHp = Math.max(1, p.maxHp);
+      for (let i = 0; i < snap.events.length; i++) {
+        const ev = snap.events[i];
+        if (ev.type === 'level_up') {
+          this.heroAnimator.triggerLevelUp();
+          this.postPipeline.triggerScreenFlash('levelup');
+        } else if (ev.type === 'evolution_unlocked') {
+          this.heroAnimator.triggerLevelUp();
+          this.postPipeline.triggerScreenFlash('evolution');
+        } else if (ev.type === 'boss_spawned') {
+          this.postPipeline.triggerScreenFlash('boss_spawn');
+        } else if (ev.type === 'player_hurt' && ev.hpRemaining > 0 && ev.hpRemaining / maxHp <= 0.28) {
+          this.postPipeline.triggerScreenFlash('near_death');
+        }
       }
     }
 
     // Position & orient Aelion cleanly on the rolling terrain
-    const p = snap.player;
     const groundY = getTerrainHeight(p.x, p.z);
     this.heroRig.root.position.set(p.x, groundY, p.z);
     const turnAlpha = 1 - Math.exp(-16 * Math.max(0.001, dt));
     this.smoothFacing = shortestAngleLerp(this.smoothFacing, p.facingAngle, turnAlpha);
     this.heroRig.root.rotation.y = this.smoothFacing;
 
+    // Dash start/end dust burst + ground skid streak
+    const isPlayingDash = snap.phase === 'playing' && p.isDashing;
+    if (isPlayingDash && !this.wasDashing) {
+      this.vfx.spawnDashBurst(p.x, p.z, this.smoothFacing, 'start');
+    } else if (!isPlayingDash && this.wasDashing && snap.phase === 'playing') {
+      this.vfx.spawnDashBurst(p.x, p.z, this.smoothFacing, 'end');
+    }
+    this.wasDashing = isPlayingDash;
+
     // Update Aelion's articulated skeleton, secondary cloth/ponytail/compass springs & blade trail
+    this.updateThreatGlance(dt, snap);
     const motion = this.motion;
     motion.speed = snap.phase === 'title' ? 0 : p.speed;
     motion.facingAngle = this.smoothFacing;
@@ -440,18 +575,46 @@ export class Game {
     motion.attackSequence = p.attackSequence;
     motion.attackKind = p.attackKind;
     motion.reducedMotion = this.reducedMotion;
+    motion.windDirX = this.wind.dirX;
+    motion.windDirZ = this.wind.dirZ;
+    motion.windStrength = this.wind.strength;
+    motion.windGust = this.wind.heroGust;
+    motion.lowQuality = this.qualityLevel === 'low';
     this.heroAnimator.update(animDt || 1 / 60, animElapsed, motion);
     this.heroRig.root.updateMatrixWorld(true);
+
+    // Emit footstep dust & subtle step audio right at the grounded foot bone position
+    const foot = this.heroAnimator.consumeFootstep();
+    if (foot && snap.phase === 'playing') {
+      const footBone = foot === 'left' ? this.heroRig.bones.footL : this.heroRig.bones.footR;
+      footBone.getWorldPosition(this.tmpFootPos);
+      const running = p.speed > 3.2;
+      this.vfx.spawnFootstepDust(this.tmpFootPos.x, this.tmpFootPos.z, foot, running);
+      if (!this.manualMode) {
+        this.sound.playFootstep(foot, running);
+      }
+    }
+
+    // Smooth low-health vignette + world desaturation synced to heartbeat
+    const hpRatio = p.hp / Math.max(1, p.maxHp);
+    const lowTarget =
+      snap.phase === 'playing' && p.hp > 0 && hpRatio <= 0.25
+        ? THREE.MathUtils.clamp(0.48 + ((0.25 - hpRatio) / 0.16) * 0.52, 0.48, 1)
+        : 0;
+    const lhRate = lowTarget > this.lowHealthIntensity ? 6.0 : 3.2;
+    this.lowHealthIntensity += (lowTarget - this.lowHealthIntensity) * (1 - Math.exp(-lhRate * Math.max(0.001, dt)));
+    if (this.lowHealthIntensity < 0.002 && lowTarget === 0) this.lowHealthIntensity = 0;
 
     const warmth = snap.sunWarmth;
     this.climax = snap.activeBoss?.kind === 'warden' ? 1 : THREE.MathUtils.smoothstep(warmth, 0.6, 1);
     setGlobalClimaxRim(this.climax);
     this.postPipeline.setPhase(warmth, this.climax);
+    this.postPipeline.setLowHealth(this.lowHealthIntensity, this.sound.getHeartbeatPulse());
     this.postPipeline.update(dt);
-    this.world.update(animDt, animElapsed, snap, this.reducedMotion);
-    this.enemyPool.update(animElapsed, snap.enemies, snap.events, this.climax);
-    this.pickupPool.update(animDt, animElapsed, snap.pickups);
-    // Advance VFX lifetimes with real dt even during reducedMotion so transient effects expire cleanly
+    // Pass real dt to world, enemies, pickups, and VFX so spring-back, wildlife, flinch, and pickup pops resolve cleanly
+    this.world.update(dt, animElapsed, snap, this.reducedMotion, this.wind);
+    this.enemyPool.update(animElapsed, snap.enemies, snap.events, this.climax, dt, this.reducedMotion);
+    this.pickupPool.update(dt, animElapsed, snap.pickups, snap.events, p.x, p.z, this.reducedMotion);
     this.vfx.update(dt, animElapsed, snap, this.reducedMotion, this.camera);
 
     this.cameraRig.update(
@@ -499,6 +662,10 @@ export class Game {
     this.qualityLevel = quality;
     this.maxDpr = this.computeMaxDpr();
     this.world.setQuality(this.effectiveWorldQuality());
+    this.enemyPool.setLowQuality(quality === 'low');
+    this.pickupPool.setQuality(quality);
+    this.vfx.setQuality(quality);
+    this.sound.setLowQuality(quality === 'low');
     this.postPipeline.dispose();
     resizeRenderer(this.renderer, this.camera, this.maxDpr);
     this.postPipeline = new PostPipeline(this.renderer, this.scene, this.camera, quality, this.depthUniforms);
@@ -506,6 +673,7 @@ export class Game {
     this.postPipeline.setBloomEnabled(this.bloomEnabled);
     this.postPipeline.setDepthPassEnabled(this.depthPassEnabled);
     this.postPipeline.setPhase(this.snapshot.sunWarmth, this.climax);
+    this.postPipeline.setLowHealth(this.lowHealthIntensity, this.sound.getHeartbeatPulse());
     this.postPipeline.setReducedMotion(this.reducedMotion);
     this.ui.setQuality(quality);
     try {
@@ -521,9 +689,7 @@ export class Game {
       this.runActive = false;
       this.ui.openModal(null);
       this.ui.setRunReward(null);
-      this.vfx.reset();
-      this.postPipeline.reset();
-      this.heroAnimator.reset();
+      this.resetPresentationState(false);
       this.snapshot = this.engine.forceTestState(state);
       this.world.syncObstacles(this.snapshot.obstacles);
       this.smoothFacing = this.snapshot.player.facingAngle;
@@ -542,9 +708,7 @@ export class Game {
       this.runActive = false;
       this.ui.openModal(null);
       this.ui.setRunReward(null);
-      this.vfx.reset();
-      this.postPipeline.reset();
-      this.heroAnimator.reset();
+      this.resetPresentationState(false);
       this.snapshot = this.engine.forceVfxShowcase(evolved);
       this.world.syncObstacles(this.snapshot.obstacles);
       this.smoothFacing = this.snapshot.player.facingAngle;
@@ -573,9 +737,7 @@ export class Game {
       this.runActive = false;
       this.ui.openModal(null);
       this.ui.setRunReward(null);
-      this.vfx.reset();
-      this.postPipeline.reset();
-      this.heroAnimator.reset();
+      this.resetPresentationState(false);
       this.snapshot = this.engine.forceWeaponTest(weaponId, level, evolved, options);
       this.world.syncObstacles(this.snapshot.obstacles);
       this.smoothFacing = this.snapshot.player.facingAngle;
@@ -626,6 +788,22 @@ export class Game {
       },
       getMeta: () => this.meta.getSnapshot(),
       openModal: (modal) => this.ui.openModal(modal),
+      triggerWindGust: () => this.wind.triggerGust(this.snapshot.player.x, this.snapshot.player.z),
+      getWindState: () => ({
+        dirX: this.wind.dirX,
+        dirZ: this.wind.dirZ,
+        angle: this.wind.angle,
+        baseStrength: this.wind.baseStrength,
+        heroGust: this.wind.heroGust,
+        strength: this.wind.strength,
+        gustWaveFront: this.wind.gustWaveFront,
+        gustWaveInvWidth: this.wind.gustWaveInvWidth,
+        gustWaveIntensity: this.wind.gustWaveIntensity,
+        scrollX: this.wind.scrollX,
+        scrollZ: this.wind.scrollZ,
+        reducedMotion: this.wind.reducedMotion,
+      }),
+      getHeartbeatPulse: () => this.sound.getHeartbeatPulse(),
       chooseUpgradeIndex: (index: number) => {
         const choice = this.snapshot.upgradeChoices[index];
         if (!choice) return false;
@@ -655,8 +833,7 @@ export class Game {
         this.runActive = false;
         this.syncMetaBonuses();
         this.engine.reset(this.activeSeed);
-        this.sound.setSeed(this.activeSeed);
-        this.vfx.setSeed(this.activeSeed);
+        this.resetPresentationState(true);
         this.snapshot = this.engine.getSnapshot();
         this.world.syncObstacles(this.snapshot.obstacles);
         this.publishDiagnostics();
@@ -690,6 +867,7 @@ export class Game {
       setReducedMotion: (enabled: boolean) => {
         this.reducedMotion = enabled;
         document.documentElement.dataset.wsReducedMotion = enabled ? 'true' : 'false';
+        this.wind.setReducedMotion(enabled);
         this.postPipeline.setReducedMotion(enabled);
         this.syncVisuals(1 / 60, this.snapshot);
         this.render();

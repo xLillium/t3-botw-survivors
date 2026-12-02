@@ -65,7 +65,9 @@ if (params.get('showcase') === 'hero') {
 window.addEventListener(
   'beforeunload',
   () => {
+    mountToken += 1;
     activeDispose?.();
+    activeDispose = null;
     sharedRenderer.dispose();
   },
   { once: true },

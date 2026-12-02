@@ -1,6 +1,6 @@
 const CACHE = 'wildsong-pwa-v1';
 const SHELL = './';
-const CORE = [SHELL, './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png',
+const CORE_ASSETS = ['./manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png',
   './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/apple-touch-icon.png'];
 
 function extractAssets(html) {
@@ -10,11 +10,15 @@ function extractAssets(html) {
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.addAll(CORE);
-    // The initial page loads before this worker controls it. Warm its Vite entry
-    // scripts, modulepreload vendor chunks, and styles so the first installed launch works offline.
-    const html = await (await cache.match(SHELL)).text();
-    await cache.addAll(extractAssets(html));
+    // Stage the new shell in memory first and only publish it to the cache after
+    // every static icon/manifest and code-split JS/CSS asset it references succeeds.
+    // This ensures a failed SW update never leaves an existing offline install pointing
+    // at uncached chunks from a partial deploy.
+    const shellResponse = await fetch(SHELL);
+    if (!shellResponse.ok) throw new Error('Shell prefetch failed: ' + shellResponse.status);
+    const assets = extractAssets(await shellResponse.clone().text());
+    await cache.addAll([...CORE_ASSETS, ...assets]);
+    await cache.put(SHELL, shellResponse);
     await self.skipWaiting();
   })());
 });

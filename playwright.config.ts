@@ -27,7 +27,8 @@ export default defineConfig({
     {
       command: 'npm run build && npm run preview',
       url: 'http://127.0.0.1:4188',
-      reuseExistingServer: !process.env.CI,
+      // Always rebuild & start a fresh preview server so pwa-preview never tests a stale dist/.
+      reuseExistingServer: false,
       timeout: 45_000,
     },
   ],

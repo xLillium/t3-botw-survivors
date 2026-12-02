@@ -84,7 +84,9 @@ export function sampleMeadowTone(x: number, z: number, y: number): number {
   const nMacro = valueNoise2D(x * 0.048 + 4.1, z * 0.048 - 2.3);
   const nMid = valueNoise2D(x * 0.115 - 7.5, z * 0.115 + 5.2);
   const elevGlow = Math.max(0, Math.min(1, (y + 0.5) * 0.34));
-  return Math.max(0, Math.min(1, nMacro * 0.56 + nMid * 0.24 + elevGlow * 0.20));
+  const groundFold = valueNoise2D(x * 0.29 - z * 0.07, z * 0.23 + 4.7);
+  const tone = nMacro * 0.40 + nMid * 0.23 + groundFold * 0.23 + elevGlow * 0.14;
+  return Math.max(0, Math.min(1, (tone - 0.46) * 1.48 + 0.49));
 }
 
 /**
@@ -96,6 +98,7 @@ export function sampleDirtPathMask(x: number, z: number): number {
   if (r < 9.2 || r > 50.0) return 0;
 
   const theta = Math.atan2(z, x);
+  const shoulder = (valueNoise2D(x * 0.73, z * 0.73) - 0.5) * 0.82;
   let best = 0;
 
   // 1. Three winding radial dirt trails radiating from the central plaza
@@ -104,7 +107,7 @@ export function sampleDirtPathMask(x: number, z: number): number {
     const trailTheta = meadowTrailAngle(dir, r);
     const dAngle = Math.atan2(Math.sin(theta - trailTheta), Math.cos(theta - trailTheta));
     const lateralDist = Math.abs(dAngle) * r;
-    const halfWidth = 1.92 + 0.30 * Math.sin(r * 0.45 + dir * 2.1);
+    const halfWidth = 1.84 + 0.35 * Math.sin(r * 0.45 + dir * 2.1) + shoulder;
     const mask = 1 - smoothstep(halfWidth * 0.44, halfWidth, lateralDist);
     if (mask > best) best = mask;
   }
@@ -113,7 +116,7 @@ export function sampleDirtPathMask(x: number, z: number): number {
   const ringR = 29.5 + Math.sin(theta * 3.0 + 0.65) * 3.2 + Math.cos(theta * 5.0 - 1.1) * 1.1;
   const distRing = Math.abs(r - ringR);
   const ringBreak = 0.62 + 0.38 * valueNoise2D(x * 0.11 + 1.9, z * 0.11 - 3.4);
-  const ringMask = 0.78 * ringBreak * (1 - smoothstep(0.65, 1.65, distRing));
+  const ringMask = 0.78 * ringBreak * (1 - smoothstep(0.42, 1.74 + shoulder, distRing));
   if (ringMask > best) best = ringMask;
 
   const fadeIn = smoothstep(9.5, 12.2, r);
@@ -237,26 +240,30 @@ export const MEADOW_NOISE_GLSL = /* glsl */ `
     return s;
   }
 
-  // Soft Voronoi pebble/gravel clasts for dirt trails (NaN-safe)
+  // One broken limestone fleck per cell with a sunward lip and a cool soil
+  // socket. Contained silhouettes let us sample just this cell at both scales.
+  float embeddedChip(vec2 p) {
+    p.x += fract(floor(p.y) * 0.618034);
+    vec2 cell = floor(p);
+    vec2 seed = botwHash22(cell);
+    vec2 q = fract(p) - (0.24 + seed * 0.52);
+    q.x += (seed.y - 0.5) * q.y;
+    q *= vec2(0.92, 1.35);
+    float edge = max(abs(q.x)*0.84 + abs(q.y)*0.40, abs(q.y) + abs(q.x)*0.20);
+    float r = 0.07 + 0.14*seed.x;
+    float stone = 1.0 - smoothstep(r * 0.69, r, edge);
+    float socket = 1.0 - smoothstep(r, r + 0.048, edge);
+    float lip = clamp(0.55 - (q.x + q.y)*4.0, 0.18, 1.0);
+    float exposed = smoothstep(0.35, 0.83, botwHash12(cell + 17.4));
+    return (2.1 * stone * lip - 0.74 * socket) * exposed;
+  }
+
   float sampleGravelClasts(vec2 p, float fade) {
     if (fade <= 0.005) return 0.0;
-    vec2 g = floor(p);
-    vec2 f = fract(p);
-    float md = 8.0;
-    float cellId = 0.0;
-    for (int y = -1; y <= 1; y++) {
-      for (int x = -1; x <= 1; x++) {
-        vec2 o = vec2(float(x), float(y));
-        vec2 r = o + botwHash22(g + o) - f;
-        float d = dot(r, r);
-        if (d < md) {
-          md = d;
-          cellId = botwHash12(g + o + vec2(13.7, 29.1));
-        }
-      }
-    }
-    float pebble = 1.0 - smoothstep(0.04, 0.24, md);
-    return pebble * (cellId - 0.45) * 1.45 * fade;
+    float damp = botwVNoise(p * vec2(0.66, 0.41) + vec2(5.1, 0.3));
+    float aggregate = embeddedChip(p * 2.7) + embeddedChip(p * 6.1 + 8.3) * 0.48;
+    float silt = botwVNoise(p * vec2(2.6, 4.1) + damp);
+    return (aggregate * (0.5 + damp) + 2.8 * (damp - 0.56) + 0.75 * (silt - 0.51)) * fade;
   }
 `;
 
@@ -287,11 +294,11 @@ export const MEADOW_SPRING_WIND_GLSL = /* glsl */ `
   uniform vec2 uWindDir;
   uniform vec4 uGustWave;
 
-  float windSpringHarmonic(float phase, float n) {
+  float windSpringHarmonic(vec2 phasor, float n) {
     float ratio = n / 3.35;
     float rp = 1.0 - ratio * ratio;
     float loss = 0.48 * ratio;
-    return (rp * cos(n * phase) + loss * sin(n * phase)) / (rp * rp + loss * loss);
+    return (rp * phasor.x + loss * phasor.y) / (rp * rp + loss * loss);
   }
 
   float sampleTravelGust(vec2 worldXZ) {
@@ -307,12 +314,16 @@ export const MEADOW_SPRING_WIND_GLSL = /* glsl */ `
     float cycles = mod(uTime, 3.0 * period) / period - dot(worldXZ, uWindDir) * 0.038;
     float env = 0.84 + 0.16 * cos(2.0943951 * cycles);
     float ph = 6.2831853 * fract(cycles - 0.036 * (phaseJitter - 0.5));
+    vec2 h1 = vec2(cos(ph), sin(ph));
+    vec2 h2 = vec2(2.0*h1.x*h1.x-1.0, 2.0*h1.x*h1.y);
+    vec2 h3 = 2.0*h1.x*h2 - h1;
+    vec2 h4 = 2.0*h1.x*h3 - h2;
     float bend = (35.0
-      - 56.0 * windSpringHarmonic(ph, 1.0)
-      + 28.0 * windSpringHarmonic(ph, 2.0)
-      - 8.0 * windSpringHarmonic(ph, 3.0)
-      + windSpringHarmonic(ph, 4.0)) / 128.0;
-    float gustPeak = 0.5 - 0.5 * cos(ph);
+      - 56.0 * windSpringHarmonic(h1, 1.0)
+      + 28.0 * windSpringHarmonic(h2, 2.0)
+      - 8.0 * windSpringHarmonic(h3, 3.0)
+      + windSpringHarmonic(h4, 4.0)) / 128.0;
+    float gustPeak = 0.5 - 0.5 * h1.x;
     gustPeak *= gustPeak;
     float travelGust = sampleTravelGust(worldXZ);
     float strengthScale = mix(0.32, 1.08, clamp(strength, 0.0, 1.25));

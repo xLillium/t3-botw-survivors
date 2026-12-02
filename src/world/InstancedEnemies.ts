@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import type { EnemySnapshot } from '../types/contracts';
-import { createBotwToonMaterial, type BotwToonOptions } from '../utils/toonMaterial';
+import type { BotwToonOptions } from '../utils/toonMaterial';
 import { createEnemyRig, enemyNoise, type EnemyGeometryBank, type EnemyRigInstance, type HitPose } from './EnemyRigs';
+
+import { createEnemyToonMaterial } from './toonMaterial';
 
 export type SwarmKind = 'chuchu' | 'boko' | 'keese' | 'lizal';
 export const SWARM_CAPACITY = 220;
@@ -300,7 +302,7 @@ export class InstancedEnemies {
       geometry.setAttribute('gait', this.gait);
       geometry.setAttribute('impactState', this.impact);
       geometry.setAttribute('aFlinch', this.flinch);
-      const material = createBotwToonMaterial({
+      const material = createEnemyToonMaterial({
         color: 0xffffff,
         soft: surface === dome,
         jellyGlaze: surface === dome,
@@ -347,27 +349,17 @@ export class InstancedEnemies {
             else {
               vec3 radiance = vEmission.rgb;
               float malice = smoothstep(0.35, 0.66, uClimax);
-              if (vSurface.y > 1.5) radiance = mix(radiance, vec3(1.0, 0.018, 0.13) * max(radiance.r,max(radiance.g,radiance.b)), malice);
-              // Keep three distinct value planes on skin and scales at swarm distance.
-              #if !defined(CHUCHU)
-                float sunPlane = dot(normal, normalize(mat3(viewMatrix) * vec3(-0.49, 0.80, 0.34)));
-                vec3 band = mix(vec3(0.72, 0.81, 0.93), vec3(1.10, 1.02, 0.90),
-                                smoothstep(0.20, 0.30, sunPlane));
-                outgoingLight *= band;
-              #endif
+              if (vSurface.y > 1.5) radiance = mix(radiance, vec3(1.0, 0.008, 0.18) * max(radiance.r,max(radiance.g,radiance.b)), malice);
               #ifdef JELLY_GLAZE
                 float belly = 1.0 - smoothstep(0.09, 0.53, vHit.z);
-                outgoingLight *= mix(vec3(1.0), vec3(0.16, 0.33, 0.57), belly);
-                float meniscus = pow(1.0 - ndv, 2.2);
-                outgoingLight += vec3(0.02, 0.29, 0.34) * meniscus * (1.0 - malice);
-                vec3 lightDir = normalize(mat3(viewMatrix) * vec3(-0.49, 0.80, 0.34));
-                float glint = smoothstep(0.969, 0.991, dot(normal, normalize(lightDir + botwViewDir + vec3(1e-5))));
-                outgoingLight += vec3(0.47, 0.77, 0.81) * glint;
-                diffuseColor.a = clamp(diffuseColor.a - 0.04 + 0.20 * meniscus + 0.08 * belly, 0.25, 0.94);
+                float meniscus = pow(max(0.0001,1.0 - ndv), 1.6);
+                outgoingLight *= mix(vec3(1.0), vec3(0.11,0.39,0.47), 0.65*belly+0.35*meniscus);
+                float sheen = dot(normal, normalize(sun + botwViewDir + vec3(1e-5)));
+                outgoingLight += vec3(0.018,0.18,0.20) * smoothstep(0.70,0.97,sheen);
+                outgoingLight += vec3(0.006,0.12,0.14) * meniscus * (1.0-malice);
+                diffuseColor.a = clamp(diffuseColor.a - 0.04 + 0.36*meniscus + 0.18*belly,0.28,0.87);
               #endif
-              float contour = (1.0 - smoothstep(0.13, 0.38, ndv)) * malice;
-              outgoingLight += vec3(1.75, 0.10, 0.095) * contour;
-              outgoingLight += radiance * (vEmission.w + (vSurface.y > 1.5 ? 7.2 * malice : 0.0));
+              outgoingLight += radiance * (vEmission.w + (vSurface.y > 1.5 ? 9.0 * malice : 0.0));
             }
             float flash=vHit.x*vHit.x*vHit.x;
             outgoingLight+=mix(vec3(3.2),vec3(4.0,2.95,1.35),vHit.y)*flash;

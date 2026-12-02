@@ -157,6 +157,7 @@ const RS_HALO = 3;
 // Smoke styles
 const SS_SPIRIT = 0;
 const SS_DARK = 1;
+const SS_FLAME = 2;
 
 // Per-frame colour constants (copied, never parsed, inside update())
 const C_SLASH_BODY = new THREE.Color('#35f0be');
@@ -652,7 +653,7 @@ class SmokeBatch {
       p.vz *= k;
       const s = THREE.MathUtils.lerp(p.s0, p.s1, 1 - Math.pow(1 - t, 2.2));
       _obj.position.set(p.x, p.y, p.z);
-      _obj.rotation.set(p.rx, p.ry + t * 0.8, 0);
+      _obj.rotation.set(p.style === SS_FLAME ? 0 : p.rx, p.ry + t * 0.8, 0);
       _obj.scale.setScalar(s);
       _obj.updateMatrix();
       this.mesh.setMatrixAt(n, _obj.matrix);
@@ -813,8 +814,10 @@ class RingBatch {
       rp[i4] = t;
       rp[i4 + 1] = r.intensity;
       rp[i4 + 2] = r.style;
-      const nearPlayer = r.follow || (r.x - px) ** 2 + (r.z - pz) ** 2 < 9;
-      rp[i4 + 3] = this.quietPlayerRings && nearPlayer ? r.alpha * (1 - smoothstep(0.08, 0.55, t)) * 0.70 : r.alpha;
+      // An expanding ring can cross the hero even when its centre is several metres away.
+      const reach = rad + 1.4;
+      const nearPlayer = r.follow || (r.x-px)**2 + (r.z-pz)**2 < reach*reach;
+      rp[i4 + 3] = this.quietPlayerRings && nearPlayer ? r.alpha * (1 - smoothstep(0.05, 0.38, t)) * 0.42 : r.alpha;
       rc[i3] = r.color.r;
       rc[i3 + 1] = r.color.g;
       rc[i3 + 2] = r.color.b;
@@ -1244,7 +1247,7 @@ class WeaponStrips {
         const a = this.orbs[i], b = this.orbs[(i + 1) % this.orbCount];
         const key = frame ^ Math.imul(this.orbIds[i], 733);
         const w = this.evolved ? 0.037 : this.orbLevel >= 4 ? 0.031 : 0.026;
-        this.arc(a, b, key, w, 2, (this.evolved ? 0.58 : 0.46) * (bossFight ? 0.55 : 1), reduced ? 0.02 : this.evolved ? 0.045 : 0.075);
+        this.arc(a, b, key, w * (bossFight ? 0.65 : 1), 2, (this.evolved ? 0.58 : 0.46) * (bossFight ? 0.32 : 1), reduced ? 0.02 : this.evolved ? 0.045 : 0.075);
         if (this.evolved && !bossFight) this.arc(a, b, ~key, 0.022, 3, 0.39, reduced ? 0.02 : 0.065);
       }
     }
@@ -1492,7 +1495,7 @@ export class VfxSystem {
     this.scene.add(this.root);
 
     // 1. Shared parametric geometries
-    this.slashGeo = this.trackGeo(createCrescentSlashGeometry(1.05, 0.39, Math.PI * 0.99, 0.25));
+    this.slashGeo = this.trackGeo(createCrescentSlashGeometry(1.05, 0.49, Math.PI * 0.99, 0.25));
     this.cycloneOuterGeo = this.trackGeo(createCycloneRibbonGeometry(0.55, 1.02, 0.65, 1.15, 0.095));
     this.cycloneInnerGeo = this.trackGeo(createCycloneRibbonGeometry(0.32, 0.78, 0.85, 0.85, 0.10));
     this.decalDiscGeo = this.trackGeo(createPolarCuppedRingGeometry(0.0, 1.0, 48, 4, 0.08));
@@ -2498,7 +2501,7 @@ export class VfxSystem {
       this.dummyObj.rotation.set(0.95 + Math.sin(animTime * 2.0 + pr.id) * 0.25, animTime * 2.5 + pr.id, 0.3);
       this.dummyObj.scale.setScalar(s * 0.66);
       this.dummyObj.updateMatrix();
-      this.pushRune(R_RING, 0, animTime * 0.2, fadeOut * (this.bossFight ? 0.26 : 1), C_ORB_RUNE, 1.15 + 0.9 * lv);
+      this.pushRune(R_RING, 0, animTime * 0.2, fadeOut * (this.bossFight ? 0.16 : 1), C_ORB_RUNE, 1.15 + 0.9 * lv);
 
       // Lv5 Seeker comet wake when darting fast at an elite/boss
       const speedSq = pr.vx * pr.vx + pr.vz * pr.vz;
@@ -2663,7 +2666,7 @@ export class VfxSystem {
 
     // Evolved Calamity Meteor leaves a raging swirling Ember Storm inside the crater!
     if (evo && cycloneSlot) {
-      cycloneSlot.outerRibbon.visible = true;
+      cycloneSlot.outerRibbon.visible = !this.bossFight;
       cycloneSlot.innerRibbon.visible = cycloneSlot.innerWallMesh.visible = !this.bossFight;
       cycloneSlot.wallMat.uniforms.uOpacity.value = 1;
       cycloneSlot.group.visible = true;
@@ -2766,6 +2769,22 @@ export class VfxSystem {
         charging = boss.id;
         this.lockedLaserX = x;
         this.lockedLaserZ = z;
+        const yaw = Math.atan2(x - boss.x, z - boss.z);
+        const eyeX = boss.x + 0.95 * Math.sin(yaw), eyeZ = boss.z + 0.95 * Math.cos(yaw);
+        // Refresh one existing light in place throughout lock-on. Its short decay
+        // also handles a cancelled charge or a Stalker killed during the wind-up.
+        const lamp = this.lightPool[this.compactViewport?.matches ? 0 : POOLED_POINT_LIGHTS - 1];
+        lamp.active = true;
+        lamp.age = 0;
+        lamp.duration = 0.16;
+        lamp.peakIntensity = 3.8 + 5.0*t;
+        lamp.light.position.set(eyeX, getTerrainHeight(boss.x, boss.z) + 2.70, eyeZ);
+        lamp.light.color.setHex(0x64efff);
+        if (this.emitTrail) {
+          const along = 0.05 + this.rng()*0.72;
+          const sx = eyeX + (x-eyeX)*along, sz = eyeZ + (z-eyeZ)*along;
+          this.spawnSparkBurst(sx, getTerrainHeight(sx,sz)+0.13, sz, 2, 1.4, 2.1, -6.4, 0.28, '#ffc363', 2.6);
+        }
       } else if (this.lockedLaserId === boss.id) {
         for (let j = 0; j < shots.length; j++) {
           const pr = shots[j];
@@ -2780,21 +2799,37 @@ export class VfxSystem {
           this.tmpDir.set(tx, y + 0.16, tz).sub(beam.position);
           const length = Math.max(0.001, this.tmpDir.length());
           beam.quaternion.setFromUnitVectors(this.upAxis, this.tmpDir.divideScalar(length));
-          beam.scale.set(0.40, length, 0.40);
+          beam.scale.set(0.57, length, 0.57);
           beam.material.uniforms.uEnergy.value = 1;
           this.beamLife = this.reducedMotion ? 0.20 : 0.32;
           beam.visible = true;
           this.spawnFlashLight(tx, y + 0.78, tz, '#ff8838', 7.6, 0.34);
-          this.spawnFlashLight(beam.position.x, beam.position.y + 0.15, beam.position.z, '#8ef8ff', 7.5, 0.30);
+          // The impact can land beyond the camera. Vent pressure from either side
+          // of the gun so discharge remains legible at the source as well.
+          this.spawnFlashLight(boss.x, beam.position.y - 0.65, boss.z, '#ff962e', 14.0, 0.54);
+          for (let side = -1; side <= 1; side += 2) {
+            const lateralX = side * Math.cos(yaw), lateralZ = -side * Math.sin(yaw);
+            const ex = boss.x + lateralX * 1.17, ez = boss.z + lateralZ * 1.17;
+            const ey = beam.position.y - 0.98;
+            for (let lobe = 0; lobe < (this.reducedMotion ? 1 : 3); lobe++) {
+              const offset = lobe * 0.28;
+              this.spawnGuardianFlame(ex + lateralX * offset, ey + offset, ez + lateralZ * offset,
+                lateralX * (3.4-lobe*0.4), 2.4+lobe, lateralZ * (3.4-lobe*0.4), lobe * 0.035);
+            }
+            this.smoke.spawn(ex,ey+0.20,ez,lateralX*2.7,3.8,lateralZ*2.7,
+              0.16,0.89,0.46,1.56,'#926548','#51423e','#29232c',SS_DARK,this.rng);
+          }
           this.glints.spawn(G_STAR, beam.position.x, beam.position.y, beam.position.z,
             1.25, 0.32, 0.24, C_LANCE_CYAN, 4.6);
           this.spawnLightPillar(tx, y, tz, 0.60, 2.15, 0.48, '#ff6b17', '#ffe8aa', false, 3.8);
           this.glints.spawn(G_STAR, tx, y + 0.48, tz, 1.8, 0.45, 0.17, C_BOMB_HOT, 2.1);
           this.spawnExplosionDome(tx, y, tz, 2.35, 0.49, '#fff7dc', '#ff661c', '#512937', 2.1);
-          this.spawnGroundDecal(tx, tz, 2.15, 3.0, false, '#251d25', '#ff8132', 1.25);
+          this.spawnGroundDecal(tx, tz, 2.55, 3.5, false, '#251d25', '#ff8132', 2.55);
           this.opticalCallback?.('heat_haze', tx, tz, 0.32);
           for (let k = 0; k < (this.reducedMotion ? 3 : 7); k++) {
             const a = k * 2.4 + pr.angle;
+            this.spawnGuardianFlame(tx+Math.cos(a)*0.68,y+0.42,tz+Math.sin(a)*0.68,
+              Math.cos(a)*2.7,3.1+(k%3)*0.9,Math.sin(a)*2.7,k*0.025);
             this.smoke.spawn(tx + Math.cos(a) * 0.42, y + 0.32, tz + Math.sin(a) * 0.42,
               Math.cos(a) * 1.6, 1.9 + (k % 3) * 0.6, Math.sin(a) * 1.6, 0.08 + k * 0.037, 1.12, 0.42, 1.55,
               '#ff9e43', '#634d4b', '#302836', SS_DARK, this.rng);
@@ -2806,6 +2841,13 @@ export class VfxSystem {
     }
     this.lockedLaserId = charging;
     this.volleyChargeId = volley;
+  }
+
+  private spawnGuardianFlame(x: number, y: number, z: number, vx: number, vy: number, vz: number, delay: number): void {
+    const flame = this.smoke.spawn(x, y, z, vx, vy, vz, delay, 0.53, 0.52, 1.45,
+      '#fff39c', '#ff9123', '#cb3e0c', SS_FLAME, this.rng);
+    flame.core.multiplyScalar(4.0);
+    flame.mid.multiplyScalar(2.2);
   }
 
   private renderEnemyStatusAuras(enemies: EnemySnapshot[], animTime: number, emit: boolean): void {
@@ -3117,7 +3159,7 @@ export class VfxSystem {
     const impact = Math.exp(-(dk * dk) / 0.02);
     const opacity = appear * fade;
     const intensity = (isTempest ? 1.55 : isSpin ? 1.65 : 1.75 + 0.4 * lv) * (1 + 0.45 * impact);
-    const fill = isFullCircle ? (this.bossFight ? 0.42 : 1.0) : 0.64 + 0.30 * lv;
+    const fill = isFullCircle ? (this.bossFight ? 0.28 : 1.0) : 0.64 + 0.30 * lv;
     const head = slot.sweepSign === 0 ? 0.5 : 0.5 + 0.3 * slot.sweepSign;
 
     slot.group.visible = fade > 0;
@@ -3129,16 +3171,16 @@ export class VfxSystem {
 
     const pm = slot.primaryMat.uniforms;
     pm.uTime.value = animTime + pr.id * 0.37;
-    pm.uOpacity.value = opacity * (this.bossFight && isFullCircle ? 0.46 : 1);
+    pm.uOpacity.value = opacity * (this.bossFight && (isFullCircle || level >= 3) ? 0.32 : 1);
     pm.uIntensity.value = intensity;
     pm.uFill.value = fill;
     pm.uHead.value = head;
-    pm.uSweepFocus.value = this.bossFight && isFullCircle ? 1 : 0;
+    pm.uSweepFocus.value = this.bossFight && (isFullCircle || level >= 3) ? 1 : 0;
     (pm.uBodyColor.value as THREE.Color).copy(isTempest ? C_TEMPEST_BODY : C_SLASH_BODY);
     (pm.uRimColor.value as THREE.Color).copy(isTempest ? C_TEMPEST_RIM : isSpin ? C_ORB_HALO : C_SLASH_RIM);
 
     const bm = slot.backingMat.uniforms;
-    bm.uOpacity.value = opacity * 0.85;
+    bm.uOpacity.value = opacity * (this.bossFight ? 0.15 : 0.85);
     bm.uFill.value = fill;
 
     // Level 3+: trailing echo arc; level 5: outer whisper arc
@@ -3225,11 +3267,11 @@ export class VfxSystem {
 
     const pm = slot.primaryMat.uniforms;
     pm.uTime.value = animTime * 1.6 + pr.id * 0.5;
-    pm.uOpacity.value = opacity * (this.bossFight ? 0.42 : 1);
+    pm.uOpacity.value = opacity * (this.bossFight ? 0.28 : 1);
     pm.uIntensity.value = evo ? 2.15 : 1.9;
     pm.uFill.value = evo ? 0.9 : 0.78;
     pm.uHead.value = 0.5;
-    pm.uSweepFocus.value = this.bossFight ? 0.82 : 0;
+    pm.uSweepFocus.value = this.bossFight ? 1 : 0;
     (pm.uBodyColor.value as THREE.Color).copy(evo ? C_TEMPEST_RIM : C_ORB_HALO);
     (pm.uRimColor.value as THREE.Color).copy(evo ? C_TEMPEST_BODY : C_SLASH_RIM);
 
@@ -3302,11 +3344,11 @@ export class VfxSystem {
 
     const pm = slot.primaryMat.uniforms;
     pm.uTime.value = animTime * 2.2 + pr.id;
-    pm.uOpacity.value = opacity * (this.bossFight ? 0.42 : 1);
+    pm.uOpacity.value = opacity * (this.bossFight ? 0.28 : 1);
     pm.uIntensity.value = evo ? 2.1 : 1.85;
     pm.uFill.value = 0.92;
     pm.uHead.value = 0.5;
-    pm.uSweepFocus.value = this.bossFight ? 0.82 : 0;
+    pm.uSweepFocus.value = this.bossFight ? 1 : 0;
     (pm.uBodyColor.value as THREE.Color).copy(evo ? C_TEMPEST_BODY : C_ORB_HALO);
     (pm.uRimColor.value as THREE.Color).copy(evo ? C_TEMPEST_RIM : C_SLASH_BODY);
 
@@ -3426,8 +3468,8 @@ export class VfxSystem {
     const evo = pr.evolved;
     const rad = Math.max(1.2, pr.radius);
 
-    slot.outerRibbon.visible = true;
-    slot.wallMat.uniforms.uOpacity.value = this.bossFight ? 0.44 * (1 - smoothstep(0.34, 0.84, t)) : 1;
+    slot.outerRibbon.visible = !this.bossFight;
+    slot.wallMat.uniforms.uOpacity.value = this.bossFight ? 0.23 * (1 - smoothstep(0.22, 0.62, t)) : 1;
     slot.group.visible = true;
     slot.group.position.set(pr.x, groundY + 0.04, pr.z);
     slot.group.scale.set(rad, 1, rad);
@@ -3530,8 +3572,8 @@ export class VfxSystem {
     emit: boolean,
   ): void {
     const rad = Math.max(2.4, pr.radius);
-    slot.outerRibbon.visible = true;
-    slot.wallMat.uniforms.uOpacity.value = this.bossFight ? 0.44 * (1 - smoothstep(0.34, 0.84, this.curLife)) : 1;
+    slot.outerRibbon.visible = !this.bossFight;
+    slot.wallMat.uniforms.uOpacity.value = this.bossFight ? 0.23 * (1 - smoothstep(0.22, 0.62, this.curLife)) : 1;
     slot.group.visible = true;
     slot.group.position.set(pr.x, groundY + 0.04, pr.z);
     slot.group.scale.set(rad, 1, rad);
@@ -3564,7 +3606,7 @@ export class VfxSystem {
     this.dummyObj.rotation.set(0, animTime * 0.85, 0);
     this.dummyObj.scale.setScalar(rad * 0.98);
     this.dummyObj.updateMatrix();
-    this.pushRune(R_RING, 0.5, animTime * 0.5, this.bossFight ? 0.33 : 0.65, C_PULSE_WALL_EVO, 1.45);
+    this.pushRune(R_RING, 0.5, animTime * 0.5, this.bossFight ? 0.14 : 0.65, C_PULSE_WALL_EVO, 1.45);
 
     if (emit && !this.curReduced) {
       for (let k = 0; k < 2; k++) {
@@ -3688,7 +3730,7 @@ export class VfxSystem {
         this.damageNumbers.spawn(ev.enemyId, ev.enemyKind, ev.x, ev.z, gy, ev.damage, ev.crit, reducedMotion);
         const hitCol = this.getWeaponSparkColor(ev.weaponId, ev.crit);
         const hitAngle = Math.atan2(ev.x - this.px, ev.z - this.pz);
-        const count = reducedMotion ? 3 : ev.crit ? 10 : 5;
+        const count = reducedMotion ? 3 : ev.crit ? 12 : 7;
         this.spawnSparkBurst(ev.x, y, ev.z, count, ev.crit ? 6.5 : 4.5, 3.2, -12.0, ev.crit ? 0.36 : 0.25, hitCol, ev.crit ? 3.8 : 2.8, 0, Math.PI * 0.5 - hitAngle);
         if (ev.crit) {
           if (ev.damage >= 20) this.opticalCallback?.('crit', ev.x, ev.z, Math.min(0.72, ev.damage / 90));
@@ -3703,7 +3745,7 @@ export class VfxSystem {
             this.glints.spawn(6, ev.x, y, ev.z, 1.95, 0.58, 0.13, C_LANCE_CYAN, 3.1).rot = 0.7 + hitAngle;
             if (!reducedMotion && ev.enemyKind !== 'keese') {
               this.smoke.spawn(ev.x, gy + 0.12, ev.z, Math.sin(hitAngle), 0.7, Math.cos(hitAngle), 0.03, 0.24,
-                0.14, 0.52, '#d4c997', '#af9368', '#75695a', SS_DARK, this.rng);
+                0.20, 0.66, '#d4c997', '#af9368', '#75695a', SS_DARK, this.rng);
               this.glints.spawn(G_LEAF, ev.x, gy + 0.18, ev.z, 0.23, 0.1, 0.24, C_SLASH_BODY, 0.8).vy = 1.5;
             }
             if (ev.crit && ev.damage >= 20) this.opticalCallback?.('tempest_slash', ev.x, ev.z, 0.48, hitAngle);
@@ -4543,7 +4585,10 @@ export class VfxSystem {
       rib.mesh.scale.setScalar(s);
       if (rib.spin !== 0) rib.mesh.rotation.y += rib.spin * dt;
       rib.mat.uniforms.uTime.value = animTime;
-      rib.mat.uniforms.uOpacity.value = Math.pow(Math.max(0.0001, 1.0 - p), 1.3);
+      const u = rib.mat.uniforms;
+      u.uOpacity.value = Math.pow(1.0 - p, 1.3) * (this.bossFight ? 0.34 : 1);
+      u.uHead.value = this.bossFight ? 0.40 + 0.25*p : -1;
+      u.uSweepFocus.value = this.bossFight ? 1 : 0;
     }
   }
 

@@ -372,7 +372,7 @@ function makeScabbard(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: Add
   return { position: socketPos, quaternion: socketQ };
 }
 
-function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMesh) {
+function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMesh, gameplay: boolean) {
   type Cut = [y: number, centerAngle: number, halfArc: number];
   const layers: Cut[][] = [];
   // Lift a strap only where another piece actually passes under it. A constant
@@ -391,7 +391,7 @@ function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddM
     return lift;
   }
   // Raised brass studs riveted along a strap's edges (upper chest only, where it rides spineUpper).
-  const studGeo = new THREE.SphereGeometry(1, 8, 5, 0, tau, 0, Math.PI / 2);
+  const studGeo = new THREE.SphereGeometry(1, gameplay ? 6 : 8, gameplay ? 3 : 5, 0, tau, 0, Math.PI / 2);
   studGeo.rotateX(Math.PI / 2);
   function studs(cut: Cut[], every: number, edge: number) {
     for (let i = 0; i < cut.length - 1; i++) {
@@ -722,7 +722,7 @@ function makeBlade(m: HeroClothingMaterials, add: AddMesh) {
   return { swordGroup, swordBaseMarker: marker('SwordBase', 0.24), swordTipMarker: marker('SwordTip', tip) };
 }
 
-export function buildHeroClothing(bones: HeroClothingBoneSet, mats: HeroClothingMaterials): HeroClothingResult {
+export function buildHeroClothing(bones: HeroClothingBoneSet, mats: HeroClothingMaterials, gameplay = false): HeroClothingResult {
   const add: AddMesh = (parent, name, geometry, material, outlined = false) => {
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = name;
@@ -731,7 +731,7 @@ export function buildHeroClothing(bones: HeroClothingBoneSet, mats: HeroClothing
     parent.add(mesh);
     return mesh;
   };
-  makeHarness(bones, mats, add);
+  makeHarness(bones, mats, add, gameplay);
   makeBracer(bones.forearmL, 1, mats, add);
   makeBracer(bones.forearmR, -1, mats, add);
   makeBoot(bones.shinL, bones.footL, 1, mats, add);

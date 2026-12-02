@@ -2,8 +2,6 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   computeSmoothOutlineNormals,
-  createBotwToonMaterial,
-  createDistanceScaledOutlineMaterial,
 } from '../utils/toonMaterial';
 import {
   createBladeRuneGlowTexture,
@@ -19,6 +17,9 @@ import {
   createTunicTexture,
   type HeroExpression,
 } from './HeroTextures';
+import {
+  bakeGameplayInk, createGameplayInk, createHeroInkMaterial, createHeroToonMaterial, HeroToonPalette,
+} from './hero/HeroGameplayPalette';
 import { buildHeroBody } from './hero/HeroBody';
 import { buildHeroClothing } from './hero/HeroClothing';
 import { buildHeroHair } from './hero/HeroHair';
@@ -33,8 +34,10 @@ function normalizeForMerge(
   includeUv: boolean,
   includeColor: boolean,
   includeSkin: boolean,
+  indexed = false,
 ): THREE.BufferGeometry {
-  const out = geo.index ? geo.toNonIndexed() : geo.clone();
+  const out = !indexed && geo.index ? geo.toNonIndexed() : geo.clone();
+  if (indexed && !out.index) out.setIndex(Array.from({ length: out.attributes.position.count }, (_, i) => i));
   if (!out.attributes.normal) out.computeVertexNormals();
   const count = out.attributes.position.count;
   if (includeUv) {
@@ -153,11 +156,13 @@ export class ContinuousScarfRibbon {
   /** Optional ink outline sharing the live geometry (null when no outline material is given). */
   readonly outlineMesh: THREE.Mesh | null;
   private readonly geometry: THREE.BufferGeometry;
-  private readonly positions: Float32Array;
+  private positions: Float32Array;
+  private normals: Float32Array;
+  private readonly triangleOffsets: Uint16Array;
+  private readonly profile: Float64Array;
   private readonly subdivisions = 22;
   private readonly cols = 6;
   private readonly thickness = 0.0075;
-  private readonly baseWidth: number;
   private readonly ctrlPoints: THREE.Vector3[] = [];
   private readonly ctrlSides: THREE.Vector3[] = [];
   private readonly ctrlBacks: THREE.Vector3[] = [];
@@ -171,7 +176,6 @@ export class ContinuousScarfRibbon {
   private readonly tmpMat = new THREE.Matrix4();
 
   constructor(material: THREE.Material, baseWidth: number, chainLen: number, outlineMaterial?: THREE.Material) {
-    this.baseWidth = baseWidth;
     for (let i = 0; i < chainLen; i++) {
       this.ctrlPoints.push(new THREE.Vector3());
       this.ctrlSides.push(new THREE.Vector3(1, 0, 0));
@@ -183,6 +187,8 @@ export class ContinuousScarfRibbon {
     const across = this.cols + 1;
     const perSide = rows * across;
     this.positions = new Float32Array(perSide * 2 * 3);
+    this.normals = new Float32Array(this.positions.length);
+    this.profile = new Float64Array(perSide * 3);
     const uvs = new Float32Array(perSide * 2 * 2);
     const indices: number[] = [];
     for (let side = 0; side < 2; side++) {
@@ -192,6 +198,27 @@ export class ContinuousScarfRibbon {
           uvs[k * 2] = c / this.cols;
           uvs[k * 2 + 1] = r / this.subdivisions;
         }
+      }
+    }
+    // Width, woven pleats and the swallow-cut tip are fixed in the moving spine frame.
+    for (let i = 0; i < rows; i++) {
+      const t = i / this.subdivisions;
+      // Width: gathered at the knot, a soft belly, then a pointed swallow-cut tip.
+      const gather = 0.62 + 0.38 * Math.min(1, t / 0.16);
+      const belly = 0.92 + 0.14 * Math.sin(Math.min(1, t / 0.8) * Math.PI);
+      const tipTaper = t > 0.8 ? 1 - ((t - 0.8) / 0.2) * 0.62 : 1;
+      const halfW = baseWidth * 0.5 * gather * belly * tipTaper;
+      const foldAmp = 0.0028 + 0.0075 * t;
+
+      for (let c = 0; c < across; c++) {
+        const x = c / this.cols * 2 - 1;
+        // Pleats plus a gentle cup so the cloth wraps the body rather than lying as a flat card.
+        const pleat = Math.cos(x * Math.PI * 1.5 + t * 2.2) * foldAmp - x * x * 0.006 * (0.4 + t);
+        const point = t > 0.86 ? (1 - Math.abs(x)) * 0.05 * (t - 0.86) / 0.14 : 0;
+        const j = (i * across + c) * 3;
+        this.profile[j] = x * halfW;
+        this.profile[j + 1] = pleat;
+        this.profile[j + 2] = point;
       }
     }
     const f = (r: number, c: number) => r * across + c;
@@ -214,9 +241,10 @@ export class ContinuousScarfRibbon {
       indices.push(f(t, c), bk(t, c), bk(t, c + 1), f(t, c), bk(t, c + 1), f(t, c + 1));
     }
 
+    this.triangleOffsets = Uint16Array.from(indices, vertex => vertex * 3);
     this.geometry = new THREE.BufferGeometry();
-    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
-    this.geometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(perSide * 2 * 3), 3));
+    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage));
+    this.geometry.setAttribute('normal', new THREE.BufferAttribute(this.normals, 3).setUsage(THREE.DynamicDrawUsage));
     this.geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     this.geometry.setIndex(indices);
 
@@ -233,6 +261,26 @@ export class ContinuousScarfRibbon {
     } else {
       this.outlineMesh = null;
     }
+  }
+
+  /** Both tails write directly into slices of one GPU position/normal buffer. */
+  static combine(a: ContinuousScarfRibbon, b: ContinuousScarfRibbon): THREE.BufferGeometry {
+    const merged = mergeGeometries([a.geometry, b.geometry], false)!;
+    for (const name of ['position', 'normal'] as const) {
+      const attribute = merged.getAttribute(name) as THREE.BufferAttribute;
+      attribute.setUsage(THREE.DynamicDrawUsage);
+      const buffer = attribute.array as Float32Array;
+      let offset = 0;
+      for (const ribbon of [a, b]) {
+        const local = ribbon.geometry.getAttribute(name) as THREE.BufferAttribute;
+        const slice = buffer.subarray(offset, offset + local.array.length);
+        local.array = slice;
+        if (name === 'position') ribbon.positions = slice;
+        else ribbon.normals = slice;
+        offset += slice.length;
+      }
+    }
+    return merged;
   }
 
   /** Samples bone chain positions and frames in rig.root local space and rebuilds the cloth. */
@@ -292,22 +340,14 @@ export class ContinuousScarfRibbon {
         this.tmpSide.negate();
       }
 
-      // Width: gathered at the knot, a soft belly, then a pointed swallow-cut tip.
-      const gather = 0.62 + 0.38 * Math.min(1, t / 0.16);
-      const belly = 0.92 + 0.14 * Math.sin(Math.min(1, t / 0.8) * Math.PI);
-      const tipTaper = t > 0.8 ? 1 - ((t - 0.8) / 0.2) * 0.62 : 1;
-      const halfW = this.baseWidth * 0.5 * gather * belly * tipTaper;
-      const foldAmp = 0.0028 + 0.0075 * t;
-
       for (let c = 0; c < across; c++) {
-        const x = c / this.cols * 2 - 1;
-        // Pleats plus a gentle cup so the cloth wraps the body rather than lying as a flat card.
-        const pleat = Math.cos(x * Math.PI * 1.5 + t * 2.2) * foldAmp - x * x * 0.006 * (0.4 + t);
-        const point = t > 0.86 ? (1 - Math.abs(x)) * 0.05 * (t - 0.86) / 0.14 : 0;
-        const cx = p.x + this.tmpSide.x * x * halfW + this.tmpNorm.x * pleat + this.tmpTan.x * point;
-        const cy = p.y + this.tmpSide.y * x * halfW + this.tmpNorm.y * pleat + this.tmpTan.y * point;
-        const cz = p.z + this.tmpSide.z * x * halfW + this.tmpNorm.z * pleat + this.tmpTan.z * point;
         const fi = (i * across + c) * 3;
+        const lateral = this.profile[fi];
+        const pleat = this.profile[fi + 1];
+        const point = this.profile[fi + 2];
+        const cx = p.x + this.tmpSide.x * lateral + this.tmpNorm.x * pleat + this.tmpTan.x * point;
+        const cy = p.y + this.tmpSide.y * lateral + this.tmpNorm.y * pleat + this.tmpTan.y * point;
+        const cz = p.z + this.tmpSide.z * lateral + this.tmpNorm.z * pleat + this.tmpTan.z * point;
         const bi = (perSide + i * across + c) * 3;
         // First sheet lies against the body (-normal); the second faces outward (+normal).
         this.positions[fi] = cx - this.tmpNorm.x * halfT;
@@ -320,7 +360,27 @@ export class ContinuousScarfRibbon {
     }
 
     (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    this.geometry.computeVertexNormals();
+    // Preserve the area-weighted normals at the pleats, selvedge walls and caps.
+    // The topology is fixed, so accumulate each face cross product directly in its three slots.
+    const offsets = this.triangleOffsets, pos = this.positions, norm = this.normals;
+    norm.fill(0);
+    for (let i = 0; i < offsets.length; i += 3) {
+      const a = offsets[i], b = offsets[i + 1], c = offsets[i + 2];
+      const cx = pos[c] - pos[b], cy = pos[c + 1] - pos[b + 1], cz = pos[c + 2] - pos[b + 2];
+      const ax = pos[a] - pos[b], ay = pos[a + 1] - pos[b + 1], az = pos[a + 2] - pos[b + 2];
+      const x = cy * az - cz * ay, y = cz * ax - cx * az, z = cx * ay - cy * ax;
+      norm[a] += x; norm[a + 1] += y; norm[a + 2] += z;
+      norm[b] += x; norm[b + 1] += y; norm[b + 2] += z;
+      norm[c] += x; norm[c + 1] += y; norm[c + 2] += z;
+    }
+    for (let i = 0; i < norm.length; i += 3) {
+      const x = norm[i], y = norm[i + 1], z = norm[i + 2];
+      const inv = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+      norm[i] = x * inv;
+      norm[i + 1] = y * inv;
+      norm[i + 2] = z * inv;
+    }
+    this.geometry.attributes.normal.needsUpdate = true;
   }
 
   dispose(): void {
@@ -409,7 +469,13 @@ export class AelionRig {
   private readonly scabbardBaseQuat = new THREE.Quaternion();
   private scabbardTuck = -1;
 
-  constructor() {
+  private readonly joinedScarf: THREE.BufferGeometry | null;
+  private overlayColor = -1;
+  private overlayIntensity = -1;
+  private readonly paletteSources = new Set<THREE.Material>();
+
+  constructor({ detail = 'gameplay' }: { detail?: 'gameplay' | 'showcase' } = {}) {
+    const gameplay = detail === 'gameplay';
     this.root = new THREE.Group();
     this.root.name = 'AelionRoot';
 
@@ -440,7 +506,7 @@ export class AelionRig {
     );
 
     // ==================== SHARED BOTW CEL-SHADED MATERIAL KIT ====================
-    const skinMat = createBotwToonMaterial({
+    const skinMat = createHeroToonMaterial({
       color: '#EDB380',
       rimColor: '#FFE2A4',
       rimStrength: 0.46,
@@ -451,7 +517,7 @@ export class AelionRig {
       soft: true,
     });
     // Crisp 3-band cel face (BotW): clean lit plane, warm ochre-red shadow band, golden rim.
-    const faceSkinMat = createBotwToonMaterial({
+    const faceSkinMat = createHeroToonMaterial({
       color: '#F4BE8C',
       rimColor: '#FFDDA0',
       rimStrength: 0.46,
@@ -478,7 +544,7 @@ export class AelionRig {
     faceSkinMat.gradientMap = faceRamp;
 
     // Dedicated un-skinned eyelid skin material (vertexColors: false prevents black lids & avoids program flips!)
-    const eyelidSkinMat = createBotwToonMaterial({
+    const eyelidSkinMat = createHeroToonMaterial({
       color: '#F4BE8C',
       rimColor: '#FFDDA0',
       rimStrength: 0.46,
@@ -489,7 +555,7 @@ export class AelionRig {
       soft: false,
     });
     eyelidSkinMat.gradientMap = faceRamp;
-    const irisMat = createBotwToonMaterial({
+    const irisMat = createHeroToonMaterial({
       color: '#FFFFFF',
       map: irisTex,
       emissive: '#1076A8',
@@ -498,20 +564,20 @@ export class AelionRig {
       rimStrength: 0.12,
       soft: true,
     });
-    const scleraMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.08, soft: true, vertexColors: true });
+    const scleraMat = createHeroToonMaterial({ color: '#FFFDF8', rimStrength: 0.08, soft: true, vertexColors: true });
     // Warm chestnut-umber ink (painterly, never vector-black).
-    const lashMat = createBotwToonMaterial({ color: '#3D2416', rimStrength: 0.05 });
-    const browMat = createBotwToonMaterial({
+    const lashMat = createHeroToonMaterial({ color: '#3D2416', rimStrength: 0.05 });
+    const browMat = createHeroToonMaterial({
       color: '#94602A',
       rimColor: '#FFE7A0',
       rimStrength: 0.3,
       shadowTint: '#7A4A1C',
       shadowTintStrength: 0.4,
     });
-    const lipLineMat = createBotwToonMaterial({ color: '#8E4A35', rimStrength: 0.05 });
-    const mouthInteriorMat = createBotwToonMaterial({ color: '#7D2C26', rimStrength: 0.0 });
-    const teethMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.05 });
-    const earringMat = createBotwToonMaterial({
+    const lipLineMat = createHeroToonMaterial({ color: '#8E4A35', rimStrength: 0.05 });
+    const mouthInteriorMat = createHeroToonMaterial({ color: '#7D2C26', rimStrength: 0.0 });
+    const teethMat = createHeroToonMaterial({ color: '#FFFDF8', rimStrength: 0.05 });
+    const earringMat = createHeroToonMaterial({
       color: '#2CC6D0',
       emissive: '#139CA8',
       emissiveIntensity: 0.32,
@@ -520,7 +586,7 @@ export class AelionRig {
     });
 
     // Warm golden-blond (BotW): honey-gold midtones, golden-ochre shadow, cream-gold tips.
-    const hairMat = createBotwToonMaterial({
+    const hairMat = createHeroToonMaterial({
       color: '#DFB24C',
       rimColor: '#FFE29A',
       rimStrength: 0.6,
@@ -530,7 +596,7 @@ export class AelionRig {
       hairSpecStrength: 0.62,
       vertexColors: true,
     });
-    const hairDarkMat = createBotwToonMaterial({
+    const hairDarkMat = createHeroToonMaterial({
       color: '#C79A3E',
       rimColor: '#FFDC8E',
       rimStrength: 0.5,
@@ -543,7 +609,7 @@ export class AelionRig {
     // Fine broken clump highlights + honey-ochre grooves instead of one broad white stripe.
     applyHairClumpHighlights(hairMat, 'hairclump');
     applyHairClumpHighlights(hairDarkMat, 'hairclump');
-    const hairTieMat = createBotwToonMaterial({
+    const hairTieMat = createHeroToonMaterial({
       color: '#1F8C9E',
       rimColor: '#B8FBFF',
       rimStrength: 0.4,
@@ -551,7 +617,7 @@ export class AelionRig {
       shadowTintStrength: 0.4,
     });
 
-    const tunicMat = createBotwToonMaterial({
+    const tunicMat = createHeroToonMaterial({
       color: '#FFFFFF',
       map: tunicTex,
       rimColor: '#FFD88E',
@@ -561,7 +627,7 @@ export class AelionRig {
       shadowTintStrength: 0.5,
       vertexColors: true,
     });
-    const tunicSolidMat = createBotwToonMaterial({
+    const tunicSolidMat = createHeroToonMaterial({
       color: '#1E8CCB',
       rimColor: '#FFD88E',
       rimStrength: 0.48,
@@ -570,26 +636,26 @@ export class AelionRig {
       shadowTintStrength: 0.5,
       vertexColors: true,
     });
-    const innerSleeveMat = createBotwToonMaterial({
+    const innerSleeveMat = createHeroToonMaterial({
       color: '#3F4B45',
       rimColor: '#98ADA2',
       rimStrength: 0.20,
       vertexColors: true,
     });
-    const chainmailMat = createBotwToonMaterial({
+    const chainmailMat = createHeroToonMaterial({
       color: '#FFFFFF',
       map: chainmailTex,
       rimColor: '#B8C6D4',
       rimStrength: 0.28,
       vertexColors: true,
     });
-    const whiteTrimMat = createBotwToonMaterial({
+    const whiteTrimMat = createHeroToonMaterial({
       color: '#F2F0E8',
       rimColor: '#FFFFFF',
       rimStrength: 0.22,
       vertexColors: true,
     });
-    const trousersMat = createBotwToonMaterial({
+    const trousersMat = createHeroToonMaterial({
       color: '#FFFFFF',
       map: trousersTex,
       rimColor: '#FFF2CE',
@@ -598,7 +664,7 @@ export class AelionRig {
       shadowTintStrength: 0.30,
       vertexColors: true,
     });
-    const scarfMat = createBotwToonMaterial({
+    const scarfMat = createHeroToonMaterial({
       color: '#FFFFFF',
       map: scarfTex,
       rimColor: '#FFF0C8',
@@ -609,7 +675,7 @@ export class AelionRig {
       vertexColors: true,
     });
     // Dedicated un-skinned material for live Catmull-Rom scarf ribbons (avoids SkinnedMesh/Mesh program flips)
-    const scarfRibbonMat = createBotwToonMaterial({
+    const scarfRibbonMat = createHeroToonMaterial({
       color: '#FFFFFF',
       map: scarfTailTex,
       rimColor: '#FFF0C8',
@@ -618,7 +684,7 @@ export class AelionRig {
       shadowTintStrength: 0.38,
       vertexColors: false,
     });
-    const leatherMat = createBotwToonMaterial({
+    const leatherMat = createHeroToonMaterial({
       color: '#E0C6B2',
       map: leatherTex,
       rimColor: '#F2C886',
@@ -627,7 +693,7 @@ export class AelionRig {
       shadowTintStrength: 0.42,
       vertexColors: true,
     });
-    const embossedLeatherMat = createBotwToonMaterial({
+    const embossedLeatherMat = createHeroToonMaterial({
       color: '#E6D6C8',
       map: embossedLeatherTex,
       rimColor: '#F2C886',
@@ -636,7 +702,7 @@ export class AelionRig {
       shadowTintStrength: 0.4,
       vertexColors: true,
     });
-    const cuffMat = createBotwToonMaterial({
+    const cuffMat = createHeroToonMaterial({
       color: '#F6CCA0',
       map: leatherTex,
       rimColor: '#FFDCA0',
@@ -645,25 +711,25 @@ export class AelionRig {
       shadowTintStrength: 0.28,
       vertexColors: true,
     });
-    const darkLeatherMat = createBotwToonMaterial({
+    const darkLeatherMat = createHeroToonMaterial({
       color: '#342720',
       rimColor: '#8B7062',
       rimStrength: 0.16,
       vertexColors: true,
     });
-    const gloveMat = createBotwToonMaterial({
+    const gloveMat = createHeroToonMaterial({
       color: '#2F343A',
       rimColor: '#8C9AA8',
       rimStrength: 0.20,
       vertexColors: true,
     });
-    const metalMat = createBotwToonMaterial({
+    const metalMat = createHeroToonMaterial({
       color: '#A8B6C2',
       rimColor: '#EFF7FF',
       rimStrength: 0.50,
     });
     // Brass: high-contrast warm sheen (bright lit face, deep umber shadow, hot rim).
-    const goldMat = createBotwToonMaterial({
+    const goldMat = createHeroToonMaterial({
       color: '#E2B24A',
       rimColor: '#FFF2B0',
       rimStrength: 0.78,
@@ -675,7 +741,7 @@ export class AelionRig {
     });
 
     // Dedicated un-skinned materials for swordGroup (prevents missing-color black grip & SkinnedMesh program flips!)
-    const swordLeatherMat = createBotwToonMaterial({
+    const swordLeatherMat = createHeroToonMaterial({
       color: '#E0C6B2',
       map: leatherTex,
       rimColor: '#F5D2A6',
@@ -684,13 +750,13 @@ export class AelionRig {
       shadowTintStrength: 0.30,
       vertexColors: false,
     });
-    const swordDarkLeatherMat = createBotwToonMaterial({
+    const swordDarkLeatherMat = createHeroToonMaterial({
       color: '#342720',
       rimColor: '#8B7062',
       rimStrength: 0.16,
       vertexColors: false,
     });
-    const swordGoldMat = createBotwToonMaterial({
+    const swordGoldMat = createHeroToonMaterial({
       color: '#D9A944',
       rimColor: '#FFF5B8',
       rimStrength: 0.58,
@@ -698,14 +764,14 @@ export class AelionRig {
       shadowTint: '#7A4C1A',
       shadowTintStrength: 0.5,
     });
-    const swordGemMat = createBotwToonMaterial({
+    const swordGemMat = createHeroToonMaterial({
       color: '#5DF7E8',
       emissive: '#38E8D8',
       emissiveIntensity: 0.95,
       rimColor: '#D6FFFA',
       rimStrength: 0.55,
     });
-    const swordOutlineMat = createDistanceScaledOutlineMaterial({
+    const swordOutlineMat = createHeroInkMaterial({
       color: '#3E281B',
       width: 0.0048,
       refDistance: 3.4,
@@ -715,14 +781,14 @@ export class AelionRig {
     });
     applyHeroStudioInk(swordOutlineMat, this.studioUniforms, '#5A3A26', 0.72);
 
-    this.compassCoreMat = createBotwToonMaterial({
+    this.compassCoreMat = createHeroToonMaterial({
       color: '#5DF7E8',
       emissive: '#38E8D8',
       emissiveIntensity: 0.95,
       rimColor: '#D6FFFA',
       rimStrength: 0.55,
     });
-    this.bladeMat = createBotwToonMaterial({
+    this.bladeMat = createHeroToonMaterial({
       color: '#FFFFFF',
       map: bladeTex,
       emissive: '#28C8C4',
@@ -782,7 +848,7 @@ export class AelionRig {
 
     // Clean, thinner, unbroken camera-distance-scaled BackSide ink outlines
     // Warm painterly chestnut-umber ink everywhere (BotW close-ups never read as vector black).
-    const outlineDarkMat = createDistanceScaledOutlineMaterial({
+    const outlineDarkMat = createHeroInkMaterial({
       color: '#472D1E',
       width: 0.0048,
       refDistance: 3.4,
@@ -790,7 +856,7 @@ export class AelionRig {
       maxScale: 2.30,
       depthBias: 0.0009,
     });
-    const outlineFaceMat = createDistanceScaledOutlineMaterial({
+    const outlineFaceMat = createHeroInkMaterial({
       color: '#523523',
       width: 0.0034,
       refDistance: 3.4,
@@ -798,7 +864,7 @@ export class AelionRig {
       maxScale: 2.10,
       depthBias: 0.0008,
     });
-    const outlineHairMat = createDistanceScaledOutlineMaterial({
+    const outlineHairMat = createHeroInkMaterial({
       color: '#5E3B1C',
       width: 0.0029,
       refDistance: 3.4,
@@ -911,7 +977,7 @@ export class AelionRig {
       teethMat,
       earringMat,
       outlineFaceMat,
-    });
+    }, gameplay);
     this.faceController = faceController;
 
     // ==================== STAGE 2: VOLUMETRIC CLUMPED HAIR ====================
@@ -999,6 +1065,7 @@ export class AelionRig {
         bladeGlowMat: this.bladeGlowMat,
         outlineDarkMat,
       },
+      gameplay,
     );
 
     const {
@@ -1026,31 +1093,44 @@ export class AelionRig {
 
     this.scarfRibbonA = new ContinuousScarfRibbon(scarfRibbonMat, 0.118, scarfTailA.length, outlineDarkMat);
     this.scarfRibbonB = new ContinuousScarfRibbon(scarfRibbonMat, 0.078, scarfTailB.length, outlineDarkMat);
-    for (const ribbon of [this.scarfRibbonA, this.scarfRibbonB]) {
-      this.root.add(ribbon.mesh);
-      if (ribbon.outlineMesh) this.root.add(ribbon.outlineMesh);
+    this.joinedScarf = gameplay ? ContinuousScarfRibbon.combine(this.scarfRibbonA, this.scarfRibbonB) : null;
+    if (this.joinedScarf) {
+      const cloth = new THREE.Mesh(this.joinedScarf, scarfRibbonMat);
+      cloth.castShadow = true;
+      cloth.frustumCulled = false;
+      const ink = new THREE.Mesh(this.joinedScarf, outlineDarkMat);
+      ink.frustumCulled = false;
+      ink.renderOrder = -1;
+      this.root.add(cloth, ink);
+    } else {
+      for (const ribbon of [this.scarfRibbonA, this.scarfRibbonB]) {
+        this.root.add(ribbon.mesh);
+        if (ribbon.outlineMesh) this.root.add(ribbon.outlineMesh);
+      }
     }
 
     // ==================== BATCHED SMOOTH-SKINNED MESH & DISTANCE-SCALED OUTLINES ====================
     // Attach smooth-normal distance-scaled outlines to un-skinned swordGroup & merge its static parts.
-    swordGroup.updateMatrixWorld(true);
-    const swordOutlines: Array<{ parent: THREE.Object3D; hull: THREE.Mesh }> = [];
-    swordGroup.traverse((node) => {
-      if (node instanceof THREE.Mesh && node.userData.outline && node.parent) {
-        const spec = node.userData.outline as OutlineSpec;
-        const hullGeo = computeSmoothOutlineNormals(node.geometry);
-        const hull = new THREE.Mesh(hullGeo, spec.material);
-        hull.position.copy(node.position);
-        hull.rotation.copy(node.rotation);
-        hull.scale.copy(node.scale);
-        hull.castShadow = false;
-        hull.receiveShadow = false;
-        hull.renderOrder = -1;
-        swordOutlines.push({ parent: node.parent, hull });
-      }
-    });
-    for (const { parent, hull } of swordOutlines) parent.add(hull);
-    mergeBoneStaticMeshes(swordGroup);
+    if (!gameplay) {
+      swordGroup.updateMatrixWorld(true);
+      const swordOutlines: Array<{ parent: THREE.Object3D; hull: THREE.Mesh }> = [];
+      swordGroup.traverse((node) => {
+        if (node instanceof THREE.Mesh && node.userData.outline && node.parent) {
+          const spec = node.userData.outline as OutlineSpec;
+          const hullGeo = computeSmoothOutlineNormals(node.geometry);
+          const hull = new THREE.Mesh(hullGeo, spec.material);
+          hull.position.copy(node.position);
+          hull.rotation.copy(node.rotation);
+          hull.scale.copy(node.scale);
+          hull.castShadow = false;
+          hull.receiveShadow = false;
+          hull.renderOrder = -1;
+          swordOutlines.push({ parent: node.parent, hull });
+        }
+      });
+      for (const { parent, hull } of swordOutlines) parent.add(hull);
+      mergeBoneStaticMeshes(swordGroup);
+    }
 
     // Bake all articulated body meshes under bodyScale into batched SkinnedMeshes sharing ONE Skeleton,
     // preserving smooth multi-bone skin weights across every joint AND generating matching skinned
@@ -1058,6 +1138,7 @@ export class AelionRig {
     this.root.updateMatrixWorld(true);
     const bodyMeshes: THREE.Mesh[] = [];
     const shouldSkipBatch = (obj: THREE.Object3D): boolean => {
+      if (gameplay) return obj instanceof THREE.Mesh && obj.material === this.bladeGlowMat;
       for (let cur: THREE.Object3D | null = obj; cur; cur = cur.parent) {
         if (cur === swordGroup || cur.userData?.noSkinBatch) return true;
       }
@@ -1087,6 +1168,8 @@ export class AelionRig {
       string,
       {
         material: THREE.Material;
+        palette?: HeroToonPalette;
+        hair: boolean;
         castShadow: boolean;
         receiveShadow: boolean;
         renderOrder: number;
@@ -1103,13 +1186,17 @@ export class AelionRig {
       renderOrder: number,
       bakedGeo: THREE.BufferGeometry,
     ): void => {
-      const key = `${material.uuid}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}|${renderOrder}`;
+      const hair = material === hairMat || material === hairDarkMat;
+      const family = gameplay ? (material.userData.inkOutline ? 'ink' : hair ? 'hair' : 'toon') : material.uuid;
+      const key = `${family}|${material.side}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}|${renderOrder}`;
       let bucket = skinBuckets.get(key);
       if (!bucket) {
         const hasMap = 'map' in material && Boolean((material as THREE.MeshToonMaterial).map);
         const hasVCol = Boolean((material as THREE.MeshToonMaterial).vertexColors);
         bucket = {
           material,
+          palette: gameplay && material instanceof THREE.MeshToonMaterial ? new HeroToonPalette() : undefined,
+          hair,
           castShadow,
           receiveShadow,
           renderOrder,
@@ -1118,6 +1205,11 @@ export class AelionRig {
           includeColor: hasVCol,
         };
         skinBuckets.set(key, bucket);
+      }
+      if (gameplay) {
+        this.paletteSources.add(material);
+        if (bucket.palette) bucket.palette.add(material as THREE.MeshToonMaterial, bakedGeo);
+        else bakeGameplayInk(material as THREE.MeshBasicMaterial, bakedGeo);
       }
       bucket.parts.push(bakedGeo);
     };
@@ -1129,7 +1221,7 @@ export class AelionRig {
       const hasVCol = Boolean((mat as THREE.MeshToonMaterial).vertexColors);
       const customRefs = mesh.geometry.userData?.skinBoneRefs as THREE.Object3D[] | undefined;
 
-      const geo = normalizeForMerge(mesh.geometry, hasMap, hasVCol, Boolean(customRefs));
+      const geo = normalizeForMerge(mesh.geometry, hasMap, hasVCol, Boolean(customRefs), gameplay);
       geo.applyMatrix4(mesh.matrixWorld);
       const vCount = geo.attributes.position.count;
 
@@ -1158,7 +1250,6 @@ export class AelionRig {
       }
 
       pushToBucket(mat, mesh.castShadow, mesh.receiveShadow, mesh.renderOrder, geo);
-
       const outlineSpec = mesh.userData?.outline as OutlineSpec | undefined;
       if (outlineSpec) {
         const hullGeo = computeSmoothOutlineNormals(geo);
@@ -1173,7 +1264,7 @@ export class AelionRig {
       const skeleton = new THREE.Skeleton(skinBones);
       this.bodySkeleton = skeleton;
       for (const bucket of skinBuckets.values()) {
-        const normalizedParts = bucket.parts.map((p) => {
+        const normalizedParts = gameplay ? bucket.parts : bucket.parts.map((p) => {
           const n = normalizeForMerge(p, bucket.includeUv, bucket.includeColor, true);
           p.dispose();
           return n;
@@ -1181,7 +1272,8 @@ export class AelionRig {
         const merged = mergeGeometries(normalizedParts, false);
         for (const p of normalizedParts) p.dispose();
         if (!merged) continue;
-        const skinned = new THREE.SkinnedMesh(merged, bucket.material);
+        const surface = gameplay ? (bucket.palette?.material(bucket.hair) ?? createGameplayInk()) : bucket.material;
+        const skinned = new THREE.SkinnedMesh(merged, surface);
         skinned.castShadow = bucket.castShadow;
         skinned.receiveShadow = bucket.receiveShadow;
         skinned.renderOrder = bucket.renderOrder;
@@ -1191,6 +1283,7 @@ export class AelionRig {
       }
     }
 
+    if (gameplay) this.faceController.enableSkinnedExpressions();
     this.bones = {
       root: this.root,
       bodyScale,
@@ -1309,10 +1402,16 @@ export class AelionRig {
 
   /** Updates both continuous Catmull-Rom cloth scarf ribbons from current bone transforms. */
   updateScarfRibbons(): void {
-    this.root.updateMatrixWorld(true);
+    // Only the two scarf chains are sampled here. The renderer updates the remaining rig.
+    this.bones.scarfTailA[0].updateWorldMatrix(true, true);
+    this.bones.scarfTailB[0].updateWorldMatrix(false, true);
     this.invRootMatrix.copy(this.root.matrixWorld).invert();
     this.scarfRibbonA.updateFromChain(this.bones.scarfTailA, this.invRootMatrix);
     this.scarfRibbonB.updateFromChain(this.bones.scarfTailB, this.invRootMatrix);
+    if (this.joinedScarf) {
+      this.joinedScarf.attributes.position.needsUpdate = true;
+      this.joinedScarf.attributes.normal.needsUpdate = true;
+    }
   }
 
   setSwordDrawn(drawn: boolean): void {
@@ -1329,6 +1428,9 @@ export class AelionRig {
   }
 
   setEmissiveOverlay(colorHex: number, intensity: number): void {
+    if (colorHex === this.overlayColor && intensity === this.overlayIntensity) return;
+    this.overlayColor = colorHex;
+    this.overlayIntensity = intensity;
     for (const mat of this.hitTintMaterials) {
       mat.emissive.setHex(colorHex);
       mat.emissiveIntensity = intensity;
@@ -1336,19 +1438,24 @@ export class AelionRig {
   }
 
   dispose(): void {
-    this.scarfRibbonA.dispose();
-    this.scarfRibbonB.dispose();
+    if (this.joinedScarf) {
+      this.scarfRibbonA.dispose();
+      this.scarfRibbonB.dispose();
+    }
+    const geometries = new Set<THREE.BufferGeometry>();
     this.bodySkeleton?.dispose();
     this.bodySkeleton = null;
     for (const t of this.ownedTextures) t.dispose();
-    const mats = new Set<THREE.Material>();
+    const mats = this.paletteSources;
     this.root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
+        geometries.add(obj.geometry);
         if (Array.isArray(obj.material)) obj.material.forEach((m) => mats.add(m));
         else mats.add(obj.material);
       }
     });
+    for (const g of geometries) g.dispose();
     for (const m of mats) m.dispose();
+    mats.clear();
   }
 }

@@ -40,6 +40,20 @@ export interface HeroHeadBuildResult {
 export class HeroFaceController {
   private lastExpr: HeroExpression | null = null;
   private lastIntensity = -1;
+  private skinnedExpressions?: THREE.Object3D[];
+
+  // A batched draw traverses the shared skeleton even for hidden expression groups.
+  // Collapse their triangles at the pivot, after the nonsingular rest pose is bound.
+  enableSkinnedExpressions(): void {
+    this.skinnedExpressions = [this.mouthNeutral, this.mouthSmile, this.mouthFierce, this.mouthWince, this.winceSquintGroup];
+    if (this.mouthGrin) this.skinnedExpressions.push(this.mouthGrin);
+    this.syncExpressionBones();
+  }
+
+  private syncExpressionBones(): void {
+    if (!this.skinnedExpressions) return;
+    for (const part of this.skinnedExpressions) part.scale.setScalar(part.visible ? 1 : 0);
+  }
 
   constructor(
     private readonly eyePivotL: THREE.Group,
@@ -152,6 +166,7 @@ export class HeroFaceController {
       if (this.mouthGrin) this.mouthGrin.visible = expression === 'triumphant';
       this.mouthFierce.visible = expression === 'fierce';
       this.mouthWince.visible = expression === 'wince';
+      this.syncExpressionBones();
     }
   }
 }
@@ -510,8 +525,8 @@ function createPointedHylianEarGeometry(side: -1 | 1): THREE.BufferGeometry {
  * 2. Curved 3D cerulean iris/cornea lens cap seated cleanly on the front surface of the sclera,
  *    so luminous white sclera ALWAYS frames both inner and outer corners of Link's almond eye!
  */
-function createScleraGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(0.0205, 28, 20);
+function createScleraGeometry(gameplay: boolean): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(0.0205, gameplay ? 14 : 28, gameplay ? 10 : 20);
   geo.scale(1.12, 0.94, 0.84);
   // Soft cool upper-lash cast shadow across the top of the white, plus a faint corner shade.
   paintVertexColors(geo, (x, y, _z, _u, _v, out) => {
@@ -877,6 +892,7 @@ export function buildHeroHeadAndFace(
   neck: THREE.Group,
   head: THREE.Group,
   mats: HeroFaceMaterials,
+  gameplay = false,
 ): HeroHeadBuildResult {
   // 1. Continuous smooth-skinned Neck bridging spineUpper -> neck -> head (ZERO neck gap!)
   const neckGeo = createSculptedNeckGeometry();
@@ -905,7 +921,7 @@ export function buildHeroHeadAndFace(
   head.add(headMesh);
 
   // 3. Real 3D Eyes with Depth (Recessed Orbital Socket, Bright White Sclera + Curved Cerulean Iris Cap, Blinking Lids)
-  const scleraGeo = createScleraGeometry();
+  const scleraGeo = createScleraGeometry(gameplay);
   const irisGeo = createIrisCorneaGeometry();
 
   const buildEye = (side: -1 | 1) => {

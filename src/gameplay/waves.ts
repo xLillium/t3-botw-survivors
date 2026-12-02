@@ -1,5 +1,5 @@
 import { ARENA_RADIUS, VICTORY_TIME_SECONDS } from '../types/contracts.js';
-import type { EnemyKind, EnemySnapshot, ProjectileSnapshot } from '../types/contracts.js';
+import type { EnemyKind, EnemySnapshot, ProjectileSnapshot, ObstacleDef } from '../types/contracts.js';
 import { bearing, clamp, distance, Simulation, slideActor, TAU } from './simulation.js';
 
 const profiles = {
@@ -26,9 +26,13 @@ const patterns = {
   warden: ['slam', 'volley'],
   enraged: ['slam', 'volley', 'volley'],
 } as const;
+const waveLabels = ['Meadow Awakening', 'Dusk Swarm', 'Relic Surge', 'The Ancient Warden'];
+const milestoneTimes = [105, 210, VICTORY_TIME_SECONDS];
+const noObstacles: ObstacleDef[] = [];
 const laserLength = 22;
 const names = { stalker: 'Ancient Stalker', warden: 'Ancient Warden Colossus' } as const;
 export class Waves {
+  private readonly neighbors = new Array<EnemySnapshot>(256);
   private brains = new Map<number, Brain>();
   private orbTurns = new WeakMap<ProjectileSnapshot, number>();
   private spawnIn = 1.25;
@@ -113,10 +117,10 @@ export class Waves {
     w.waveNumber = w.endlessMode ? 5 + Math.floor(Math.max(0, t - 270) / 45) : index + 1;
     w.waveLabel = w.endlessMode
       ? 'Endless Wilds'
-      : ['Meadow Awakening', 'Dusk Swarm', 'Relic Surge', 'The Ancient Warden'][index];
+      : waveLabels[index];
     const warm = clamp((t - 45) / 225);
     w.sunWarmth = warm * warm * (3 - 2 * warm);
-    if (this.milestone < 3 && t >= [105, 210, VICTORY_TIME_SECONDS][this.milestone]) {
+    if (this.milestone < 3 && t >= milestoneTimes[this.milestone]) {
       this.spawn(sim, this.milestone === 2 ? 'warden' : 'stalker', 12);
       this.milestone++;
     }
@@ -332,7 +336,7 @@ export class Waves {
         e.vz = recoil.z;
         e.x += e.vx * dt;
         e.z += e.vz * dt;
-        slideActor(e, e.radius, e.kind === 'keese' ? [] : w.obstacles);
+        slideActor(e, e.radius, e.kind === 'keese' ? noObstacles : w.obstacles);
         continue;
       }
       e.walkPhase += dt * (e.kind === 'keese' ? 8 : 4);
@@ -346,11 +350,14 @@ export class Waves {
         if (e.kind === 'stalker' && d < 8) angle += d < 4 ? Math.PI : Math.PI * 0.48;
         let vx = Math.sin(angle) * speed,
           vz = Math.cos(angle) * speed;
-        for (const other of sim.grid.nearby(e.x, e.z, 2.4)) {
+        const neighborCount = sim.grid.queryInto(e.x, e.z, 2.4, this.neighbors);
+        for (let n = 0; n < neighborCount; n++) {
+          const other = this.neighbors[n];
           if (other === e) continue;
           const dx = e.x - other.x,
             dz = e.z - other.z,
             gap = e.radius + other.radius;
+          if (Math.abs(dx) >= gap || Math.abs(dz) >= gap) continue;
           const separation = Math.hypot(dx, dz);
           if (separation < gap && separation > 0.001) {
             const strength = ((gap - separation) * 4) / separation;
@@ -371,7 +378,7 @@ export class Waves {
       e.vz += recoil.z;
       e.x += e.vx * dt;
       e.z += e.vz * dt;
-      slideActor(e, e.radius, e.kind === 'keese' ? [] : w.obstacles);
+      slideActor(e, e.radius, e.kind === 'keese' ? noObstacles : w.obstacles);
       if (e.telegraphKind === 'none' && distance(e, p) < e.radius + 0.43)
         sim.hurt(spec.damage + (b.burst > 0 ? 5 : 0), e);
     }
@@ -397,15 +404,20 @@ export class Waves {
         orb.age = orb.duration;
       }
     }
-    w.projectiles = w.projectiles.filter((s) => s.age < s.duration);
+    let kept = 0;
+    for (const shot of w.projectiles) {
+      if (shot.age < shot.duration) w.projectiles[kept++] = shot;
+    }
+    w.projectiles.length = kept;
   }
   reap(sim: Simulation) {
     const w = sim.world;
-    w.enemies = w.enemies.filter((e) => {
-      if (e.hp > 0) return true;
-      this.brains.delete(e.id);
-      return false;
-    });
+    let kept = 0;
+    for (const enemy of w.enemies) {
+      if (enemy.hp > 0) w.enemies[kept++] = enemy;
+      else this.brains.delete(enemy.id);
+    }
+    w.enemies.length = kept;
     if (!w.activeBoss) {
       const boss = w.enemies.find((e) => e.kind === 'warden') ?? w.enemies.find((e) => e.isBoss);
       if (boss && (boss.kind === 'stalker' || boss.kind === 'warden')) {

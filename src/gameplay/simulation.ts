@@ -111,6 +111,7 @@ export class Simulation {
   chestDrafts = 0;
   /** Deterministic viewport aspect ratio used for on-screen targeting checks (defaults to 16:9). */
   viewAspect = 16 / 9;
+  private readonly areaNeighbors = new Array<EnemySnapshot>(256);
   private readonly hitRes: HitResult = { dealt: 0, crit: false, killed: false };
   private readonly areaRes: AreaResult = { hits: [], crits: [], kills: [] };
   constructor(random: () => number, bonuses: Readonly<MetaBonuses> = ZERO_META_BONUSES) {
@@ -281,7 +282,9 @@ export class Simulation {
     accept?: (point: Vec2, id: number, radius: number) => boolean,
     critChanceOverride?: number,
   ): void {
-    for (const enemy of this.grid.nearby(center.x, center.z, radius + 2.5)) {
+    const neighborCount = this.grid.queryInto(center.x, center.z, radius + 2.5, this.areaNeighbors);
+    for (let n = 0; n < neighborCount; n++) {
+      const enemy = this.areaNeighbors[n];
       if (
         enemy.hp > 0 &&
         distance(center, enemy) <= radius + enemy.radius &&
@@ -315,7 +318,9 @@ export class Simulation {
     out.hits.length = 0;
     out.crits.length = 0;
     out.kills.length = 0;
-    for (const enemy of this.grid.nearby(center.x, center.z, radius + 2.5)) {
+    const neighborCount = this.grid.queryInto(center.x, center.z, radius + 2.5, this.areaNeighbors);
+    for (let n = 0; n < neighborCount; n++) {
+      const enemy = this.areaNeighbors[n];
       if (
         enemy.hp > 0 &&
         distance(center, enemy) <= radius + enemy.radius &&

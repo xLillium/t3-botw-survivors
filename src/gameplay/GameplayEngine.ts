@@ -23,6 +23,7 @@ export class GameplayEngine {
   private comboTimer = 0;
   private combo = 0;
   private readonly pullTime = new Map<number, number>();
+  private readonly emptyEvents: GameplayEvent[] = [];
   private pendingEvents: GameplayEvent[] = [];
   private viewAspect = 16 / 9;
 
@@ -129,9 +130,19 @@ export class GameplayEngine {
     return true;
   }
   step(dt: number, input: InputIntent): WorldSnapshot {
+    this.stepLive(dt, input);
+    return this.getSnapshot();
+  }
+
+  /** Borrowed read-only view for synchronous rendering. Use getSnapshot() to retain or edit state. */
+  getLiveSnapshot(): WorldSnapshot {
+    return this.sim.world;
+  }
+
+  /** Advance the fixed-step simulation without making a detached copy. */
+  stepLive(dt: number, input: InputIntent): WorldSnapshot {
     const w = this.sim.world;
     w.events = this.pendingEvents;
-    this.pendingEvents = [];
     if (w.phase === 'playing') {
       this.accumulator += Number.isFinite(dt) ? clamp(dt, 0, 0.25) : 0;
       if (input.dashPressed && !this.dashHeld) this.dashQueued = true;
@@ -146,7 +157,13 @@ export class GameplayEngine {
       this.dashQueued = false;
       w.cameraTrauma = 0;
     }
-    return this.getSnapshot();
+    // Publish each nonempty batch exactly once. Eventless frames reuse the empty buffer.
+    if (w.events.length) this.pendingEvents = [];
+    else {
+      this.emptyEvents.length = 0;
+      w.events = this.emptyEvents;
+    }
+    return w;
   }
   private move(input: InputIntent, dt: number) {
     const s = this.sim,
@@ -228,12 +245,12 @@ export class GameplayEngine {
     const s = this.sim,
       w = s.world,
       p = w.player;
-    w.pickups = w.pickups.filter((item) => {
+    let kept = 0;
+    for (const item of w.pickups) {
       item.age += dt;
       let d = distance(p, item);
       if (d < p.pickupRadius && item.age > 0.15) item.magnetized = true;
-      if (!item.magnetized) return true;
-      if (d > 0.58) {
+      if (item.magnetized && d > 0.58) {
         const time = Math.min(0.75, (this.pullTime.get(item.id) ?? 0) + dt);
         this.pullTime.set(item.id, time);
         const speed = 5 + 72 * time * time;
@@ -242,7 +259,10 @@ export class GameplayEngine {
         item.z += (p.z - item.z) * f;
         d = distance(p, item);
       }
-      if (d > 0.58) return true;
+      if (!item.magnetized || d > 0.58) {
+        w.pickups[kept++] = item;
+        continue;
+      }
       this.pullTime.delete(item.id);
       this.combo = this.comboTimer > 0 ? this.combo + 1 : 0;
       this.comboTimer = 0.8;
@@ -259,8 +279,8 @@ export class GameplayEngine {
       else if (item.kind === 'magnet') {
         for (const shard of w.pickups) if (shard.kind.startsWith('xp_')) shard.magnetized = true;
       } else p.xp += item.value;
-      return false;
-    });
+    }
+    w.pickups.length = kept;
     if (p.xp >= p.xpToNext) {
       p.xp -= p.xpToNext;
       p.level++;

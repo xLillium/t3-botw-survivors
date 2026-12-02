@@ -6,15 +6,29 @@ import {
 import { makeDepthUniforms, type DepthSharedUniforms } from '../vfx/DepthShared';
 
 export type GraphicsQuality = 'high' | 'low';
+export type ScreenFlashKind = 'levelup' | 'evolution' | 'boss_spawn' | 'near_death';
+
+const SCREEN_FLASHES = {
+  levelup:    { r: 1.00, g: 0.82, b: 0.34, peak: 0.20, duration: 0.15 },
+  evolution:  { r: 0.22, g: 0.94, b: 1.00, peak: 0.22, duration: 0.16 },
+  boss_spawn: { r: 0.98, g: 0.24, b: 0.14, peak: 0.22, duration: 0.17 },
+  near_death: { r: 1.00, g: 0.98, b: 0.96, peak: 0.26, duration: 0.11 },
+} as const;
 
 class PhaseGradeEffect extends Effect {
   readonly warmth = new THREE.Uniform(0);
   readonly climax = new THREE.Uniform(0);
+  readonly screenFlashColor = new THREE.Uniform(new THREE.Vector3());
+  readonly screenFlashAlpha = new THREE.Uniform(0);
+  readonly lowHealth = new THREE.Uniform(0);
+  readonly heartbeatPulse = new THREE.Uniform(0);
 
   constructor() {
     super('PhaseGrade', /* glsl */ `
       uniform float uWarmth;
       uniform float uClimax;
+      uniform vec3 uScreenFlashColor;
+      uniform float uScreenFlashAlpha, uLowHealth, uHeartbeatPulse;
 
       void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
         vec3 color = max(inputColor.rgb, vec3(0.0));
@@ -34,11 +48,23 @@ class PhaseGradeEffect extends Effect {
         vec2 edge = 2.0 * uv - 1.0;
         float vignette = smoothstep(0.23, 1.95, dot(edge, edge));
         color *= 1.0 - mix(0.18, 0.34, uClimax) * vignette;
-        outputColor = vec4(color + shadowFloor * shadows, inputColor.a);
+        color += shadowFloor * shadows;
+        luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        float lh = clamp(uLowHealth, 0.0, 1.0);
+        color = mix(color, vec3(luma), lh * 0.34);
+        float redVig = vignette * lh * (0.24 + 0.22 * clamp(uHeartbeatPulse, 0.0, 1.0));
+        color = mix(color, vec3(0.42, 0.035, 0.045), clamp(redVig, 0.0, 0.62));
+        color = mix(color, max(color, uScreenFlashColor), uScreenFlashAlpha * 0.72)
+          + uScreenFlashColor * (uScreenFlashAlpha * 0.28);
+        outputColor = vec4(color, inputColor.a);
       }
     `, { blendFunction: BlendFunction.SRC });
     this.uniforms.set('uWarmth', this.warmth);
     this.uniforms.set('uClimax', this.climax);
+    this.uniforms.set('uScreenFlashColor', this.screenFlashColor);
+    this.uniforms.set('uScreenFlashAlpha', this.screenFlashAlpha);
+    this.uniforms.set('uLowHealth', this.lowHealth);
+    this.uniforms.set('uHeartbeatPulse', this.heartbeatPulse);
   }
 }
 
@@ -199,6 +225,8 @@ export class PostPipeline {
   private readonly optics = new ImpactOpticalEffect();
   private reducedMotion = false;
   private readonly flashPulse = new DecayEnvelope();
+  private readonly screenFlash = new DecayEnvelope();
+  private lowHealthTarget = 0;
   private readonly heatPulse = new DecayEnvelope();
   private readonly lensPulse = new DecayEnvelope();
   private readonly framePulse = new DecayEnvelope();
@@ -338,12 +366,33 @@ export class PostPipeline {
     this.optics.frame.value = peak;
   }
 
+  triggerScreenFlash(kind: ScreenFlashKind): void {
+    const flash = SCREEN_FLASHES[kind];
+    this.grade.screenFlashColor.value.set(flash.r, flash.g, flash.b);
+    this.screenFlash.start(flash.peak, flash.duration);
+    this.grade.screenFlashAlpha.value = flash.peak * (this.reducedMotion ? 0.35 : 1);
+  }
+
+  setLowHealth(intensity: number, heartbeatPulse: number): void {
+    this.lowHealthTarget = Number.isFinite(intensity) ? THREE.MathUtils.clamp(intensity, 0, 1) : 0;
+    this.grade.heartbeatPulse.value = !this.reducedMotion && Number.isFinite(heartbeatPulse)
+      ? THREE.MathUtils.clamp(heartbeatPulse, 0, 1) : 0;
+  }
+
   isOpticalActive(): boolean {
     const o = this.optics;
     return Math.max(o.first.value.w, o.second.value.w, o.flash.value, o.heat.value.z, o.lens.value.w, o.frame.value) > 0.001;
   }
 
   reset(): void {
+    this.lowHealthTarget = this.grade.lowHealth.value = this.grade.heartbeatPulse.value = 0;
+    this.screenFlash.clear();
+    this.grade.screenFlashAlpha.value = 0;
+    this.grade.screenFlashColor.value.set(0, 0, 0);
+    this.resetImpactOptics();
+  }
+
+  private resetImpactOptics(): void {
     const o = this.optics;
     o.first.value.set(0, 0, 0, 0);
     o.second.value.set(0, 0, 0, 0);
@@ -361,11 +410,19 @@ export class PostPipeline {
 
   setReducedMotion(enabled: boolean): void {
     this.reducedMotion = enabled;
-    if (enabled) this.reset();
+    if (enabled) {
+      this.resetImpactOptics();
+      this.grade.heartbeatPulse.value = 0;
+    }
+    this.grade.screenFlashAlpha.value = this.screenFlash.advance(0) * (enabled ? 0.35 : 1);
   }
 
   update(dt: number): void {
-    if (this.reducedMotion || !Number.isFinite(dt) || dt <= 0) return;
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    this.grade.screenFlashAlpha.value = this.screenFlash.advance(dt) * (this.reducedMotion ? 0.35 : 1);
+    const remaining = this.grade.lowHealth.value - this.lowHealthTarget;
+    this.grade.lowHealth.value = this.lowHealthTarget + (Math.abs(remaining) < 0.0001 ? 0 : remaining * Math.exp(-dt * 9));
+    if (this.reducedMotion) return;
     for (let i = 0; i < 2; i++) {
       const wave = i === 0 ? this.optics.first.value : this.optics.second.value;
       if (wave.w === 0) continue;

@@ -383,6 +383,9 @@ interface Glint {
   b: number;
   alpha: number;
   follow: boolean;
+  orbitRadius: number;
+  orbitPhase: number;
+  orbitSpeed: number;
 }
 
 /** Camera-facing additive glints: flashes, star glints, rune glyphs, embers, leaves. */
@@ -406,7 +409,7 @@ class GlintBatch {
       this.items.push({
         active: false, age: 0, duration: 0.2, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
         drag: 0, gravity: 0, size0: 0.5, size1: 0.5, rot: 0, spin: 0, shape: 0,
-        r: 1, g: 1, b: 1, alpha: 1, follow: false,
+        r: 1, g: 1, b: 1, alpha: 1, follow: false, orbitRadius: 0, orbitPhase: 0, orbitSpeed: 0,
       });
     }
   }
@@ -446,6 +449,7 @@ class GlintBatch {
     g.b = color.b * intensity;
     g.alpha = 1;
     g.follow = false;
+    g.orbitRadius = 0;
     return g;
   }
 
@@ -486,6 +490,12 @@ class GlintBatch {
       pos[i3] = g.follow ? px + g.x : g.x;
       pos[i3 + 1] = g.follow ? py + g.y : g.y;
       pos[i3 + 2] = g.follow ? pz + g.z : g.z;
+      if (g.orbitRadius > 0) {
+        const angle = g.orbitPhase + g.age * g.orbitSpeed;
+        const radius = g.orbitRadius * (1 - 0.26 * ease);
+        pos[i3] += Math.cos(angle) * radius;
+        pos[i3 + 2] += Math.sin(angle) * radius;
+      }
       prm[i4] = size;
       prm[i4 + 1] = g.rot;
       prm[i4 + 2] = g.shape;
@@ -699,6 +709,8 @@ interface Ring {
   intensity: number;
   alpha: number;
   rotY: number;
+  tiltX: number;
+  tiltZ: number;
   spin: number;
   color: THREE.Color;
 }
@@ -727,7 +739,7 @@ class RingBatch {
       this.items.push({
         active: false, age: 0, duration: 0.4, x: 0, y: 0, z: 0, startR: 0.4, endR: 3,
         follow: false, yOffset: 0.04, rise: 0, style: 0, intensity: 1, alpha: 1, rotY: 0, spin: 2.5,
-        color: new THREE.Color(),
+        color: new THREE.Color(), tiltX: 0, tiltZ: 0,
       });
     }
   }
@@ -764,6 +776,7 @@ class RingBatch {
     r.intensity = intensity;
     r.alpha = 1;
     r.rotY = rotY;
+    r.tiltX = r.tiltZ = 0;
     r.spin = style === RS_SUCTION ? -4.0 : 2.5;
     setHexColor(r.color, hex);
     return r;
@@ -788,7 +801,7 @@ class RingBatch {
       r.rotY += r.spin * dt;
       if (r.follow) _obj.position.set(px, py + r.yOffset + r.age * r.rise, pz);
       else _obj.position.set(r.x, r.y + r.age * r.rise, r.z);
-      _obj.rotation.set(0, r.rotY, 0);
+      _obj.rotation.set(r.tiltX, r.rotY, r.tiltZ);
       _obj.scale.set(rad, 1, rad);
       _obj.updateMatrix();
       this.mesh.setMatrixAt(n, _obj.matrix);
@@ -1345,6 +1358,9 @@ export class VfxSystem {
   private emitTrail = false;
   private chimeCooldown = 0;
   private reducedMotion = false;
+  private quality: 'high' | 'low' = 'high';
+  private dustWindX = 0;
+  private dustWindZ = 0;
 
   // Player anchor (refreshed before events are handled)
   private px = 0;
@@ -1728,6 +1744,55 @@ export class VfxSystem {
     this.rng = createSeededRandom(this.seed);
   }
 
+  public setQuality(quality: 'high' | 'low'): void {
+    this.quality = quality;
+  }
+
+  public setWind(dirX: number, dirZ: number, strength: number): void {
+    const speed = 0.8 + THREE.MathUtils.clamp(strength, 0, 1) * 1.1;
+    this.dustWindX = dirX * speed;
+    this.dustWindZ = dirZ * speed;
+  }
+
+  public spawnFootstepDust(x: number, z: number, foot: 'left' | 'right', running: boolean): void {
+    const small = this.quality === 'low' || this.reducedMotion;
+    const count = running && !small ? 2 : 1;
+    const size = (running ? 0.37 : 0.27) * (small ? 0.75 : 1);
+    const y = getTerrainHeight(x, z) + 0.08;
+    for (let i = 0; i < count; i++) {
+      const kick = (foot === 'left' ? -1 : 1) * i * 0.24;
+      this.spawnDust(x, y, z, kick, 0, size * (1 - i * 0.25), 0.32 + this.rng() * 0.10);
+    }
+  }
+
+  private spawnDust(x: number, y: number, z: number, vx: number, vz: number, size: number, duration: number): void {
+    const speed = this.reducedMotion ? 0.4 : 1;
+    const puff = this.smoke.spawn(x, y, z, (this.dustWindX + vx) * speed,
+      (0.34 + size * 0.48) * speed, (this.dustWindZ + vz) * speed, 0, duration,
+      size * 0.38, size, '#d4bb87', '#b69a69', '#917b58', SS_SPIRIT, this.rng);
+    puff.drag = 0.75;
+  }
+
+  public spawnDashBurst(x: number, z: number, facingAngle: number, phase: 'start' | 'end'): void {
+    const launch = phase === 'start';
+    const small = this.quality === 'low' || this.reducedMotion;
+    const count = small ? (launch ? 3 : 2) : (launch ? 6 : 4);
+    const dx = Math.sin(facingAngle), dz = Math.cos(facingAngle);
+    for (let i = 0; i < count; i++) {
+      const side = (this.rng() - 0.5) * 0.52;
+      const along = launch ? -0.8 - this.rng() * 0.6 : 0.2 + this.rng() * 0.6;
+      const sx = x + dz * side, sz = z - dx * side;
+      const size = (0.56 + this.rng() * 0.24) * (this.reducedMotion ? 0.66 : 1);
+      this.spawnDust(sx, getTerrainHeight(sx, sz) + 0.11, sz,
+        dx * along + dz * side * 3, dz * along - dx * side * 3, size, 0.35 + this.rng() * 0.1);
+    }
+    const length = (launch ? 0.86 : 0.58) * (this.reducedMotion ? 0.65 : 1);
+    const skid = this.spawnGroundDecal(x - dx * length * 0.7, z - dz * length * 0.7,
+      1, launch ? 0.40 : 0.36, false, '#877751', '#baa276', 0.7);
+    skid.mesh.rotation.y = facingAngle;
+    skid.mesh.scale.set(launch ? 0.13 : 0.10, 0.1, length);
+  }
+
   public setHeroSockets(sockets: HeroVfxSockets | null, coupling?: HeroVfxCoupling | null): void {
     this.sockets = sockets;
     this.coupling = coupling ?? null;
@@ -1802,9 +1867,11 @@ export class VfxSystem {
     this.strips.finish(stepDt, this.seed, animTime, reducedMotion);
     this.updateTransientPools(stepDt, animTime);
     this.updateShapeBatches();
-    this.glints.update(stepDt, this.px, this.py, this.pz);
+    // The draft freezes simulation elapsed time. The ring and motes use presentation time.
+    const burstDt = snapshot.phase === 'levelup' ? dt : stepDt;
+    this.glints.update(burstDt, this.px, this.py, this.pz);
     this.smoke.update(stepDt);
-    this.rings.update(stepDt, this.px, this.py, this.pz);
+    this.rings.update(burstDt, this.px, this.py, this.pz);
     this.jelly.update(stepDt);
     this.splats.update(stepDt);
     this.damageNumbers.update(stepDt, reducedMotion);
@@ -3575,17 +3642,41 @@ export class VfxSystem {
         this.handlePickupCollected(ev.kind, ev.comboIndex, reducedMotion);
         break;
 
-      case 'level_up':
-      case 'evolution_unlocked': {
-        const isEvo = ev.type === 'evolution_unlocked';
+      case 'level_up': {
         const y = getTerrainHeight(ev.x, ev.z);
-        if (isEvo) this.opticalCallback?.('evolution', ev.x, ev.z, 0.82);
-        this.spawnLightPillar(ev.x, y, ev.z, isEvo ? 2.45 : 1.95, isEvo ? 6.2 : 4.8, isEvo ? 1.35 : 0.95, '#46eed4', '#ffdb69', true, 1.35);
+        const count = reducedMotion ? 8 : this.quality === 'low' ? 10 : 22;
+        const ring = this.rings.spawn(ev.x, ev.z, 0.5, reducedMotion ? 2.0 : 3.2,
+          0.74, '#ffe086', false, 0.08, 0, RS_SHOCK, 1.15, 0, 0);
+        // Fit the ring to the local slope once so its far edge stays visible on hills.
+        ring.tiltX = Math.atan(getTerrainHeight(ev.x, ev.z - 0.5) - getTerrainHeight(ev.x, ev.z + 0.5));
+        ring.tiltZ = Math.atan(getTerrainHeight(ev.x + 0.5, ev.z) - getTerrainHeight(ev.x - 0.5, ev.z));
+        ring.spin = 0;
+        ring.alpha = reducedMotion ? 0.46 : 0.78;
+        this.spawnFlashLight(ev.x, y + 1.6, ev.z, '#ffdc91', reducedMotion ? 0.45 : 1.35, 0.42);
+        for (let i = 0; i < count; i++) {
+          const size = (0.17 + this.rng() * 0.16) * (reducedMotion ? 0.8 : 1);
+          const mote = this.glints.spawn(G_STAR, ev.x, y + 0.14 + this.rng() * 0.52, ev.z,
+            size, size * 0.46, 0.95 + this.rng() * 0.4, C_CHAKRAM_GOLD, 1.6);
+          mote.orbitPhase = i * 2.39996;
+          mote.orbitRadius = 0.52 + this.rng() * 0.93;
+          mote.orbitSpeed = reducedMotion ? 0.22 : 0.9 + this.rng() * 0.5;
+          const drift = reducedMotion ? 0.09 : 0.24;
+          mote.vx = this.dustWindX * drift;
+          mote.vz = this.dustWindZ * drift;
+          mote.vy = reducedMotion ? 0.72 : 1.3 + this.rng() * 0.9;
+          mote.rot = i * 0.72;
+        }
+        break;
+      }
+      case 'evolution_unlocked': {
+        const y = getTerrainHeight(ev.x, ev.z);
+        this.opticalCallback?.('evolution', ev.x, ev.z, 0.82);
+        this.spawnLightPillar(ev.x, y, ev.z, 2.45, 6.2, 1.35, '#46eed4', '#ffdb69', true, 1.35);
         this.spawnShockRing(ev.x, ev.z, 0.6, 2.8, 0.65, '#ffe47a', true, 0.06, 0.24, RS_CHIME, 0.8);
         this.spawnShockRing(ev.x, ev.z, 0.5, 3.6, 0.85, '#54f7e4', true, 0.04, 0.16, RS_SHOCK, 0.68);
         this.spawnGroundDecal(ev.x, ev.z, 2.4, 1.4, true, '#242010', '#ffe47a', 1.4);
         this.spawnFlashLight(ev.x, y + 2.0, ev.z, '#ffdc91', 1.8, 0.42);
-        const stars = reducedMotion ? 4 : isEvo ? 12 : 8;
+        const stars = reducedMotion ? 4 : 12;
         for (let i = 0; i < stars; i++) {
           const a = i * 2.39996;
           const g = this.glints.spawn(G_STAR, Math.cos(a) * 1.55, 0.5 + (i % 3) * 0.38, Math.sin(a) * 1.55,
@@ -3595,7 +3686,7 @@ export class VfxSystem {
           g.vy = reducedMotion ? 0.22 : 2.8;
         }
         if (!reducedMotion) {
-          this.spawnSparkBurst(ev.x, y + 0.3, ev.z, isEvo ? 20 : 12, 2.8, 5.8, 2.2, 0.75, '#ffe885', 1.9);
+          this.spawnSparkBurst(ev.x, y + 0.3, ev.z, 20, 2.8, 5.8, 2.2, 0.75, '#ffe885', 1.9);
         }
         break;
       }
@@ -4616,7 +4707,7 @@ export class VfxSystem {
     colorHex: string,
     glowHex: string,
     intensity = 1,
-  ): void {
+  ): GroundDecalSlot {
     const slot = this.decalPool[this.decalCursor];
     this.decalCursor = (this.decalCursor + 1) % MAX_DECALS;
 
@@ -4633,6 +4724,7 @@ export class VfxSystem {
     setHexColor(u.uGlowColor.value as THREE.Color, glowHex);
     u.uProgress.value = 0;
     u.uIntensity.value = intensity;
+    return slot;
   }
 
   private spawnLightPillar(

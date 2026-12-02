@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { getTerrainHeight, type PickupKind, type PickupSnapshot } from '../types/contracts';
+import { getTerrainHeight, type GameplayEvent, type PickupKind, type PickupSnapshot } from '../types/contracts';
 import { createBotwToonMaterial } from '../utils/toonMaterial';
 
 interface MagnetVisualSlot {
@@ -24,6 +24,15 @@ const MAX_XP_LARGE = 90;
 const MAX_HEARTS = 48;
 const MAX_GROUND_HALOS = 460;
 const MAX_RARE_PICKUPS = 24;
+const MAX_COLLECT_POPS = 64;
+const PICKUP_SCALE: Record<PickupKind, number> = {
+  xp_small: 0.88, xp_medium: 1.12, xp_large: 1.38, heart: 1.05, magnet: 1.12, chest: 1.38,
+};
+
+interface CollectBatch {
+  mesh: THREE.InstancedMesh;
+  alpha: THREE.InstancedBufferAttribute;
+}
 
 // Pose one authored template, then upload each part into a fixed GPU instance pool.
 class PickupParts {
@@ -84,6 +93,14 @@ export class PickupVisualPool {
   // Instanced faceted Crimson Heart Crystal + Golden Filigree Collar
   private readonly heartRubyMesh: THREE.InstancedMesh;
   private readonly heartGoldMesh: THREE.InstancedMesh;
+  private readonly collectJewels: CollectBatch;
+  private readonly collectHearts: CollectBatch;
+  private readonly pops = Array.from({ length: MAX_COLLECT_POPS }, () => ({
+    kind: 'xp_small' as PickupKind, age: 0, active: false, x: 0, y: 0, z: 0, rotation: 0,
+  }));
+  private popCapacity = MAX_COLLECT_POPS;
+  private popCursor = 0;
+  private lastEvents?: GameplayEvent[];
 
   // Instanced jewel ground glow discs
   private readonly groundHaloMesh: THREE.InstancedMesh;
@@ -173,6 +190,8 @@ export class PickupVisualPool {
 
     // 2. Faceted Crimson Heart Crystal + Golden Hylian Crown Collar
     const heartGeo = this.trackGeo(this.createFacetedHeartGeometry());
+    this.collectJewels = this.createCollectBatch(rupeeGeo);
+    this.collectHearts = this.createCollectBatch(heartGeo);
     const heartCollarGeo = this.trackGeo(this.createHeartCrown());
 
     const heartMat = this.trackMat(
@@ -278,7 +297,117 @@ export class PickupVisualPool {
     this.chestParts = new PickupParts(this.chest.group, this.root);
   }
 
-  public update(_dt: number, elapsed: number, pickups: PickupSnapshot[]): void {
+  private createCollectBatch(geometry: THREE.BufferGeometry): CollectBatch {
+    const alpha = new THREE.InstancedBufferAttribute(new Float32Array(MAX_COLLECT_POPS), 1);
+    alpha.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('aAlpha', alpha);
+    const material = this.trackMat(new THREE.MeshLambertMaterial({
+      transparent: true, depthWrite: false, vertexColors: geometry.hasAttribute('color'),
+    }));
+    material.onBeforeCompile = shader => {
+      shader.vertexShader = 'attribute float aAlpha; varying float vCollectAlpha;\n' + shader.vertexShader
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n vCollectAlpha = aAlpha;');
+      shader.fragmentShader = 'varying float vCollectAlpha;\n' + shader.fragmentShader
+        .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.a *= vCollectAlpha;');
+    };
+    const mesh = new THREE.InstancedMesh(geometry, material, MAX_COLLECT_POPS);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.setColorAt(0, this.tmpColor);
+    mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    mesh.count = 0;
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    this.root.add(mesh);
+    return { mesh, alpha };
+  }
+
+  public setQuality(quality: 'high' | 'low'): void {
+    this.popCapacity = quality === 'low' ? 24 : MAX_COLLECT_POPS;
+    this.popCursor %= this.popCapacity;
+    for (let i = this.popCapacity; i < MAX_COLLECT_POPS; i++) this.pops[i].active = false;
+  }
+
+  public reset(): void {
+    this.lastEvents = undefined;
+    this.popCursor = 0;
+    for (const pop of this.pops) pop.active = false;
+    this.collectHearts.mesh.visible = this.collectJewels.mesh.visible = false;
+    this.collectHearts.mesh.count = this.collectJewels.mesh.count = 0;
+    this.xpSmallMesh.count = this.xpMediumMesh.count = this.xpLargeMesh.count = 0;
+    this.heartGoldMesh.count = this.heartRubyMesh.count = this.groundHaloMesh.count = 0;
+    this.chestParts.submit(0);
+    this.magnetParts.submit(0);
+  }
+
+  private updateCollectPops(
+    dt: number, elapsed: number, events: GameplayEvent[] | undefined,
+    playerX: number | undefined, playerZ: number | undefined, reducedMotion: boolean,
+  ): void {
+    if (events && events !== this.lastEvents) {
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        if (ev.type !== 'pickup_collected') continue;
+        const pop = this.pops[this.popCursor];
+        this.popCursor = (this.popCursor + 1) % this.popCapacity;
+        pop.active = true;
+        pop.age = 0;
+        pop.kind = ev.kind;
+        pop.x = ev.x;
+        pop.y = getTerrainHeight(ev.x, ev.z) + 0.45;
+        pop.z = ev.z;
+        pop.rotation = elapsed * 2.6 + i * 0.9;
+      }
+    }
+    this.lastEvents = events;
+    const chestY = playerX !== undefined && playerZ !== undefined ? getTerrainHeight(playerX, playerZ) + 1 : undefined;
+    this.collectJewels.mesh.count = this.collectHearts.mesh.count = 0;
+    for (let i = 0; i < this.popCapacity; i++) {
+      const pop = this.pops[i];
+      if (!pop.active) continue;
+      pop.age += dt;
+      const t = pop.age / (reducedMotion ? 0.18 : 0.26);
+      if (t >= 1) {
+        pop.active = false;
+        continue;
+      }
+      const glide = t * t * (3 - 2 * t);
+      const back = Math.min(1, t / 0.40) - 1;
+      const crest = reducedMotion ? 1.18 : 1.55;
+      const tuck = THREE.MathUtils.smoothstep(t, 0.4, 1);
+      const scale = 1 + (crest - 1) * (1 + back * back * (2.70158 * back + 1.70158)) - (crest - 0.45) * tuck;
+      const arc = 4 * t * (1 - t) * (reducedMotion ? 0.24 : 0.85);
+      this.dummyObj.position.set(
+        THREE.MathUtils.lerp(pop.x, playerX ?? pop.x, glide),
+        THREE.MathUtils.lerp(pop.y, chestY ?? (pop.y + 0.55), glide) + arc,
+        THREE.MathUtils.lerp(pop.z, playerZ ?? pop.z, glide),
+      );
+      this.dummyObj.rotation.set(0, pop.rotation + (reducedMotion ? 0 : t * 1.2), 0);
+      this.dummyObj.scale.setScalar(PICKUP_SCALE[pop.kind] * scale);
+      this.dummyObj.updateMatrix();
+      const batch = pop.kind === 'heart' ? this.collectHearts : this.collectJewels;
+      const index = batch.mesh.count++;
+      batch.mesh.setMatrixAt(index, this.dummyObj.matrix);
+      batch.mesh.setColorAt(index, this.haloPalette[pop.kind]);
+      batch.alpha.setX(index, 1 - glide);
+    }
+    this.submitCollectBatch(this.collectJewels);
+    this.submitCollectBatch(this.collectHearts);
+  }
+
+  private submitCollectBatch({ mesh, alpha }: CollectBatch): void {
+    mesh.visible = mesh.count > 0;
+    if (mesh.visible) {
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.instanceColor!.needsUpdate = true;
+      alpha.needsUpdate = true;
+    }
+  }
+
+  public update(
+    dt: number, elapsed: number, pickups: PickupSnapshot[], events?: GameplayEvent[],
+    playerX?: number, playerZ?: number, reducedMotion = false,
+  ): void {
+    this.updateCollectPops(dt, elapsed, events, playerX, playerZ, reducedMotion);
     let smallIdx = 0;
     let medIdx = 0;
     let largeIdx = 0;
@@ -319,8 +448,7 @@ export class PickupVisualPool {
           groundY + 0.48 + Math.sin(phase) * 0.10 + (p.magnetized ? 0.18 : 0);
         const spin = elapsed * (p.magnetized ? 7.5 : 2.6) + p.id * 0.9;
         const tilt = p.magnetized ? 0.28 : 0.12;
-        const baseScale =
-          p.kind === 'xp_small' ? 0.88 : p.kind === 'xp_medium' ? 1.12 : 1.38;
+        const baseScale = PICKUP_SCALE[p.kind];
 
         this.dummyObj.position.set(p.x, hoverY, p.z);
         this.dummyObj.rotation.set(tilt, spin, 0);
@@ -395,6 +523,8 @@ export class PickupVisualPool {
 
   public dispose(): void {
     this.scene.remove(this.root);
+    this.collectHearts.mesh.dispose();
+    this.collectJewels.mesh.dispose();
     this.xpSmallMesh.dispose();
     this.xpMediumMesh.dispose();
     this.xpLargeMesh.dispose();

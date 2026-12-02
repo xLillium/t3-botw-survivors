@@ -497,8 +497,15 @@ function createPointedHylianEarGeometry(side: -1 | 1): THREE.BufferGeometry {
  *    so luminous white sclera ALWAYS frames both inner and outer corners of Link's almond eye!
  */
 function createScleraGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(0.0205, 22, 16);
+  const geo = new THREE.SphereGeometry(0.0205, 28, 20);
   geo.scale(1.12, 0.94, 0.84);
+  // Soft cool upper-lash cast shadow across the top of the white, plus a faint corner shade.
+  paintVertexColors(geo, (x, y, _z, _u, _v, out) => {
+    const lash = smoothstep(0.004, 0.0125, y);
+    const corner = smoothstep(0.012, 0.022, Math.abs(x)) * 0.35;
+    const k = Math.min(1, lash + corner);
+    out.setRGB(1 - 0.27 * k, 1 - 0.24 * k, 1 - 0.13 * k);
+  });
   return geo;
 }
 

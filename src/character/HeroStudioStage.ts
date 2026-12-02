@@ -93,14 +93,14 @@ export class HeroStudioStage {
       depthWrite: false,
       fog: false,
       uniforms: {
-        uZenith: { value: new THREE.Color('#3F86C0') },
-        uMid: { value: new THREE.Color('#8DBCC8') },
+        uZenith: { value: new THREE.Color('#2F8FB4') },
+        uMid: { value: new THREE.Color('#86C6C4') },
         uHorizon: { value: STUDIO_MIST },
         uSunTint: { value: new THREE.Color('#FFD78E') },
         uSunDir: { value: STUDIO_SUN_DIR },
-        uFarPeak: { value: new THREE.Color('#7893A8') },
-        uMidHill: { value: new THREE.Color('#66878A') },
-        uForest: { value: new THREE.Color('#4A6845') },
+        uFarPeak: { value: new THREE.Color('#6F9CB0') },
+        uMidHill: { value: new THREE.Color('#5E8F8C') },
+        uForest: { value: new THREE.Color('#557A52') },
         uCloud: { value: new THREE.Color('#FFF5E0') },
         uCloudShade: { value: new THREE.Color('#B5BCC0') },
         uTime: this.uTime,
@@ -134,18 +134,23 @@ export class HeroStudioStage {
           // Painterly cumulus banks, warm-edged where backlit.
           vec2 cp = vec2(az * 2.6, h * 7.5);
           float c = sFbm(cp + vec2(uTime * 0.004, 1.7)) * smoothstep(0.55, 0.12, h) * smoothstep(0.02, 0.12, h);
-          float cloud = smoothstep(0.40, 0.66, c);
+          float cloud = smoothstep(0.36, 0.72, c);
           float shade = smoothstep(0.62, 0.40, sFbm(cp * 1.6 + 4.0));
           vec3 cloudCol = mix(uCloud, uCloudShade, shade * 0.5);
           cloudCol = mix(cloudCol, uSunTint * 1.12, pow(sunDot, 4.0) * 0.7);
-          col = mix(col, cloudCol, cloud * 0.72);
+          col = mix(col, cloudCol, cloud * 0.78);
+          // Low misty sunlit cloud shelf drifting over the far range.
+          float shelf = sFbm(vec2(az * 1.4 + uTime * 0.003, h * 4.0 + 8.0));
+          float shelfM = smoothstep(0.42, 0.7, shelf) * smoothstep(0.2, 0.06, h) * smoothstep(-0.01, 0.05, h);
+          col = mix(col, mix(uCloud, uSunTint, 0.35 + 0.4 * pow(sunSide, 3.0)), shelfM * 0.55);
 
           // Craggy far peaks, rolling mid foothills and a forest treeline, each dissolving into mist.
           float farH = -0.02 + 0.17 * pow(sRidge(az * 1.35 + 0.6, 2.0), 1.6);
           float midH = -0.03 + 0.10 * sFbm(vec2(az * 2.4 + 9.0, 5.0)) + 0.025 * sRidge(az * 4.0, 8.0);
           float forestH = -0.045 + 0.055 * sFbm(vec2(az * 3.1 + 2.0, 11.0))
             + 0.012 * sNoise(vec2(az * 70.0, 3.0)) + 0.006 * sNoise(vec2(az * 160.0, 6.0));
-          float aa = 0.004;
+          // Lens depth of field: the whole vista sits far out of focus behind the hero.
+          float aa = 0.016;
           float farM = smoothstep(farH + aa, farH - aa, h);
           float midM = smoothstep(midH + aa, midH - aa, h);
           float forestM = smoothstep(forestH + aa, forestH - aa, h);
@@ -247,6 +252,48 @@ export class HeroStudioStage {
       shadowTint: '#4F6E6A',
       shadowTintStrength: 0.45,
     }));
+    // Depth of field: past the plinth the meadow melts into a dreamy out-of-focus painterly field of
+    // sunlit gold-green swathes, turquoise haze pools and soft warm light patches (no flat mid-field).
+    const baseCompile = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, renderer) => {
+      baseCompile.call(mat, shader, renderer);
+      shader.uniforms.uStudioTime = this.uTime;
+      shader.uniforms.uSunDir = { value: STUDIO_SUN_DIR };
+      shader.vertexShader = 'varying vec3 vMeadowWorld;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n  vMeadowWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+      );
+      shader.fragmentShader = `
+        varying vec3 vMeadowWorld;
+        uniform float uStudioTime;
+        uniform vec3 uSunDir;
+        ${NOISE_GLSL}
+      ` + shader.fragmentShader.replace(
+        '#include <tonemapping_fragment>',
+        `{
+          float dist = length(vMeadowWorld.xz - cameraPosition.xz);
+          float defocus = smoothstep(3.2, 8.5, dist);
+          vec2 q = vMeadowWorld.xz;
+          float swathe = sFbm(q * 0.11 + vec2(3.0, 1.0));
+          float pool = sFbm(q * 0.07 + vec2(-5.0, 9.0) + uStudioTime * 0.002);
+          // Linear, pre-tone-map: sunlit gold-green swathes, deeper olive, turquoise haze pools.
+          vec3 gold = vec3(0.47, 0.33, 0.07);
+          vec3 green = vec3(0.17, 0.22, 0.045);
+          vec3 teal = vec3(0.12, 0.26, 0.23);
+          vec3 far = mix(green, gold, smoothstep(0.35, 0.7, swathe));
+          far = mix(far, teal, smoothstep(0.5, 0.75, pool) * 0.55);
+          vec2 toward = normalize(vMeadowWorld.xz - cameraPosition.xz + 1e-4);
+          float sunward = pow(max(0.0, dot(toward, normalize(uSunDir.xz))), 2.0);
+          far = mix(far, vec3(0.72, 0.4, 0.1), sunward * 0.4);
+          // Soft warm light patches dappling the far meadow (large, out-of-focus).
+          float dapple = smoothstep(0.58, 0.78, sFbm(q * 0.32 + 11.0));
+          far += vec3(0.3, 0.18, 0.05) * dapple * 0.6;
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, far, defocus * 0.88);
+        }
+        #include <tonemapping_fragment>`,
+      );
+    };
+    mat.customProgramCacheKey = () => 'hero_studio_meadow_dof_v1';
     const meadow = new THREE.Mesh(ring, mat);
     meadow.name = 'StudioMeadow';
     meadow.rotation.x = -Math.PI * 0.5;
@@ -645,7 +692,7 @@ export class HeroStudioStage {
   // ------------------------------------------------------------------------------------------
   private buildBokeh(): void {
     const random = createSeededRandom(0xb0ce);
-    const count = 260;
+    const count = 620;
     const pos = new Float32Array(count * 3);
     const size = new Float32Array(count);
     const phase = new Float32Array(count);
@@ -653,21 +700,26 @@ export class HeroStudioStage {
     for (let i = 0; i < count; i++) {
       const layer = random();
       let r: number, y: number, s: number;
-      if (layer < 0.28) {
+      if (layer < 0.16) {
         // Foreground: large, soft, out-of-focus discs drifting close to the lens.
         r = 0.75 + random() * 1.6;
         y = 0.6 + random() * 1.6;
-        s = 0.05 + random() * 0.07;
-      } else if (layer < 0.65) {
-        // Mid layer: crisp embers around the hero.
-        r = 1.2 + random() * 2.6;
-        y = 0.3 + random() * 2.4;
-        s = 0.018 + random() * 0.03;
+        s = 0.05 + random() * 0.08;
+      } else if (layer < 0.46) {
+        // Mid layer: crisp hot embers swirling around the hero.
+        r = 1.1 + random() * 2.4;
+        y = 0.25 + random() * 2.5;
+        s = 0.016 + random() * 0.03;
+      } else if (layer < 0.8) {
+        // Dense golden depth-of-field bokeh field behind the hero.
+        r = 2.8 + random() * 3.8;
+        y = 0.4 + random() * 3.2;
+        s = 0.07 + random() * 0.13;
       } else {
         // Deep background pollen haze.
-        r = 4.0 + random() * 7.0;
-        y = 0.5 + random() * 4.2;
-        s = 0.05 + random() * 0.12;
+        r = 6.5 + random() * 5.5;
+        y = 0.6 + random() * 4.6;
+        s = 0.08 + random() * 0.16;
       }
       const a = random() * Math.PI * 2;
       pos[i * 3] = Math.cos(a) * r;
@@ -709,7 +761,7 @@ export class HeroStudioStage {
           gl_PointSize = clamp(px, 2.0, 150.0);
           // Fade discs that drift right against the lens; twinkle the embers.
           float twinkle = 0.62 + 0.38 * sin(t * 1.7 + aPhase * 11.0);
-          vAlpha = smoothstep(0.3, 0.95, dist) * twinkle * mix(1.0, 0.38, smoothstep(30.0, 110.0, px));
+          vAlpha = smoothstep(0.3, 0.95, dist) * twinkle * mix(1.0, 0.6, smoothstep(30.0, 110.0, px));
           vSoft = smoothstep(14.0, 70.0, px);
           vTint = aTint;
           gl_Position = projectionMatrix * mv;

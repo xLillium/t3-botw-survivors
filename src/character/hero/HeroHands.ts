@@ -184,8 +184,12 @@ export function buildHeroHand(
       p.y += 0.005 * across ** 2 * (1 - v) ** 3;
     },
   );
-  add('Fingerless glove palm', palm, mats.gloveMat, true, (_x, _y, _z, u, v, c) => {
-    c.setScalar(0.91 + 0.09 * Math.sin(Math.PI * u) ** 2 + 0.035 * Math.sin(Math.PI * v));
+  add('Fingerless glove palm', palm, mats.gloveMat, true, (x, y, z, u, v, c) => {
+    // Supple leather: worn sheen across the knuckles, pebbled grain and a darker stitched hem.
+    const grain = Math.sin(x * 2100 + y * 1300) * Math.sin(z * 1700 - y * 900);
+    const hem = smoothstep(0.82, 0.97, v) + smoothstep(0.12, 0.02, v);
+    c.setScalar((0.91 + 0.09 * Math.sin(Math.PI * u) ** 2 + 0.035 * Math.sin(Math.PI * v)) * (1 + 0.05 * grain) * (1 - 0.16 * hem));
+    c.r *= 1.04;
   });
 
   const strap = handShell(

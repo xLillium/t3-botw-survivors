@@ -32,18 +32,18 @@ interface CameraLook {
 }
 
 /**
- * Portrait presets tuned from rendered frames of Aelion: eyes sit at ~1.78m, the hair crown at
- * ~2.0m and the chibi head is ~0.42m wide, so the face centre is ~1.74m, the bust centre ~1.46m
- * and the full-body centre ~0.98m. Narrow FOV on close-ups keeps the face free of wide-angle distortion.
+ * Portrait presets tuned to Aelion's 6.6-head heroic proportions (~1.74m tall):
+ * eyes sit at ~1.59m, skull/hair crown at ~1.75m, bust centre at ~1.34m, full-body centre at ~0.90m.
+ * Narrow FOV on close-ups keeps the face free of wide-angle distortion.
  */
 export const HERO_CAMERA_PRESETS: Record<HeroCameraPreset, CameraLook & { label: string }> = {
-  face: { label: 'Face Close-Up', yaw: 0.28, elev: 1.76, dist: 1.4, targetX: 0, targetY: 1.74, fov: 28 },
-  face_front: { label: 'Front', yaw: 0.0, elev: 1.75, dist: 1.4, targetX: 0, targetY: 1.74, fov: 28 },
-  face_side: { label: 'Side', yaw: -Math.PI * 0.5, elev: 1.75, dist: 1.5, targetX: 0, targetY: 1.74, fov: 28 },
-  bust: { label: '3/4 Bust', yaw: 0.34, elev: 1.6, dist: 2.05, targetX: 0, targetY: 1.46, fov: 32 },
-  full: { label: 'Full Body', yaw: 0.3, elev: 1.2, dist: 3.9, targetX: 0, targetY: 0.98, fov: 34 },
-  back: { label: 'Back', yaw: Math.PI - 0.22, elev: 1.22, dist: 3.9, targetX: 0, targetY: 0.98, fov: 34 },
-  orbit: { label: 'Auto Orbit', yaw: 0.45, elev: 1.36, dist: 4.15, targetX: 0, targetY: 1.0, fov: 36 },
+  face: { label: 'Face Close-Up', yaw: -0.32, elev: 1.60, dist: 0.88, targetX: 0, targetY: 1.59, fov: 28 },
+  face_front: { label: 'Front', yaw: 0.0, elev: 1.60, dist: 0.88, targetX: 0, targetY: 1.59, fov: 28 },
+  face_side: { label: 'Side', yaw: Math.PI * 0.5, elev: 1.60, dist: 0.94, targetX: 0, targetY: 1.59, fov: 28 },
+  bust: { label: '3/4 Bust', yaw: -0.34, elev: 1.42, dist: 1.62, targetX: 0, targetY: 1.38, fov: 32 },
+  full: { label: 'Full Body', yaw: 0.28, elev: 1.08, dist: 3.35, targetX: 0, targetY: 0.90, fov: 34 },
+  back: { label: 'Back', yaw: Math.PI - 0.22, elev: 1.12, dist: 3.35, targetX: 0, targetY: 0.92, fov: 34 },
+  orbit: { label: 'Auto Orbit', yaw: 0.45, elev: 1.24, dist: 3.65, targetX: 0, targetY: 0.94, fov: 36 },
 };
 
 const PRESET_ORDER: HeroCameraPreset[] = ['face', 'face_front', 'face_side', 'bust', 'full', 'back', 'orbit'];
@@ -330,14 +330,15 @@ export class HeroShowcase {
     this.scene.background = new THREE.Color('#77B9E8');
     this.scene.fog = new THREE.Fog('#A8D8F0', 12, 34);
 
-    // Studio portrait rig for BotW cel shading: soft cool sky/grass hemisphere fill, a warm key
-    // from Aelion's front-upper-left (+x is his left) so the cel terminator reads across the
-    // nose and cheek in 3/4 portraits, and a subtle cool rim from his back-right.
-    const hemi = new THREE.HemisphereLight('#E4F3FF', '#6EA346', 1.5);
+    // Studio portrait rig for BotW cel shading: balanced cool sky/grass hemisphere fill, a crisp
+    // warm side-key sun from viewer's upper-left (-x) so the warm orange-ochre cel terminator cuts
+    // across the nose & cheek in 3/4 portraits (and lights the left-facing side profile cleanly!),
+    // plus a subtle sunlit rim from back-right.
+    const hemi = new THREE.HemisphereLight('#D4EBFF', '#6F994D', 0.85);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight('#FFF1C9', 2.3);
-    sun.position.set(3.6, 7.2, 6.4);
+    const sun = new THREE.DirectionalLight('#FFEEC0', 2.55);
+    sun.position.set(-6.2, 4.4, 2.2);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 1;
@@ -350,8 +351,8 @@ export class HeroShowcase {
     this.studioSun = sun;
     this.scene.add(sun);
 
-    const rimFill = new THREE.DirectionalLight('#9CEEFF', 0.6);
-    rimFill.position.set(-5, 3.5, -5);
+    const rimFill = new THREE.DirectionalLight('#C8EEFF', 0.52);
+    rimFill.position.set(5.2, 3.8, -4.6);
     this.scene.add(rimFill);
 
     // Sculpted ancient limestone pedestal ringed by emerald grass meadow

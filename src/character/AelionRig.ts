@@ -1,48 +1,57 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createBotwToonMaterial } from '../utils/toonMaterial';
+import {
+  computeSmoothOutlineNormals,
+  createBotwToonMaterial,
+  createDistanceScaledOutlineMaterial,
+} from '../utils/toonMaterial';
 import {
   createBladeTexture,
+  createIrisTexture,
   createLeatherTexture,
   createScarfTexture,
   createTunicTexture,
   DynamicFaceCanvas,
+  type HeroExpression,
 } from './HeroTextures';
+import { buildHeroHeadAndFace, type HeroFaceController } from './hero/HeroHeadFace';
+import { buildHeroHair } from './hero/HeroHair';
+import { type OutlineSpec } from './hero/HeroSculptUtils';
 
-function createInflatedOutlineGeo(source: THREE.BufferGeometry, thickness: number): THREE.BufferGeometry {
-  const geo = source.index ? source.toNonIndexed() : source.clone();
-  if (!geo.attributes.normal) geo.computeVertexNormals();
-  const pos = geo.attributes.position;
-  const norm = geo.attributes.normal;
-  for (let i = 0; i < pos.count; i++) {
-    const nx = norm.getX(i);
-    const ny = norm.getY(i);
-    const nz = norm.getZ(i);
-    const len = Math.hypot(nx, ny, nz) || 1;
-    pos.setXYZ(
-      i,
-      pos.getX(i) + (nx / len) * thickness,
-      pos.getY(i) + (ny / len) * thickness,
-      pos.getZ(i) + (nz / len) * thickness,
-    );
-  }
-  geo.deleteAttribute('uv');
-  return geo;
-}
-
-function normalizeForMerge(geo: THREE.BufferGeometry, includeUv: boolean): THREE.BufferGeometry {
+function normalizeForMerge(
+  geo: THREE.BufferGeometry,
+  includeUv: boolean,
+  includeColor: boolean,
+  includeSkin: boolean,
+): THREE.BufferGeometry {
   const out = geo.index ? geo.toNonIndexed() : geo.clone();
   if (!out.attributes.normal) out.computeVertexNormals();
+  const count = out.attributes.position.count;
   if (includeUv) {
     if (!out.attributes.uv) {
-      out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(out.attributes.position.count * 2), 2));
+      out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
     }
   } else if (out.attributes.uv) {
     out.deleteAttribute('uv');
   }
-  // Strip any extra non-standard attributes so mergeGeometries never rejects a pair
+  if (includeColor) {
+    if (!out.attributes.color) {
+      const white = new Float32Array(count * 3);
+      white.fill(1);
+      out.setAttribute('color', new THREE.BufferAttribute(white, 3));
+    }
+  } else if (out.attributes.color) {
+    out.deleteAttribute('color');
+  }
+  const keep = new Set(['position', 'normal']);
+  if (includeUv) keep.add('uv');
+  if (includeColor) keep.add('color');
+  if (includeSkin) {
+    keep.add('skinIndex');
+    keep.add('skinWeight');
+  }
   for (const name of Object.keys(out.attributes)) {
-    if (name !== 'position' && name !== 'normal' && name !== 'uv') {
+    if (!keep.has(name)) {
       out.deleteAttribute(name);
     }
   }
@@ -99,10 +108,11 @@ function mergeBoneStaticMeshes(group: THREE.Object3D): void {
   for (const b of buckets.values()) {
     if (b.meshes.length < 2) continue;
     const includeUv = b.meshes.some((m) => Boolean(m.geometry.attributes.uv));
+    const includeColor = b.meshes.some((m) => Boolean(m.geometry.attributes.color));
     const baked: THREE.BufferGeometry[] = [];
     for (const m of b.meshes) {
       m.updateMatrix();
-      const g = normalizeForMerge(m.geometry, includeUv);
+      const g = normalizeForMerge(m.geometry, includeUv, includeColor, false);
       g.applyMatrix4(m.matrix);
       baked.push(g);
     }
@@ -293,6 +303,7 @@ export class AelionRig {
   readonly root: THREE.Group;
   readonly bones: AelionBones;
   readonly faceCanvas: DynamicFaceCanvas;
+  private readonly faceController: HeroFaceController;
 
   readonly scarfRibbonA: ContinuousScarfRibbon;
   readonly scarfRibbonB: ContinuousScarfRibbon;
@@ -315,25 +326,78 @@ export class AelionRig {
     bodyScale.name = 'BodyScale';
     this.root.add(bodyScale);
 
-    // Painterly procedural textures (reuse leatherTex with color tint on cuffs to stay lean on texture slots)
+    // Painterly procedural textures
     const tunicTex = createTunicTexture();
     const leatherTex = createLeatherTexture('#7D5033', '#A26D47');
     const scarfTex = createScarfTexture();
     const bladeTex = createBladeTexture();
+    const irisTex = createIrisTexture();
     this.faceCanvas = new DynamicFaceCanvas();
-    this.ownedTextures.push(tunicTex, leatherTex, scarfTex, bladeTex);
+    this.ownedTextures.push(tunicTex, leatherTex, scarfTex, bladeTex, irisTex);
 
-    // Cohesive BotW cel-shaded materials
-    const skinMat = createBotwToonMaterial({ color: '#F7CEA6', rimColor: '#FFF4D4', rimStrength: 0.25, soft: true });
-    const faceMat = createBotwToonMaterial({
-      color: '#FFFFFF',
-      map: this.faceCanvas.texture,
-      rimColor: '#FFF5D8',
-      rimStrength: 0.22,
+    // Cohesive BotW cel-shaded materials (warm golden-peach skin with amber cel terminator & cheek blush!)
+    const skinMat = createBotwToonMaterial({
+      color: '#EDB380',
+      rimColor: '#FFEFC2',
+      rimStrength: 0.38,
+      rimPower: 2.2,
+      shadowTint: '#C86432',
+      shadowTintStrength: 0.68,
+      vertexColors: true,
       soft: true,
     });
-    const hairMat = createBotwToonMaterial({ color: '#DC9A3E', rimColor: '#FFF3B0', rimStrength: 0.44 });
-    const hairDarkMat = createBotwToonMaterial({ color: '#BA7928', rimColor: '#FFE896', rimStrength: 0.34 });
+    const faceSkinMat = createBotwToonMaterial({
+      color: '#F0B886',
+      rimColor: '#FFF1C6',
+      rimStrength: 0.40,
+      rimPower: 2.1,
+      shadowTint: '#C96230',
+      shadowTintStrength: 0.72,
+      vertexColors: true,
+      soft: true,
+    });
+    const irisMat = createBotwToonMaterial({
+      color: '#FFFFFF',
+      map: irisTex,
+      emissive: '#1076A8',
+      emissiveIntensity: 0.14,
+      rimColor: '#DFF8FF',
+      rimStrength: 0.12,
+      soft: true,
+    });
+    const scleraMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.08, soft: true });
+    const lashMat = createBotwToonMaterial({ color: '#291912', rimStrength: 0.05 });
+    const browMat = createBotwToonMaterial({ color: '#946722', rimColor: '#F5D67B', rimStrength: 0.18 });
+    const lipLineMat = createBotwToonMaterial({ color: '#99533B', rimStrength: 0.05 });
+    const mouthInteriorMat = createBotwToonMaterial({ color: '#7D2C26', rimStrength: 0.0 });
+    const teethMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.05 });
+    const earringMat = createBotwToonMaterial({
+      color: '#2B8BE0',
+      emissive: '#1766B8',
+      emissiveIntensity: 0.18,
+      rimColor: '#CBEBFF',
+      rimStrength: 0.55,
+    });
+    const hairMat = createBotwToonMaterial({
+      color: '#D9A73F',
+      rimColor: '#FFF2A8',
+      rimStrength: 0.44,
+      shadowTint: '#94641E',
+      shadowTintStrength: 0.42,
+      hairSpecColor: '#FFF0B2',
+      hairSpecStrength: 0.42,
+      vertexColors: true,
+    });
+    const hairDarkMat = createBotwToonMaterial({
+      color: '#BA852A',
+      rimColor: '#FFE896',
+      rimStrength: 0.34,
+      shadowTint: '#7A4E16',
+      shadowTintStrength: 0.45,
+      hairSpecColor: '#FFE599',
+      hairSpecStrength: 0.32,
+      vertexColors: true,
+    });
     const tunicMat = createBotwToonMaterial({
       color: '#FFFFFF',
       map: tunicTex,
@@ -391,7 +455,9 @@ export class AelionRig {
 
     this.hitTintMaterials.push(
       skinMat,
+      faceSkinMat,
       hairMat,
+      hairDarkMat,
       tunicMat,
       tunicSolidMat,
       undershirtMat,
@@ -401,18 +467,31 @@ export class AelionRig {
       cuffMat,
     );
 
-    // Shared BackSide ink outline materials (1 per palette -> merges cleanly per bone!)
-    const outlineDarkMat = new THREE.MeshBasicMaterial({ color: '#2A1D16', side: THREE.BackSide });
-    const outlineHairMat = new THREE.MeshBasicMaterial({ color: '#593616', side: THREE.BackSide });
-
-    // Track pending outline specs so we attach them as sibling meshes after transforms are set,
-    // allowing mergeBoneStaticMeshes() to collapse all outlines per bone into 1 draw call!
-    const pendingOutlines: Array<{
-      parent: THREE.Object3D;
-      source: THREE.Mesh;
-      thickness: number;
-      mat: THREE.Material;
-    }> = [];
+    // Shared smooth-normal camera-distance-scaled BackSide ink outlines (batched directly into SkinnedMeshes!)
+    const outlineDarkMat = createDistanceScaledOutlineMaterial({
+      color: '#2B211E',
+      width: 0.0052,
+      refDistance: 3.4,
+      minScale: 0.38,
+      maxScale: 2.35,
+      depthBias: 0.0009,
+    });
+    const outlineFaceMat = createDistanceScaledOutlineMaterial({
+      color: '#633B28',
+      width: 0.0036,
+      refDistance: 3.4,
+      minScale: 0.36,
+      maxScale: 2.15,
+      depthBias: 0.0008,
+    });
+    const outlineHairMat = createDistanceScaledOutlineMaterial({
+      color: '#5B3A18',
+      width: 0.0042,
+      refDistance: 3.4,
+      minScale: 0.36,
+      maxScale: 2.2,
+      depthBias: 0.0008,
+    });
 
     const addShadowMesh = (
       parent: THREE.Object3D,
@@ -427,7 +506,7 @@ export class AelionRig {
       m.castShadow = castShadow;
       m.receiveShadow = receiveShadow;
       if (outlineThickness > 0) {
-        pendingOutlines.push({ parent, source: m, thickness: outlineThickness, mat: outlineMat });
+        m.userData.outline = { material: outlineMat } satisfies OutlineSpec;
       }
       parent.add(m);
       return m;
@@ -572,188 +651,58 @@ export class AelionRig {
     weaponSocketBack.rotation.set(0.08, 0, -2.55);
     spineUpper.add(weaponSocketBack);
 
-    // ==================== NECK & EXPRESSIVE FACE HEAD ====================
+    // ==================== NECK & SCULPTED BOTW LINK HEAD + FACE (STAGE 1) ====================
     const neck = new THREE.Group();
     neck.name = 'Neck';
-    neck.position.set(0, 0.30, 0.01);
+    neck.position.set(0, 0.285, 0.005);
     spineUpper.add(neck);
-
-    const neckMesh = addShadowMesh(neck, new THREE.CylinderGeometry(0.068, 0.08, 0.11, 12), skinMat, 0, false);
-    neckMesh.position.y = 0.04;
 
     const head = new THREE.Group();
     head.name = 'Head';
-    head.position.set(0, 0.105, 0.01);
+    head.position.set(0, 0.095, 0.008);
     neck.add(head);
 
-    // Stylized sculpted anime-adventure head (receiveShadow = false to eliminate shadow acne on face!)
-    const headGeo = new THREE.SphereGeometry(0.208, 32, 24);
-    const hPos = headGeo.attributes.position;
-    for (let i = 0; i < hPos.count; i++) {
-      let hx = hPos.getX(i);
-      let hy = hPos.getY(i);
-      let hz = hPos.getZ(i);
-      if (hy < 0) {
-        const chinT = Math.min(1, -hy / 0.208);
-        hx *= 1 - chinT * 0.23;
-        if (hz > 0) hz *= 1 - chinT * 0.04;
-        else hz *= 1 - chinT * 0.22;
-      }
-      hy *= 1.07;
-      hPos.setXYZ(i, hx, hy, hz);
-    }
-    headGeo.computeVertexNormals();
+    const { earL, earR, faceController } = buildHeroHeadAndFace(spineUpper, neck, head, {
+      skinMat,
+      faceSkinMat,
+      irisMat,
+      scleraMat,
+      lashMat,
+      browMat,
+      lipLineMat,
+      mouthInteriorMat,
+      teethMat,
+      earringMat,
+      outlineFaceMat,
+    });
+    this.faceController = faceController;
 
-    const headMesh = addShadowMesh(head, headGeo, faceMat, 0.013, false);
-    headMesh.position.y = 0.175;
-    headMesh.rotation.y = -Math.PI * 0.5;
+    // ==================== STAGE 2: VOLUMETRIC CLUMPED BOTW HAIR ====================
+    const hairTieMat = createBotwToonMaterial({ color: '#394652', rimColor: '#98B4CC', rimStrength: 0.25 });
+    const { ahoge, ponytail } = buildHeroHair(head, {
+      hairMat,
+      hairDarkMat,
+      hairTieMat,
+      outlineHairMat,
+    });
 
-    // Pointed Hylian Adventurer Ears
-    const makeEar = (side: -1 | 1): THREE.Group => {
-      const earGroup = new THREE.Group();
-      earGroup.position.set(side * 0.195, 0.155, -0.01);
-      head.add(earGroup);
-
-      const earGeo = new THREE.ConeGeometry(0.044, 0.175, 8);
-      earGeo.scale(0.55, 1.0, 0.8);
-      const earMesh = addShadowMesh(earGroup, earGeo, skinMat, 0.008, false, false);
-      earMesh.position.set(side * 0.065, 0.025, -0.02);
-      earMesh.rotation.z = -side * 1.18;
-      earMesh.rotation.y = -side * 0.35;
-      return earGroup;
-    };
-    const earL = makeEar(1);
-    const earR = makeEar(-1);
-
-    // ==================== SCULPTED SWEPT BOTW HAIR (OPEN FOREHEAD, EYES 100% VISIBLE!) ====================
-    const hairGroup = new THREE.Group();
-    hairGroup.position.set(0, 0.175, 0);
-    head.add(hairGroup);
-
-    // Hair cap sits high & tilted back slightly so forehead, brows, and big amber eyes shine clearly!
-    const crownGeo = new THREE.SphereGeometry(0.226, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.48);
-    crownGeo.scale(1.04, 1.08, 1.06);
-    const crownMesh = addShadowMesh(hairGroup, crownGeo, hairMat, 0.012, false, true);
-    crownMesh.position.set(0, 0.055, -0.032);
-    crownMesh.rotation.x = -0.34;
-
-    // Back skull hair volume covering nape smoothly
-    const backCapGeo = new THREE.SphereGeometry(0.218, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62);
-    const backCap = addShadowMesh(hairGroup, backCapGeo, hairMat, 0.011, false, true);
-    backCap.position.set(0, 0.01, -0.055);
-    backCap.rotation.x = -1.12;
-
-    const makeHairLock = (
-      parent: THREE.Object3D,
-      length: number,
-      width: number,
-      thickness: number,
-      curve: number,
-      mat: THREE.Material,
-    ): THREE.Mesh => {
-      // Flip ConeGeometry via rotateX(PI) so triangle winding & outward normals stay 100% valid!
-      const geo = new THREE.ConeGeometry(1, 1, 8, 5);
-      geo.rotateX(Math.PI);
-      const p = geo.attributes.position;
-      for (let i = 0; i < p.count; i++) {
-        // After rotateX(PI), base is at y = +0.5 and tip is at y = -0.5 -> map t: 0 at base, 1 at tip
-        const t = 0.5 - p.getY(i);
-        const px = p.getX(i) * width * (1 - t * 0.14);
-        const pz = p.getZ(i) * thickness * (1 - t * 0.25);
-        const py = -t * length;
-        const bend = Math.sin(t * Math.PI * 0.85) * curve;
-        p.setXYZ(i, px, py, pz + bend);
-      }
-      geo.computeVertexNormals();
-      // Subtle warm dark-gold outline on properly wound hair locks (merged per bone!)
-      return addShadowMesh(parent, geo, mat, 0.005, false, false, outlineHairMat);
-    };
-
-    // Parted Link-inspired BotW hero bangs: lush golden-chestnut fringe sweeping down to graze brows!
-    const bangSpecs: Array<[number, number, number, number, number, number, number, number, number]> = [
-      // Lush swept center-right & center-left fringe locks framing forehead gracefully
-      [-0.036, 0.212, 0.168, -0.16, -0.08, -0.22, 0.165, 0.068, 0.042],
-      [0.044, 0.212, 0.166, -0.16, 0.08, 0.30, 0.155, 0.064, 0.042],
-      // Flanking diagonal temple bangs framing outer brows
-      [-0.108, 0.205, 0.145, -0.14, -0.26, -0.40, 0.185, 0.066, 0.040],
-      [0.114, 0.205, 0.145, -0.14, 0.26, 0.40, 0.185, 0.066, 0.040],
-      // Iconic Link-style long sideburns framing cheeks outside the eyes
-      [-0.185, 0.145, 0.088, 0.04, -0.35, -0.18, 0.245, 0.052, 0.032],
-      [0.185, 0.145, 0.088, 0.04, 0.35, 0.18, 0.245, 0.052, 0.032],
-      // Windswept crown side spikes giving unmistakable anime-adventure silhouette!
-      [-0.175, 0.205, -0.02, -0.2, -0.45, -0.92, 0.21, 0.064, 0.035],
-      [0.175, 0.205, -0.02, -0.2, 0.45, 0.92, 0.21, 0.064, 0.035],
-      [-0.14, 0.23, -0.10, -0.12, -0.35, -0.68, 0.19, 0.058, 0.03],
-      [0.14, 0.23, -0.10, -0.12, 0.35, 0.68, 0.19, 0.058, 0.03],
-      // Back crown layers
-      [-0.11, 0.16, -0.17, 0.28, -0.4, -0.26, 0.22, 0.072, -0.04],
-      [0.11, 0.16, -0.17, 0.28, 0.4, 0.26, 0.22, 0.072, -0.04],
-      [0.0, 0.17, -0.20, 0.32, 0.0, 0.0, 0.23, 0.08, -0.045],
-    ];
-    for (let i = 0; i < bangSpecs.length; i++) {
-      const [x, y, z, rx, ry, rz, len, width, curve] = bangSpecs[i];
-      const lock = makeHairLock(hairGroup, len, width, width * 0.52, curve, i % 3 === 0 ? hairDarkMat : hairMat);
-      lock.position.set(x, y, z);
-      lock.rotation.set(rx, ry, rz);
-    }
-
-    // Jaunty top ahoge / cowlick tuft
-    const ahoge = new THREE.Group();
-    ahoge.position.set(-0.02, 0.255, 0.03);
-    hairGroup.add(ahoge);
-    const ahogeLock = makeHairLock(ahoge, 0.14, 0.04, 0.026, 0.05, hairMat);
-    ahogeLock.rotation.set(-2.3, 0.2, -0.45);
-
-    // 3-Segment Sculpted Smooth Overlapping Ponytail (with glowing turquoise tie!)
-    const ponytail: THREE.Group[] = [];
-    const ponyTie = addShadowMesh(hairGroup, new THREE.TorusGeometry(0.046, 0.015, 8, 14), this.compassCoreMat, 0, false, false);
-    ponyTie.position.set(0, -0.025, -0.22);
-    ponyTie.rotation.x = Math.PI * 0.35;
-
-    let ponyParent: THREE.Object3D = hairGroup;
-    const ponySpecs = [
-      { rx: 0.054, len: 0.125 },
-      { rx: 0.050, len: 0.115 },
-      { rx: 0.036, len: 0.125 },
-    ];
-    for (let i = 0; i < 3; i++) {
-      const seg = new THREE.Group();
-      if (i === 0) seg.position.set(0, -0.03, -0.225);
-      else seg.position.set(0, -ponySpecs[i - 1].len * 0.72, -0.025);
-      ponyParent.add(seg);
-
-      const geo =
-        i === 2
-          ? new THREE.ConeGeometry(ponySpecs[i].rx, ponySpecs[i].len, 10)
-          : new THREE.SphereGeometry(ponySpecs[i].rx, 10, 10);
-      if (i === 2) {
-        geo.rotateX(Math.PI);
-      } else {
-        geo.scale(1.0, 1.38, 0.92);
-      }
-      const mesh = addShadowMesh(seg, geo, i === 1 ? hairDarkMat : hairMat, 0.008, false, false);
-      mesh.position.set(0, -ponySpecs[i].len * 0.42, -0.01);
-      ponytail.push(seg);
-      ponyParent = seg;
-    }
-
-    // ==================== TERRACOTTA WIND-SCARF & SILKY CONTINUOUS RIBBON TAILS ====================
+    // ==================== SLATE COWL SCARF & SILKY CONTINUOUS RIBBON TAILS ====================
     const scarfCollar = new THREE.Group();
     scarfCollar.name = 'ScarfCollar';
-    scarfCollar.position.set(0, 0.29, 0.005);
+    scarfCollar.position.set(0, 0.255, 0.002);
     spineUpper.add(scarfCollar);
 
-    const collarMain = addShadowMesh(scarfCollar, new THREE.TorusGeometry(0.158, 0.068, 14, 24), scarfMat, 0.011);
+    const collarMain = addShadowMesh(scarfCollar, new THREE.TorusGeometry(0.115, 0.032, 12, 22), scarfMat, 0.008);
     collarMain.rotation.x = Math.PI * 0.5 + 0.14;
     collarMain.scale.set(1.06, 1.0, 0.88);
 
-    const collarUpper = addShadowMesh(scarfCollar, new THREE.TorusGeometry(0.142, 0.05, 12, 22), scarfMat, 0, true, false);
-    collarUpper.position.set(0, 0.042, 0.015);
-    collarUpper.rotation.x = Math.PI * 0.5 - 0.1;
-    collarUpper.scale.set(1.02, 0.96, 0.82);
+    const collarUpper = addShadowMesh(scarfCollar, new THREE.TorusGeometry(0.095, 0.022, 10, 20), scarfMat, 0, true, false);
+    collarUpper.position.set(0, 0.022, 0.008);
+    collarUpper.rotation.x = Math.PI * 0.5 - 0.08;
+    collarUpper.scale.set(1.02, 0.96, 0.84);
 
-    const knot = addShadowMesh(scarfCollar, new THREE.SphereGeometry(0.072, 12, 10), scarfMat, 0, true, false);
-    knot.position.set(-0.07, -0.01, -0.155);
+    const knot = addShadowMesh(scarfCollar, new THREE.SphereGeometry(0.045, 10, 8), scarfMat, 0, true, false);
+    knot.position.set(-0.045, -0.005, -0.115);
     knot.scale.set(1.15, 0.9, 0.85);
 
     // Invisible bone chains driving two silky continuous Catmull-Rom ribbon meshes!
@@ -958,98 +907,143 @@ export class AelionRig {
     const leftLeg = buildLeg(1);
     const rightLeg = buildLeg(-1);
 
-    // Emit pre-inflated BackSide ink outlines as direct sibling meshes on each bone,
-    // then merge rigid same-material static meshes per bone to slash hero draw calls!
-    for (const spec of pendingOutlines) {
-      const outlineGeo = createInflatedOutlineGeo(spec.source.geometry, spec.thickness);
-      const outlineMesh = new THREE.Mesh(outlineGeo, spec.mat);
-      outlineMesh.position.copy(spec.source.position);
-      outlineMesh.rotation.copy(spec.source.rotation);
-      outlineMesh.scale.copy(spec.source.scale);
-      outlineMesh.castShadow = false;
-      outlineMesh.receiveShadow = false;
-      outlineMesh.renderOrder = -1;
-      spec.parent.add(outlineMesh);
-    }
+    // Merge static meshes on swordGroup (kept un-skinned so setSwordDrawn can reparent it)
+    // and attach smooth-normal distance-scaled outline to outlined sword parts.
+    swordGroup.updateMatrixWorld(true);
+    const swordOutlines: THREE.Mesh[] = [];
+    swordGroup.traverse((node) => {
+      if (node instanceof THREE.Mesh && node.userData.outline) {
+        const spec = node.userData.outline as OutlineSpec;
+        const hullGeo = computeSmoothOutlineNormals(node.geometry);
+        const hull = new THREE.Mesh(hullGeo, spec.material);
+        hull.position.copy(node.position);
+        hull.rotation.copy(node.rotation);
+        hull.scale.copy(node.scale);
+        hull.castShadow = false;
+        hull.receiveShadow = false;
+        hull.renderOrder = -1;
+        swordOutlines.push(hull);
+      }
+    });
+    for (const h of swordOutlines) swordGroup.add(h);
+    mergeBoneStaticMeshes(swordGroup);
 
-    const staticBones: THREE.Object3D[] = [
-      pelvis,
-      spineUpper,
-      hairGroup,
-      scarfCollar,
-      compassPivot,
-      leftArm.upperArm,
-      leftArm.forearm,
-      leftArm.hand,
-      rightArm.upperArm,
-      rightArm.forearm,
-      rightArm.hand,
-      swordGroup,
-      leftLeg.shin,
-      leftLeg.foot,
-      rightLeg.shin,
-      rightLeg.foot,
-    ];
-    for (const bone of staticBones) {
-      mergeBoneStaticMeshes(bone);
-    }
-
-    // Batch all articulated body meshes across bones into rigid-weighted SkinnedMeshes
-    // (grouped by material & shadow flags). Keeps the exact bone hierarchy for AelionAnimator
-    // while slashing hero draw calls from ~140 down to ~22 (main + shadow passes combined)!
-    // SwordGroup stays un-skinned so setSwordDrawn() can reparent between hand and back sockets,
+    // Batch all articulated body meshes across bones into smooth/rigid SkinnedMeshes
+    // (grouped by material & shadow flags) AND emit smooth-normal distance-scaled outlines
+    // sharing the EXACT same skeleton & skin weights (zero broken corners, zero joint gaps!).
+    // Dynamic face sub-parts (userData.noSkinBatch) stay live on `head`, swordGroup stays un-skinned,
     // and scarfRibbonA/B stay live Catmull-Rom meshes on root.
     this.root.updateMatrixWorld(true);
     const bodyMeshes: THREE.Mesh[] = [];
-    const isUnderSword = (obj: THREE.Object3D): boolean => {
+    const shouldSkipBatch = (obj: THREE.Object3D): boolean => {
       for (let cur: THREE.Object3D | null = obj; cur; cur = cur.parent) {
-        if (cur === swordGroup) return true;
+        if (cur === swordGroup || cur.userData?.noSkinBatch) return true;
       }
       return false;
     };
     bodyScale.traverse((node) => {
-      if (node instanceof THREE.Mesh && !Array.isArray(node.material) && !isUnderSword(node)) {
+      if (node instanceof THREE.Mesh && !Array.isArray(node.material) && !shouldSkipBatch(node)) {
         bodyMeshes.push(node);
       }
     });
 
     const skinBones: THREE.Bone[] = [];
     const parentBoneIndex = new Map<THREE.Object3D, number>();
+    const ensureBoneIdx = (owner: THREE.Object3D): number => {
+      let idx = parentBoneIndex.get(owner);
+      if (idx === undefined) {
+        const bone = new THREE.Bone();
+        owner.add(bone);
+        bone.updateWorldMatrix(true, false);
+        idx = skinBones.push(bone) - 1;
+        parentBoneIndex.set(owner, idx);
+      }
+      return idx;
+    };
+
     const skinBuckets = new Map<
       string,
-      { source: THREE.Mesh; parts: THREE.BufferGeometry[]; includeUv: boolean }
+      {
+        material: THREE.Material;
+        castShadow: boolean;
+        receiveShadow: boolean;
+        renderOrder: number;
+        parts: THREE.BufferGeometry[];
+        includeUv: boolean;
+        includeColor: boolean;
+      }
     >();
+
+    const pushToBucket = (
+      material: THREE.Material,
+      castShadow: boolean,
+      receiveShadow: boolean,
+      renderOrder: number,
+      bakedGeo: THREE.BufferGeometry,
+    ): void => {
+      const key = `${material.uuid}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}|${renderOrder}`;
+      let bucket = skinBuckets.get(key);
+      if (!bucket) {
+        const hasMap = 'map' in material && Boolean((material as THREE.MeshToonMaterial).map);
+        const hasVCol = Boolean((material as THREE.MeshToonMaterial).vertexColors);
+        bucket = {
+          material,
+          castShadow,
+          receiveShadow,
+          renderOrder,
+          parts: [],
+          includeUv: hasMap,
+          includeColor: hasVCol,
+        };
+        skinBuckets.set(key, bucket);
+      }
+      bucket.parts.push(bakedGeo);
+    };
 
     for (const mesh of bodyMeshes) {
       const parentObj = mesh.parent!;
-      let boneIdx = parentBoneIndex.get(parentObj);
-      if (boneIdx === undefined) {
-        const bone = new THREE.Bone();
-        parentObj.add(bone);
-        bone.updateWorldMatrix(true, false);
-        boneIdx = skinBones.push(bone) - 1;
-        parentBoneIndex.set(parentObj, boneIdx);
-      }
       const mat = mesh.material as THREE.Material;
-      const key = `${mat.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
-      let bucket = skinBuckets.get(key);
-      if (!bucket) {
-        const hasMap = 'map' in mat && Boolean((mat as THREE.MeshToonMaterial).map);
-        bucket = { source: mesh, parts: [], includeUv: hasMap };
-        skinBuckets.set(key, bucket);
-      }
-      const geo = normalizeForMerge(mesh.geometry, bucket.includeUv);
+      const hasMap = 'map' in mat && Boolean((mat as THREE.MeshToonMaterial).map);
+      const hasVCol = Boolean((mat as THREE.MeshToonMaterial).vertexColors);
+      const customRefs = mesh.geometry.userData?.skinBoneRefs as THREE.Object3D[] | undefined;
+
+      // Bake world transform + smooth/rigid skin attributes cleanly
+      const geo = normalizeForMerge(mesh.geometry, hasMap, hasVCol, Boolean(customRefs));
       geo.applyMatrix4(mesh.matrixWorld);
       const vCount = geo.attributes.position.count;
-      const skinIndices = new Uint16Array(vCount * 4);
-      const skinWeights = new Float32Array(vCount * 4);
-      for (let i = 0; i < vCount; i++) {
-        skinIndices[i * 4] = boneIdx;
-        skinWeights[i * 4] = 1;
+
+      if (customRefs && geo.attributes.skinIndex && geo.attributes.skinWeight) {
+        const globalMap = customRefs.map((ref) => ensureBoneIdx(ref));
+        const srcIdx = geo.attributes.skinIndex;
+        const remapped = new Uint16Array(vCount * 4);
+        for (let i = 0; i < vCount; i++) {
+          const base = i * 4;
+          remapped[base + 0] = globalMap[srcIdx.getX(i)] ?? 0;
+          remapped[base + 1] = globalMap[srcIdx.getY(i)] ?? 0;
+          remapped[base + 2] = globalMap[srcIdx.getZ(i)] ?? 0;
+          remapped[base + 3] = globalMap[srcIdx.getW(i)] ?? 0;
+        }
+        geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(remapped, 4));
+      } else {
+        const boneIdx = ensureBoneIdx(parentObj);
+        const skinIndices = new Uint16Array(vCount * 4);
+        const skinWeights = new Float32Array(vCount * 4);
+        for (let i = 0; i < vCount; i++) {
+          skinIndices[i * 4] = boneIdx;
+          skinWeights[i * 4] = 1;
+        }
+        geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+        geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
       }
-      geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
-      geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
-      bucket.parts.push(geo);
+
+      pushToBucket(mat, mesh.castShadow, mesh.receiveShadow, mesh.renderOrder, geo);
+
+      // Emit matching smooth-normal distance-scaled outline sharing the EXACT same skin weights!
+      const outlineSpec = mesh.userData?.outline as OutlineSpec | undefined;
+      if (outlineSpec) {
+        const hullGeo = computeSmoothOutlineNormals(geo);
+        pushToBucket(outlineSpec.material, false, false, -1, hullGeo);
+      }
 
       parentObj.remove(mesh);
       mesh.geometry.dispose();
@@ -1059,13 +1053,19 @@ export class AelionRig {
       const skeleton = new THREE.Skeleton(skinBones);
       this.bodySkeleton = skeleton;
       for (const bucket of skinBuckets.values()) {
-        const merged = mergeGeometries(bucket.parts, false);
-        for (const p of bucket.parts) p.dispose();
+        // Ensure all parts in the bucket share identical attribute sets before mergeGeometries
+        const normalizedParts = bucket.parts.map((p) => {
+          const n = normalizeForMerge(p, bucket.includeUv, bucket.includeColor, true);
+          p.dispose();
+          return n;
+        });
+        const merged = mergeGeometries(normalizedParts, false);
+        for (const p of normalizedParts) p.dispose();
         if (!merged) continue;
-        const skinned = new THREE.SkinnedMesh(merged, bucket.source.material);
-        skinned.castShadow = bucket.source.castShadow;
-        skinned.receiveShadow = bucket.source.receiveShadow;
-        skinned.renderOrder = bucket.source.renderOrder;
+        const skinned = new THREE.SkinnedMesh(merged, bucket.material);
+        skinned.castShadow = bucket.castShadow;
+        skinned.receiveShadow = bucket.receiveShadow;
+        skinned.renderOrder = bucket.renderOrder;
         skinned.frustumCulled = false;
         this.root.add(skinned);
         skinned.bind(skeleton, new THREE.Matrix4());
@@ -1112,6 +1112,16 @@ export class AelionRig {
       shinR: rightLeg.shin,
       footR: rightLeg.foot,
     };
+  }
+
+  /** Drives real 3D eyelids, 3D eyeball gaze, 3D brows, and 3D expression mouth shapes. */
+  setFaceExpression(
+    expression: HeroExpression,
+    blinkAmount: number,
+    gazeX: number,
+    gazeY: number,
+  ): void {
+    this.faceController.update(expression, blinkAmount, gazeX, gazeY);
   }
 
   /** Updates both continuous Catmull-Rom cloth scarf ribbons from current bone transforms! */

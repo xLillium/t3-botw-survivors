@@ -527,6 +527,7 @@ export class AelionAnimator {
       this.applyPoseToBones(this.targetPose);
       this.rig.updateScarfRibbons();
       this.rig.faceCanvas.redraw('cheerful', 0, 0, 0);
+      this.rig.setFaceExpression('cheerful', 0, 0, 0);
       this.rig.bones.swordTipMarker.getWorldPosition(this.tmpTip);
       this.rig.bones.swordBaseMarker.getWorldPosition(this.tmpBase);
       this.bladeTrail.reset(this.tmpTip, this.tmpBase);
@@ -1581,6 +1582,7 @@ export class AelionAnimator {
     this.gazeY += (targetGazeY - this.gazeY) * (1 - Math.exp(-8 * dt));
 
     this.rig.faceCanvas.redraw(expression, blinkAmount, this.gazeX, this.gazeY);
+    this.rig.setFaceExpression(expression, blinkAmount, this.gazeX, this.gazeY);
   }
 
   private applyPoseToBones(p: HeroPose): void {

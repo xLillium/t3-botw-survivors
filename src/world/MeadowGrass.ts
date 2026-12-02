@@ -553,8 +553,8 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
 
   // Root takes the exact ground colour, rich emerald-olive body, sunlit golden-chartreuse tips
   vec3 rootCol = vMgGroundColor * 0.98;
-  vec3 midCol = mix(vec3(.065, .180, .078), vec3(.23, .257, .064), vMgHueTint);
-  vec3 tipCol = mix(vec3(.224, .272, .067), vec3(.38, .36, .078), vMgHueTint);
+  vec3 midCol = mix(vec3(.065, .180, .078), vec3(.213, .237, .081), vMgHueTint);
+  vec3 tipCol = mix(vec3(.224, .272, .067), vec3(.365, .326, .098), vMgHueTint);
   vec3 albedo = mix(rootCol, midCol, smoothstep(0.0, 0.44, h));
   albedo = mix(albedo, tipCol, smoothstep(0.42, 1.0, h));
   float bladeDetail = mix(.53, .23, smoothstep(6., 23., camDist)) * (1.-.7*uClimax);
@@ -570,7 +570,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   float NdotL = dot(N, L);
   float bladeLit = smoothstep(-0.22, 0.38, NdotL);
   float groundLit = smoothstep(-0.06, 0.24, L.y);
-  float litStep = mix(groundLit, bladeLit, bladeDetail * h) * mix(0.46, 1.0, dirShadow);
+  float litStep = mix(groundLit, bladeLit, bladeDetail * h) * mix(.035, 1.0, dirShadow);
 
   vec3 shadowFloor = mix(vec3(0.12, 0.18, 0.26), vec3(0.16, 0.08, 0.11), uClimax);
   vec3 shadowTint = mix(vec3(0.44, 0.55, 0.68), max(uShadowColor * 1.22, shadowFloor), 0.65);
@@ -578,7 +578,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
 
   float waveHighlight = smoothstep(0.26, 0.90, vMgWindCrest) * smoothstep(0.24, 1.0, h);
   float sunLightMod = mix(.87, mix(1.40, 1.06, uClimax), cloudSun) + vMgWindCrest * 0.072 + waveHighlight * 0.19;
-  vec3 litTone = albedo * mix(vec3(1.0), uSunColor, mix(0.46, 0.70, uWarmth)) * sunLightMod;
+  vec3 litTone = albedo * mix(vec3(1.0), uSunColor, mix(.38, .82, uWarmth)) * sunLightMod;
   litTone = mix(shadowTone * 1.10, litTone, mix(.42, 1.0, cloudSun));
   vec3 col = mix(shadowTone, litTone, litStep) + meadowShadowBounce(dirShadow, uClimax);
 
@@ -594,7 +594,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   col += albedo * chloroTrans * uSunColor * sssAmt * bladeDetail;
 
   // Gust tip catchlight rolling across the meadow
-  col += uRimColor * pow(max(0.0001, h), 2.5) * (0.024 + 0.095 * waveHighlight)
+  col += uRimColor * pow(max(0.0001, h), 2.5) * (.024 + .065 * uWarmth + .095 * waveHighlight)
        * cloudSun * dirShadow * bladeDetail;
 
   // Warden sunset grade (matches terrain; no Blood Moon blackout)
@@ -606,7 +606,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
 
   // Strictly sub-bloom base clamp, then apply dynamic VFX point lights
   col = clamp(col, vec3(0.0), vec3(0.92));
-  col *= mix(vec3(1.), vec3(.42,.56,.58), vClearing);
+  col = shadeShrineClearing(col, vMgWorldPos.xz, vClearing, uWindScroll);
   vec3 viewN = normalize((viewMatrix * vec4(N, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
   outgoingLight = min(col + evalMeadowPointLights(viewN, albedo), vec3(0.98));
   #include <opaque_fragment>
@@ -706,7 +706,7 @@ const FLOWER_FRAGMENT_MAIN = /* glsl */ `
   float dirShadow = sampleMeadowShadowMask();
 
   float NdotL = dot(N, L);
-  float litStep = smoothstep(-0.2, 0.4, NdotL) * mix(0.32, 1.0, dirShadow);
+  float litStep = smoothstep(-0.2, 0.4, NdotL) * mix(.08, 1.0, dirShadow);
   vec3 shadowFloor = mix(vec3(0.12, 0.18, 0.26), vec3(0.16, 0.08, 0.11), uClimax);
   vec3 shadowTone = albedo * mix(vec3(0.44, 0.55, 0.68), max(uShadowColor * 1.22, shadowFloor), 0.65);
   vec3 litTone = albedo * mix(vec3(1.0), uSunColor, mix(0.38, 0.62, uWarmth))
@@ -1142,7 +1142,7 @@ export class MeadowGrass {
     }
 
     // 2b. Short delicate tufts sprouting along slab joints (concentric courses + radial seams)
-    const courseWeights = [0, 0.08, 0.32, 0.95, 1.85, 2.5]; // PLAZA_COURSES[0..5]
+    const courseWeights = [0, .36, .54, .95, 1.65, 2.2]; // PLAZA_COURSES[0..5]
     const rowWeights = [0, 0.06, 0.28, 0.85, 1.55, 2.2, 1.4]; // rows 0..6
     const pickWeighted = (weights: readonly number[]): number => {
       let total = 0;

@@ -169,6 +169,33 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
       ctx.fillStyle = i % 3 ? 'rgba(189,167,122,.63)' : 'rgba(218,201,158,.68)';
       ctx.fillRect(x - w * 0.1, z - h * 0.46, w * 0.85, h);
     }
+    const scatter = createSeededRandom(7834 + lane);
+    for (let i = 0; i < (ring ? 105 : 28); i++) {
+      const t = scatter();
+      const [x, z] = at(t, (scatter() - .5) * 2.4);
+      ctx.save();
+      ctx.translate(x, z);
+      ctx.rotate(scatter() * 3);
+      if (i % 4 === 0) {
+        const length = .20 + scatter() * .30;
+        ctx.scale(length, length * .64);
+        const stone = new Path2D();
+        stone.moveTo(-1, -.35); stone.lineTo(-.53, -.80); stone.lineTo(.65, -.59);
+        stone.lineTo(1, .06); stone.lineTo(.43, .73); stone.lineTo(-.86, .51); stone.closePath();
+        ctx.fillStyle = '#73694d'; ctx.fill(stone);
+        ctx.translate(-.06, -.15);
+        ctx.fillStyle = i % 3 ? '#b9ac8a' : '#9a9e85'; ctx.fill(stone);
+      } else {
+        for (let j = 0; j < 5; j++) {
+          ctx.translate((scatter() - .5) * .51, (scatter() - .5) * .35);
+          ctx.rotate(scatter() * 2);
+          ctx.beginPath(); ctx.moveTo(-.13, 0); ctx.quadraticCurveTo(-.01, -.11, .16, .014);
+          ctx.quadraticCurveTo(.01, .075, -.13, 0);
+          ctx.fillStyle = j % 3 ? '#9a793f' : '#cda05a'; ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
     ctx.restore();
   }
   ctx.restore();
@@ -229,7 +256,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   ctx.translate(cx, cy);
   ctx.scale(pxPerMeter, pxPerMeter);
   // Mossy dark-earth mortar bed underneath stone slabs so cracks read as soil & moss
-  ctx.fillStyle = '#5c6642';
+  ctx.fillStyle = '#474537';
   ctx.beginPath();
   ctx.arc(0, 0, 10.12, 0, Math.PI * 2);
   ctx.fill();
@@ -238,7 +265,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   // mineral strokes, occasional hairline fissures and creeping moss/lichen along outer joints.
   const courses = [0.02, 1.92, 3.08, 4.55, 6.05, 7.68, 9.24, 10.12];
   const blocks = [6, 12, 16, 20, 24, 28, 32];
-  const stone = ['#ada48c', '#b7ab8e', '#a59f89', '#b4a58c', '#beb399', '#aaa48c'];
+  const stone = ['#b2a380', '#c4b799', '#82958f', '#a27e55', '#d2c8a9', '#919888', '#ae8f69'];
   for (let row = 0; row < blocks.length; row++) {
     const n = blocks[row];
     const step = Math.PI * 2 / n;
@@ -246,11 +273,15 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
       const a = (i + (row % 2) * 0.48) * step + 0.073 * row;
       const mid = a + step * 0.5;
       const r0 = courses[row] + (row >= 4 ? 0.032 : 0.024);
-      const outerChip = row === 6 ? rng() * 0.24 : row === 5 ? rng() * 0.08 : 0;
+      const outerChip = row === 6 ? rng() * 0.49 : row === 5 ? rng() * 0.08 : 0;
       const r1 = courses[row + 1] - (row >= 4 ? 0.032 : 0.024) - outerChip;
       const gap = (row >= 4 ? 0.032 : 0.024) / ((r0 + r1) * 0.5);
       const slab = new Path2D();
-      slab.arc(0, 0, r1, a + gap, a + step - gap);
+      // Short diagonal breaks interrupt the outer corners of the flags.
+      const chip = .045 + rng() ** 2 * .27;
+      slab.moveTo(Math.cos(a + gap) * (r1 - chip), Math.sin(a + gap) * (r1 - chip));
+      slab.arc(0, 0, r1, a + gap + chip / r1, a + step - gap - chip * .7 / r1);
+      slab.lineTo(Math.cos(a + step - gap) * (r1 - chip * .6), Math.sin(a + step - gap) * (r1 - chip * .6));
       slab.arc(0, 0, r0, a + step - gap, a + gap, true);
       slab.closePath();
       ctx.save();
@@ -286,7 +317,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
         ctx.lineTo(x + 0.04 + rng() * 0.45, z - rng() * 0.10);
         ctx.stroke();
       }
-      if (rng() < (row >= 4 ? 0.34 : 0.18)) {
+      if (rng() < (row >= 4 ? 0.64 : 0.38)) {
         ctx.save();
         ctx.rotate(mid);
         ctx.beginPath();
@@ -295,7 +326,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
         ctx.lineTo(r1 - 0.36, -0.05);
         ctx.lineTo(r1 - 0.52, -0.19);
         ctx.lineWidth = 0.032;
-        ctx.strokeStyle = row >= 4 ? '#687444' : '#85826c';
+        ctx.strokeStyle = row >= 4 ? '#56673c' : '#695f50';
         ctx.stroke();
         ctx.restore();
       }

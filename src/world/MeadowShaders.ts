@@ -17,9 +17,9 @@ export const TELEGRAPH_ZONE_COUNT = 8;
 
 // Linear RGB meadow palette shared identically between CPU grass root sampling
 // and GPU terrain shading so blade bases melt invisibly into the ground.
-export const DEEP_MEADOW_LINEAR = new THREE.Color(0.104, 0.152, 0.034);
+export const DEEP_MEADOW_LINEAR = new THREE.Color(.070, .155, .069);
 export const MID_MEADOW_LINEAR = new THREE.Color(0.208, 0.264, 0.054);
-export const SUNLIT_MEADOW_LINEAR = new THREE.Color(0.312, 0.354, 0.074);
+export const SUNLIT_MEADOW_LINEAR = new THREE.Color(.43, .46, .083);
 export const HIGHLAND_SAGE_LINEAR = new THREE.Color(0.168, 0.212, 0.086);
 export const PATH_EDGE_TINT_LINEAR = new THREE.Color(0.258, 0.194, 0.080);
 export const WORN_PATCH_TINT_LINEAR = new THREE.Color(0.228, 0.188, 0.076);
@@ -86,7 +86,7 @@ export function sampleMeadowTone(x: number, z: number, y: number): number {
   const elevGlow = Math.max(0, Math.min(1, (y + 0.5) * 0.34));
   const groundFold = valueNoise2D(x * 0.29 - z * 0.07, z * 0.23 + 4.7);
   const tone = nMacro * 0.40 + nMid * 0.23 + groundFold * 0.23 + elevGlow * 0.14;
-  return Math.max(0, Math.min(1, (tone - 0.46) * 1.48 + 0.49));
+  return Math.max(0, Math.min(1, (tone - 0.46) * 2.25 + 0.49));
 }
 
 /**
@@ -274,13 +274,13 @@ export const MEADOW_NOISE_GLSL = /* glsl */ `
  */
 export const MEADOW_CLOUD_SHADOW_GLSL = /* glsl */ `
   float sampleBotwCloudSun(vec2 worldXZ, vec2 windScroll) {
-    vec2 drift = worldXZ * 0.024 - windScroll * 0.036;
+    vec2 drift = worldXZ * vec2(.058,.034) - windScroll * 0.036;
     float w = botwVNoise(drift * 0.85 + vec2(4.2, -1.7)) - 0.5;
     vec2 q = drift + vec2(w * 0.65, -w * 0.52);
     float c1 = botwVNoise(q);
     float c2 = botwVNoise(mat2(0.80, -0.60, 0.60, 0.80) * q * 2.03 + vec2(17.1, 31.7));
     float cumulus = c1 * 0.68 + c2 * 0.32;
-    return smoothstep(0.32, 0.66, cumulus);
+    return smoothstep(.33, .57, cumulus);
   }
 `;
 

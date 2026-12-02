@@ -40,7 +40,7 @@ const TAU = Math.PI * 2;
 
 export const HIGH_GRASS_COUNT = 39200;
 export const LOW_GRASS_COUNT = 18400;
-const PLAZA_RIM_TARGET = 280;
+const PLAZA_RIM_TARGET = 430;
 const PLAZA_CRACK_TARGET = 370;
 const MEADOW_SPARE_FACTOR = 1.12;
 /** Plaza candidates spread over this leading fraction of the candidate order. */
@@ -472,6 +472,7 @@ const GRASS_VERTEX_MAIN = /* glsl */ `
   vec3 mgC2 = mgInst[2];
   vec3 mgInvSq = 1.0 / max(vec3(dot(mgC0, mgC0), dot(mgC1, mgC1), dot(mgC2, mgC2)), vec3(1e-6));
   vec3 mgOrigin = instanceMatrix[3].xyz;
+  transformed.y *= mix(.64, 1., smoothstep(.32,1.22,distance(mgOrigin.xz,uPushers[0].xy)));
   float mgBladeH = max(0.12, length(mgC1));
 
   // Rolling spring wind + travelling gust wave + per-blade flutter
@@ -544,13 +545,12 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
 
   // Root takes the exact ground colour, rich emerald-olive body, sunlit golden-chartreuse tips
   vec3 rootCol = vMgGroundColor * 0.98;
-  vec3 midCol = mix(vec3(0.104, 0.183, 0.044), vec3(0.238, 0.295, 0.067), vMgHueTint);
-  vec3 tipCol = mix(vec3(0.255, 0.349, 0.084), vec3(0.465, 0.448, 0.114), vMgHueTint);
+  vec3 midCol = mix(vec3(.065, .180, .078), vec3(0.238, 0.295, 0.067), vMgHueTint);
+  vec3 tipCol = mix(vec3(0.255, 0.349, 0.084), vec3(.51, .49, .086), vMgHueTint);
   vec3 albedo = mix(rootCol, midCol, smoothstep(0.0, 0.44, h));
   albedo = mix(albedo, tipCol, smoothstep(0.42, 1.0, h));
 
   // Shared cloud shadows + real directional cast shadows (identical to terrain)
-  // On Low quality (uCloudShadowStrength == 0), hold a balanced 0.86 sun factor so tips stay lush, not pale.
   float cloudSun = uCloudShadowStrength > 0.001
     ? mix(1.0, sampleBotwCloudSun(vMgWorldPos.xz, uWindScroll), uCloudShadowStrength)
     : 0.86;
@@ -567,9 +567,9 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   vec3 shadowTone = albedo * shadowTint;
 
   float waveHighlight = smoothstep(0.26, 0.90, vMgWindCrest) * smoothstep(0.24, 1.0, h);
-  float sunLightMod = mix(0.80, 1.08, cloudSun) + vMgWindCrest * 0.072 + waveHighlight * 0.19;
+  float sunLightMod = mix(.87, mix(1.40, 1.06, uClimax), cloudSun) + vMgWindCrest * 0.072 + waveHighlight * 0.19;
   vec3 litTone = albedo * mix(vec3(1.0), uSunColor, mix(0.46, 0.70, uWarmth)) * sunLightMod;
-  litTone = mix(shadowTone * 1.10, litTone, mix(0.44, 1.0, cloudSun));
+  litTone = mix(shadowTone * 1.10, litTone, mix(.42, 1.0, cloudSun));
   vec3 col = mix(shadowTone, litTone, litStep);
 
   // Root occlusion softens through the lower half of the blade.

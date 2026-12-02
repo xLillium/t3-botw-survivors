@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { HeroExpression } from '../HeroTextures';
 import {
   assignSmoothSkinWeights,
@@ -53,6 +54,7 @@ export class HeroFaceController {
     private readonly mouthFierce: THREE.Object3D,
     private readonly mouthWince: THREE.Object3D,
     private readonly winceSquintGroup: THREE.Object3D,
+    private readonly mouthGrin: THREE.Object3D | null = null,
   ) {
     this.update('cheerful', 0, 0, 0);
   }
@@ -132,7 +134,8 @@ export class HeroFaceController {
       this.browR.rotation.set(0.03, -0.25, -browTilt);
 
       this.mouthNeutral.visible = expression === 'determined' || expression === 'exhausted';
-      this.mouthSmile.visible = expression === 'cheerful' || expression === 'triumphant';
+      this.mouthSmile.visible = expression === 'cheerful' || (expression === 'triumphant' && !this.mouthGrin);
+      if (this.mouthGrin) this.mouthGrin.visible = expression === 'triumphant';
       this.mouthFierce.visible = expression === 'fierce';
       this.mouthWince.visible = expression === 'wince';
     }
@@ -172,7 +175,7 @@ function createSculptedHeadGeometry(): THREE.BufferGeometry {
     // Taper lower jaw into Link's youthful soft-V oval (avoid overly sharp alien chin!)
     if (y < 0.048) {
       const jawT = smoothstep(0.048, -0.046, y);
-      rx *= 1 - jawT * 0.22;
+      rx *= 1 - jawT * 0.27;
       rzFront *= 1 + smoothstep(0.015, -0.025, y) * 0.06;
       rzBack *= 1 - jawT * 0.44;
     }
@@ -254,7 +257,9 @@ function createSculptedHeadGeometry(): THREE.BufferGeometry {
         // 8. Taper jaw corners cleanly so 3/4 view shows BotW's crisp angular jawline
         if (y < 0.02 && sideMask > 0.35) {
           const jawAngle = smoothstep(0.02, -0.035, y) * smoothstep(0.35, 0.88, sideMask);
-          z -= jawAngle * 0.008;
+          z -= jawAngle * 0.011;
+          // A crisp mandible plane: tuck the lower jaw edge in so the 3/4 view reads a clean line.
+          x *= 1 - smoothstep(-0.012, -0.044, y) * smoothstep(0.45, 0.95, sideMask) * 0.06;
         }
       } else {
         // Back of skull: slight nape inward hollow below occiput (y < 0.01) so skull transitions cleanly into neck
@@ -288,6 +293,11 @@ function createSculptedHeadGeometry(): THREE.BufferGeometry {
       const noseBlush = Math.exp(-Math.pow(x / 0.012, 2) - Math.pow((y - 0.031) / 0.011, 2));
       out.g = THREE.MathUtils.lerp(out.g, 0.88, noseBlush * 0.25);
       out.b = THREE.MathUtils.lerp(out.b, 0.80, noseBlush * 0.28);
+
+      // Sunlit nose-bridge sheen and a small bright tip highlight.
+      const bridge = Math.exp(-Math.pow(x / 0.004, 2) - Math.pow((y - 0.05) / 0.016, 2));
+      const tip = Math.exp(-Math.pow((x + 0.0015) / 0.0045, 2) - Math.pow((y - 0.033) / 0.004, 2));
+      out.multiplyScalar(1 + bridge * 0.05 + tip * 0.09);
 
       // Subtle warm shadow inside eye sockets & nose underside
       const sL = Math.exp(-Math.pow((x - 0.036) / 0.020, 2) - Math.pow((y - 0.062) / 0.013, 2));
@@ -327,10 +337,10 @@ function createSculptedNeckGeometry(): THREE.BufferGeometry {
     const y = THREE.MathUtils.lerp(yStart, yEnd, v);
     // Flared base into trapezius/collarbone -> slender youthful mid-neck -> slight flare into skull base
     const baseFlare = Math.pow(1 - smoothstep(0, 0.42, v), 1.6);
-    const rx = 0.045 + baseFlare * 0.032 + smoothstep(0.75, 1, v) * 0.006;
-    const rz = 0.047 + baseFlare * 0.022 + smoothstep(0.75, 1, v) * 0.008;
-    // Slight forward throat curve
-    const zShift = -0.008 * (1 - v) + 0.004 * Math.sin(v * Math.PI);
+    const rx = 0.041 + baseFlare * 0.034 + smoothstep(0.78, 1, v) * 0.004;
+    const rz = 0.043 + baseFlare * 0.024 + smoothstep(0.78, 1, v) * 0.006;
+    // Slight forward throat curve; the top flare leans back into the skull base, not the jaw.
+    const zShift = -0.008 * (1 - v) + 0.004 * Math.sin(v * Math.PI) - 0.006 * smoothstep(0.7, 1, v);
 
     const pts: THREE.Vector3[] = [];
     for (let s = 0; s < radialSegs; s++) {
@@ -412,7 +422,11 @@ function createPointedHylianEarGeometry(side: -1 | 1): THREE.BufferGeometry {
     // Warm rosy-peach tint inside the front concha hollow and along translucent sunlit tip!
     const inner = z > -0.008 && v > 0.12 && v < 0.65 ? 1 - Math.abs(v - 0.35) * 2.2 : 0;
     const clamped = Math.max(0, Math.min(1, inner));
-    out.setRGB(1.0, 1 - clamped * 0.18, 1 - clamped * 0.25);
+    // Rosy, slightly shaded concha; a warm translucent glow toward the tip.
+    out.setRGB(1.0 - clamped * 0.06, 1 - clamped * 0.26, 1 - clamped * 0.32);
+    const tipGlow = smoothstep(0.7, 1, v);
+    out.g *= 1 - tipGlow * 0.06;
+    out.b *= 1 - tipGlow * 0.1;
     // Slight darker ear root where it joins the head
     const rootAo = 1 - smoothstep(0, 0.16, Math.abs(x) / 0.10) * 0.10;
     out.multiplyScalar(0.92 + 0.08 * rootAo);
@@ -536,7 +550,32 @@ function createUpperEyelidGroup(
     );
   }
   lashGeo.computeVertexNormals();
-  const lashMesh = new THREE.Mesh(lashGeo, lashMat);
+  const lashParts: THREE.BufferGeometry[] = [lashGeo];
+
+  // Refined outer lash wing: two tapered flicks sweeping up and back past the outer corner.
+  const outer = lashPts[segs];
+  for (const [len, lift, r] of [[0.0075, 0.0034, 0.0012], [0.0052, 0.0006, 0.0009]] as const) {
+    const flick = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(outer.x - side * 0.004, outer.y + 0.0004, outer.z + 0.001),
+      new THREE.Vector3(outer.x + side * len * 0.45, outer.y + lift * 0.45, outer.z - 0.0012),
+      new THREE.Vector3(outer.x + side * len, outer.y + lift, outer.z - 0.003),
+    ]);
+    const flickGeo = new THREE.TubeGeometry(flick, 6, r, 4, false);
+    const fp = flickGeo.attributes.position;
+    const fc = new THREE.Vector3();
+    for (let i = 0; i < fp.count; i++) {
+      const u = Math.min(1, Math.max(0, Math.floor(i / 5) / 6));
+      flick.getPoint(u, fc);
+      const k = 1 - u * 0.85;
+      fp.setXYZ(i, fc.x + (fp.getX(i) - fc.x) * k, fc.y + (fp.getY(i) - fc.y) * k, fc.z + (fp.getZ(i) - fc.z) * k);
+    }
+    flickGeo.computeVertexNormals();
+    lashParts.push(flickGeo);
+  }
+  // One draw call for the whole lash line.
+  const lashMerged = mergeGeometries(lashParts, false) ?? lashGeo;
+  if (lashMerged !== lashGeo) for (const g of lashParts) g.dispose();
+  const lashMesh = new THREE.Mesh(lashMerged, lashMat);
   lashMesh.castShadow = false;
   lashMesh.receiveShadow = false;
   pivot.add(lashMesh);
@@ -584,14 +623,17 @@ function createBrowGeometry(side: -1 | 1): THREE.BufferGeometry {
     new THREE.Vector3(side * 0.021, -0.0025, -0.0075),
   ];
   const curve = new THREE.CatmullRomCurve3(pts);
-  const geo = new THREE.TubeGeometry(curve, 12, 0.0032, 6, false);
+  const geo = new THREE.TubeGeometry(curve, 14, 0.0036, 6, false);
   const pos = geo.attributes.position;
+  const c = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
-    // Flatten slightly in Z so brow hugs the sculpted brow ridge cleanly
+    // Bold head near the nose bridge, a sculpted arch and a fine pointed tail.
     const t = smoothstep(-0.018, 0.022, x * side);
-    const taper = 1 - t * 0.45;
-    pos.setY(i, pos.getY(i) * (0.78 + 0.35 * taper));
+    const taper = 1 - t * 0.7;
+    curve.getPoint(Math.min(1, Math.max(0, (x * side + 0.017) / 0.038)), c);
+    pos.setY(i, c.y + (pos.getY(i) - c.y) * (0.6 + 0.55 * taper));
+    pos.setZ(i, c.z + (pos.getZ(i) - c.z) * 0.55);
   }
   geo.computeVertexNormals();
   return geo;
@@ -607,36 +649,70 @@ function createMouthGroup(
   smile: THREE.Object3D;
   fierce: THREE.Object3D;
   wince: THREE.Object3D;
+  grin: THREE.Object3D;
 } {
   const root = new THREE.Group();
   // Seated right on the sculpted lip crease outer contour (visible in front, flush in profile!)
   root.position.set(0, -0.002, 0.0784);
   tagDynamicUnbatched(root);
 
-  // 1. Neutral / Determined: crisp subtle closed-lip contour matching Link screenshots
-  const neutralPts = [
-    new THREE.Vector3(-0.0125, 0.0002, -0.0046),
-    new THREE.Vector3(-0.0045, -0.0004, -0.0004),
-    new THREE.Vector3(0.0045, -0.0004, -0.0004),
-    new THREE.Vector3(0.0125, 0.0004, -0.0046),
-  ];
-  const neutral = new THREE.Mesh(
-    new THREE.TubeGeometry(new THREE.CatmullRomCurve3(neutralPts), 12, 0.00095, 5, false),
-    lipLineMat,
-  );
+  // Contour helper: a tapered lip line (thin at the corners, fuller through the middle).
+  const lipLine = (pts: THREE.Vector3[], radius: number): THREE.BufferGeometry => {
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const geo = new THREE.TubeGeometry(curve, 16, radius, 5, false);
+    const pos = geo.attributes.position;
+    const c = new THREE.Vector3();
+    const span = Math.abs(pts[pts.length - 1].x - pts[0].x) || 1;
+    for (let i = 0; i < pos.count; i++) {
+      const u = (pos.getX(i) - pts[0].x) / span;
+      curve.getPoint(Math.min(1, Math.max(0, u)), c);
+      const k = 0.35 + 0.65 * Math.sin(Math.min(1, Math.max(0, u)) * Math.PI);
+      pos.setXYZ(i, c.x + (pos.getX(i) - c.x) * k, c.y + (pos.getY(i) - c.y) * k, c.z + (pos.getZ(i) - c.z) * k);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  };
+  // Merge every line of one expression into a single mesh (one draw call).
+  const lines = (geos: THREE.BufferGeometry[]): THREE.Mesh => {
+    const merged = mergeGeometries(geos, false) ?? geos[0];
+    if (merged !== geos[0]) for (const g of geos) g.dispose();
+    return new THREE.Mesh(merged, lipLineMat);
+  };
+
+  // 1. Neutral / Determined: calm, set closed mouth with a faint asymmetric tension + lower-lip shade.
+  const neutral = new THREE.Group();
+  const neutralLines: THREE.BufferGeometry[] = [];
+  neutralLines.push(lipLine([
+    new THREE.Vector3(-0.0122, 0.0004, -0.0046),
+    new THREE.Vector3(-0.0048, -0.0002, -0.0006),
+    new THREE.Vector3(0.0012, 0.0001, 0.0),
+    new THREE.Vector3(0.0062, -0.0003, -0.0008),
+    new THREE.Vector3(0.0118, -0.0001, -0.0046),
+  ], 0.0011));
+  neutralLines.push(lipLine([
+    new THREE.Vector3(-0.004, -0.0062, -0.0006),
+    new THREE.Vector3(0.0, -0.0068, -0.0002),
+    new THREE.Vector3(0.0042, -0.0062, -0.0006),
+  ], 0.0005));
+  neutral.add(lines(neutralLines));
   root.add(neutral);
 
-  // 2. Cheerful / Victory Smile: sleek, understated Link heroic micro-smile (never cartoonish wide U!)
-  const smilePts = [
-    new THREE.Vector3(-0.013, 0.0014, -0.0048),
-    new THREE.Vector3(-0.005, -0.0007, -0.0004),
-    new THREE.Vector3(0.005, -0.0007, -0.0004),
-    new THREE.Vector3(0.013, 0.0014, -0.0048),
-  ];
-  const smile = new THREE.Mesh(
-    new THREE.TubeGeometry(new THREE.CatmullRomCurve3(smilePts), 12, 0.001, 5, false),
-    lipLineMat,
-  );
+  // 2. Cheerful: a quiet, confident half-smile (one corner lifts a touch more), never a cartoon U.
+  const smile = new THREE.Group();
+  const smileLines: THREE.BufferGeometry[] = [];
+  smileLines.push(lipLine([
+    new THREE.Vector3(-0.0128, 0.0022, -0.0048),
+    new THREE.Vector3(-0.0055, -0.0004, -0.0006),
+    new THREE.Vector3(0.0, -0.0007, 0.0),
+    new THREE.Vector3(0.0055, -0.0004, -0.0006),
+    new THREE.Vector3(0.0126, 0.0014, -0.0048),
+  ], 0.00105));
+  smileLines.push(lipLine([
+    new THREE.Vector3(-0.0038, -0.0066, -0.0006),
+    new THREE.Vector3(0.0, -0.0072, -0.0002),
+    new THREE.Vector3(0.0038, -0.0066, -0.0006),
+  ], 0.0005));
+  smile.add(lines(smileLines));
   root.add(smile);
 
   // 3. Battle Grit / Fierce: open heroic shout with recessed mouth cavity + crisp upper teeth bar
@@ -684,7 +760,35 @@ function createMouthGroup(
   wince.add(winceLip);
   root.add(wince);
 
-  return { root, neutral, smile, fierce, wince };
+  // 5. Triumphant: an open, bright victory grin with the upper teeth showing.
+  const grin = new THREE.Group();
+  const grinLines: THREE.BufferGeometry[] = [];
+  const grinCavityGeo = new THREE.SphereGeometry(0.0115, 12, 8, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5);
+  grinCavityGeo.scale(1.2, 0.62, 0.32);
+  const grinCavity = new THREE.Mesh(grinCavityGeo, mouthInteriorMat);
+  grinCavity.position.set(0, 0.0012, -0.0024);
+  grin.add(grinCavity);
+  const grinTeeth = new THREE.Mesh(new THREE.BoxGeometry(0.0165, 0.0026, 0.003), teethMat);
+  grinTeeth.position.set(0, -0.0002, 0.0002);
+  grin.add(grinTeeth);
+  grinLines.push(lipLine([
+    new THREE.Vector3(-0.0142, 0.0034, -0.0052),
+    new THREE.Vector3(-0.0062, 0.0012, -0.0004),
+    new THREE.Vector3(0.0, 0.0010, 0.0006),
+    new THREE.Vector3(0.0062, 0.0012, -0.0004),
+    new THREE.Vector3(0.0142, 0.0034, -0.0052),
+  ], 0.001));
+  grinLines.push(lipLine([
+    new THREE.Vector3(-0.0115, 0.0024, -0.0042),
+    new THREE.Vector3(-0.005, -0.0058, -0.0008),
+    new THREE.Vector3(0.0, -0.0068, 0.0),
+    new THREE.Vector3(0.005, -0.0058, -0.0008),
+    new THREE.Vector3(0.0115, 0.0024, -0.0042),
+  ], 0.00085));
+  grin.add(lines(grinLines));
+  root.add(grin);
+
+  return { root, neutral, smile, fierce, wince, grin };
 }
 
 /**
@@ -834,6 +938,7 @@ export function buildHeroHeadAndFace(
     mouth.fierce,
     mouth.wince,
     winceSquintGroup,
+    mouth.grin,
   );
 
   return { earL, earR, faceController };

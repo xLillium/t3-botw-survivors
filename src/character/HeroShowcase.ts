@@ -81,6 +81,8 @@ export class HeroShowcase {
   private readonly animator: AelionAnimator;
   private studioSun: THREE.DirectionalLight | null = null;
   private readonly studioMeshes: THREE.Mesh[] = [];
+  private motes: THREE.Points | null = null;
+  private moteTexture: THREE.Texture | null = null;
 
   private rafId = 0;
   private lastTs = 0;
@@ -170,6 +172,12 @@ export class HeroShowcase {
       forcedClip: this.currentClip,
       forcedClipTime: this.clipTime,
     });
+
+    if (this.motes) {
+      // Slow drifting golden motes (deterministic: driven by the stepped clock).
+      this.motes.rotation.y = this.elapsed * 0.045;
+      this.motes.position.y = Math.sin(this.elapsed * 0.35) * 0.06;
+    }
 
     this.easeCamera(dt);
     this.updateCamera();
@@ -326,18 +334,81 @@ export class HeroShowcase {
   }
 
   private buildStudioScene(): void {
-    // Sunlit BotW cerulean sky backdrop
-    this.scene.background = new THREE.Color('#77B9E8');
-    this.scene.fog = new THREE.Fog('#A8D8F0', 12, 34);
+    // Warm sunlit atmosphere: hazy cerulean zenith, golden mist at the horizon, a soft sun glow
+    // behind the hero and a band of painterly cumulus (refs 10-combat-bow / 01-vista).
+    this.scene.background = new THREE.Color('#BFD3D6');
+    this.scene.fog = new THREE.Fog('#D9CFAE', 14, 44);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uZenith: { value: new THREE.Color('#3F86C2') },
+        uMid: { value: new THREE.Color('#7FB3D3') },
+        uHorizon: { value: new THREE.Color('#E2C98E') },
+        uSun: { value: new THREE.Color('#FFD488') },
+        uSunDir: { value: new THREE.Vector3(0.35, 0.16, -1).normalize() },
+        uCloud: { value: new THREE.Color('#FFF6E4') },
+        uCloudShade: { value: new THREE.Color('#B9B6B0') },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          gl_Position = p.xyww;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uZenith, uMid, uHorizon, uSun, uSunDir, uCloud, uCloudShade;
+        varying vec3 vDir;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float noise(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+                     mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+        }
+        float fbm(vec2 p) {
+          float v = 0.0, a = 0.5;
+          for (int i = 0; i < 4; i++) { v += a * noise(p); p *= 2.03; a *= 0.5; }
+          return v;
+        }
+        void main() {
+          vec3 d = normalize(vDir);
+          float h = clamp(d.y, -1.0, 1.0);
+          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.22, h));
+          col = mix(col, uZenith, smoothstep(0.18, 0.75, h));
+          // Ground-side haze below the horizon.
+          col = mix(col, uHorizon * 0.92, smoothstep(0.0, -0.25, h));
+          // Soft painterly cumulus banks just above the horizon.
+          vec2 cp = vec2(atan(d.x, d.z) * 3.2, h * 9.0);
+          float c = fbm(cp + vec2(0.0, 1.7)) * smoothstep(0.42, 0.06, h) * smoothstep(-0.02, 0.07, h);
+          float cloud = smoothstep(0.42, 0.62, c);
+          float shade = smoothstep(0.62, 0.42, fbm(cp * 1.7 + 4.0));
+          col = mix(col, mix(uCloud, uCloudShade, shade * 0.55), cloud * 0.85);
+          // Warm sun glow and wide golden bloom behind the hero.
+          float s = max(0.0, dot(d, uSunDir));
+          col += uSun * (pow(s, 48.0) * 0.9 + pow(s, 6.0) * 0.28);
+          gl_FragColor = vec4(col * 0.86, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(60, 32, 16), skyMat);
+    sky.frustumCulled = false;
+    sky.renderOrder = -10;
+    this.scene.add(sky);
+    this.studioMeshes.push(sky);
 
     // Studio portrait rig for BotW cel shading: balanced cool sky/grass hemisphere fill, a crisp
     // warm side-key sun from viewer's upper-left (-x) so the warm orange-ochre cel terminator cuts
-    // across the nose & cheek in 3/4 portraits (and lights the left-facing side profile cleanly!),
-    // plus a subtle sunlit rim from back-right.
-    const hemi = new THREE.HemisphereLight('#D4EBFF', '#6F994D', 0.85);
+    // across the nose & cheek in 3/4 portraits, plus a golden back-rim that haloes hair and cloth.
+    const hemi = new THREE.HemisphereLight('#D8E8F2', '#7E9450', 0.82);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight('#FFEEC0', 2.55);
+    const sun = new THREE.DirectionalLight('#FFE9B8', 2.55);
     sun.position.set(-6.2, 4.4, 2.2);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -348,21 +419,80 @@ export class HeroShowcase {
     sun.shadow.camera.top = 4;
     sun.shadow.camera.bottom = -4;
     sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.02;
+    sun.shadow.radius = 3;
     this.studioSun = sun;
     this.scene.add(sun);
 
-    const rimFill = new THREE.DirectionalLight('#C8EEFF', 0.52);
+    const rimFill = new THREE.DirectionalLight('#C8EEFF', 0.42);
     rimFill.position.set(5.2, 3.8, -4.6);
     this.scene.add(rimFill);
+    const goldenRim = new THREE.DirectionalLight('#FFC978', 1.05);
+    goldenRim.position.set(2.4, 3.2, -6.0);
+    this.scene.add(goldenRim);
+
+    // Floating golden motes drifting in the warm air around the dais.
+    const moteCount = 90;
+    const motePos = new Float32Array(moteCount * 3);
+    let seed = 0x9e3779b9;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < moteCount; i++) {
+      const r = 0.55 + Math.sqrt(rand()) * 2.6;
+      const a = rand() * Math.PI * 2;
+      motePos[i * 3] = Math.cos(a) * r;
+      motePos[i * 3 + 1] = 0.2 + rand() * 2.1;
+      motePos[i * 3 + 2] = Math.sin(a) * r;
+    }
+    const moteGeo = new THREE.BufferGeometry();
+    moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+    const moteCanvas = document.createElement('canvas');
+    moteCanvas.width = moteCanvas.height = 64;
+    const mctx = moteCanvas.getContext('2d')!;
+    const glow = mctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    glow.addColorStop(0, 'rgba(255,248,220,1)');
+    glow.addColorStop(0.25, 'rgba(255,214,130,0.85)');
+    glow.addColorStop(1, 'rgba(255,190,90,0)');
+    mctx.fillStyle = glow;
+    mctx.fillRect(0, 0, 64, 64);
+    this.moteTexture = new THREE.CanvasTexture(moteCanvas);
+    this.moteTexture.colorSpace = THREE.SRGBColorSpace;
+    this.motes = new THREE.Points(moteGeo, new THREE.PointsMaterial({
+      size: 0.045,
+      map: this.moteTexture,
+      color: '#FFB24E',
+      transparent: true,
+      opacity: 0.7,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      sizeAttenuation: true,
+      fog: false,
+    }));
+    this.motes.frustumCulled = false;
+    this.scene.add(this.motes);
 
     // Sculpted ancient limestone pedestal ringed by emerald grass meadow
-    const stoneMat = createBotwToonMaterial({ color: '#C8BFA8', rimColor: '#FFF6D6', rimStrength: 0.22 });
+    const stoneMat = createBotwToonMaterial({
+      color: '#CBBF9F',
+      rimColor: '#FFF6D6',
+      rimStrength: 0.22,
+      shadowTint: '#7A6A8A',
+      shadowTintStrength: 0.35,
+    });
     const runeMat = createBotwToonMaterial({
       color: '#5DF7E8',
       emissive: '#38E8D8',
       emissiveIntensity: 0.75,
     });
-    const grassMat = createBotwToonMaterial({ color: '#6AA742', rimColor: '#E8F7A6', rimStrength: 0.18 });
+    const grassMat = createBotwToonMaterial({
+      color: '#86A84A',
+      rimColor: '#E8F7A6',
+      rimStrength: 0.18,
+      shadowTint: '#4E6A5A',
+      shadowTintStrength: 0.4,
+    });
 
     const dais = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 2.05, 0.28, 32), stoneMat);
     dais.position.y = -0.14;
@@ -523,6 +653,13 @@ export class HeroShowcase {
       else m.material.dispose();
     }
     this.studioMeshes.length = 0;
+    if (this.motes) {
+      this.motes.geometry.dispose();
+      (this.motes.material as THREE.Material).dispose();
+      this.motes = null;
+    }
+    this.moteTexture?.dispose();
+    this.moteTexture = null;
     this.studioSun?.shadow.map?.dispose();
     this.animator.dispose();
     this.rig.dispose();

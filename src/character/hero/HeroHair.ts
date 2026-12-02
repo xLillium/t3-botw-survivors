@@ -114,13 +114,17 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
     const dark = opts?.dark ?? false;
     const geo = buildVolumetricClumpGeometry({
       points: pts.map(([x, y, z]) => new THREE.Vector3(x, y, z)),
-      width,
-      thickness,
-      segments: opts?.segments ?? 12,
+      // Finer, flatter locks than a sausage clump: BotW hair reads as sculpted tapered ribbons.
+      width: width * 0.94,
+      thickness: thickness * 0.74,
+      segments: opts?.segments ?? 14,
       radialSegments: 8,
       outwardHint: new THREE.Vector3(...outward),
-      ridgeSharpness: opts?.ridge ?? 0.62,
+      ridgeSharpness: opts?.ridge ?? 0.74,
       twist: opts?.twist ?? 0,
+      // Full root that holds its width through the middle, then a long crisp pointed tip.
+      widthProfile: (t) => (0.8 + 0.2 * smoothstep(0, 0.2, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.9)), 1.05),
+      thicknessProfile: (t) => (0.82 + 0.18 * smoothstep(0, 0.15, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.5)), 0.9),
       rootColor: dark ? '#A47224' : '#B8842C',
       midColor: dark ? '#DFC190' : '#FFF3D4',
       tipColor: dark ? '#F2D8A6' : '#FFFBE6',
@@ -156,7 +160,7 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
     0.064,
     0.034,
     [0.0, 0.2, 1.0],
-    { twist: -0.12 },
+    { twist: -0.12, outline: false },
   );
 
   // Hero center-left split bang sweeping gently over left brow
@@ -172,7 +176,7 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
     0.058,
     0.030,
     [0.2, 0.2, 1.0],
-    { twist: 0.12 },
+    { twist: 0.12, outline: false },
   );
 
   // Mid-forehead central feather lock filling the part cleanly
@@ -234,6 +238,7 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
     0.048,
     0.025,
     [-0.25, 0.35, 0.9],
+    { outline: false },
   );
   addLock(
     hairGroup,
@@ -246,7 +251,19 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
     0.046,
     0.024,
     [0.35, 0.35, 0.85],
+    { outline: false },
   );
+
+  // Fine pointed wisps layered between the main bangs (varied lengths break the comb-like rhythm).
+  const wisps: Array<{ pts: Array<[number, number, number]>; w: number; out: [number, number, number]; dark?: boolean }> = [
+    { pts: [[0.0, 0.198, 0.04], [-0.012, 0.172, 0.094], [-0.03, 0.128, 0.108], [-0.042, 0.092, 0.104], [-0.046, 0.07, 0.099]], w: 0.03, out: [-0.1, 0.2, 1] },
+    { pts: [[0.03, 0.198, 0.04], [0.046, 0.17, 0.092], [0.06, 0.126, 0.101], [0.074, 0.098, 0.091]], w: 0.026, out: [0.3, 0.2, 0.95] },
+    { pts: [[-0.03, 0.196, 0.03], [-0.06, 0.168, 0.082], [-0.078, 0.124, 0.09], [-0.09, 0.09, 0.081], [-0.094, 0.06, 0.072]], w: 0.028, out: [-0.55, 0.2, 0.85] },
+    { pts: [[0.008, 0.19, 0.06], [0.004, 0.158, 0.1], [0.0, 0.118, 0.11], [-0.006, 0.088, 0.106]], w: 0.022, out: [0, 0.15, 1], dark: true },
+  ];
+  for (const wsp of wisps) {
+    addLock(hairGroup, wsp.pts, wsp.w, 0.016, wsp.out, { dark: wsp.dark, outline: false, segments: 12 });
+  }
 
   // Tucked dark under-bang accents for crisp forehead shadow depth
   addLock(
@@ -281,15 +298,31 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
       hairGroup,
       [
         [side * 0.064, 0.175, 0.035],
-        [side * 0.095, 0.125, 0.052],
-        [side * 0.096, 0.055, 0.052],
-        [side * 0.084, -0.020, 0.045],
-        [side * 0.068, -0.078, 0.036],
+        [side * 0.094, 0.13, 0.056],
+        [side * 0.097, 0.062, 0.058],
+        [side * 0.088, -0.004, 0.054],
+        [side * 0.074, -0.052, 0.05],
+        [side * 0.066, -0.082, 0.056],
       ],
-      0.046,
-      0.028,
+      0.04,
+      0.024,
       [side * 0.85, 0.0, 0.55],
       { twist: side * 0.22, segments: 14 },
+    );
+
+    // Soft temple wisp curling forward along the cheekbone.
+    addLock(
+      hairGroup,
+      [
+        [side * 0.07, 0.16, 0.05],
+        [side * 0.09, 0.118, 0.07],
+        [side * 0.09, 0.074, 0.075],
+        [side * 0.082, 0.036, 0.074],
+      ],
+      0.022,
+      0.014,
+      [side * 0.7, 0.05, 0.7],
+      { segments: 10, outline: false },
     );
 
     // Secondary shorter overlapping side-lock tucked slightly behind/below primary
@@ -422,8 +455,8 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
   let ponyParent: THREE.Object3D = hairGroup;
   const segOffsets: Array<[number, number, number]> = [
     [0, 0.012, -0.114],
-    [0, -0.052, -0.026],
-    [0, -0.056, -0.024],
+    [0, -0.06, -0.028],
+    [0, -0.066, -0.026],
   ];
   for (let i = 0; i < 3; i++) {
     const seg = new THREE.Group();
@@ -460,8 +493,8 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
     });
 
     assignSmoothSkinWeights(geo, ponytail, (_x, y, _z, idx, w) => {
-      // y runs from 0 at tie down to ~-0.16 at tips
-      const u = THREE.MathUtils.clamp(-y / 0.155, 0, 1);
+      // y runs from 0 at tie down to ~-0.19 at tips
+      const u = THREE.MathUtils.clamp(-y / 0.18, 0, 1);
       const w01 = smoothstep(0.18, 0.52, u);
       const w12 = smoothstep(0.55, 0.90, u);
       idx[0] = 0;
@@ -483,14 +516,28 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
   addSkinnedPonyLock(
     [
       [0.0, 0.0, 0.0],
-      [0.0, -0.036, -0.024],
-      [0.0, -0.095, -0.050],
-      [0.0, -0.158, -0.068],
+      [0.0, -0.04, -0.026],
+      [0.002, -0.105, -0.054],
+      [0.006, -0.188, -0.07],
     ],
-    0.056,
-    0.036,
+    0.054,
+    0.032,
     [0, 0.35, -0.94],
   );
+  // Long windswept outer strands that split from the plume.
+  for (const side of [-1, 1] as const) {
+    addSkinnedPonyLock(
+      [
+        [side * 0.004, 0.0, -0.004],
+        [side * 0.018, -0.05, -0.034],
+        [side * 0.03, -0.118, -0.06],
+        [side * 0.026, -0.196, -0.07],
+      ],
+      0.03,
+      0.02,
+      [side * 0.3, 0.3, -0.9],
+    );
+  }
   // Left & Right upper flared locks
   for (const side of [-1, 1] as const) {
     addSkinnedPonyLock(

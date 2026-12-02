@@ -462,6 +462,21 @@ export class AelionAnimator {
   private scarfPitchA = [0, 0, 0, 0, 0, 0];
   private scarfAnglesB = [0, 0, 0, 0, 0, 0];
   private scarfPitchB = [0, 0, 0, 0, 0, 0];
+  private scarfPitchVelA = [0, 0, 0, 0, 0, 0];
+  private scarfSwayVelA = [0, 0, 0, 0, 0, 0];
+  private scarfPitchVelB = [0, 0, 0, 0, 0, 0];
+  private scarfSwayVelB = [0, 0, 0, 0, 0, 0];
+  private scarfPrimed = false;
+  private readonly clothQ = new THREE.Quaternion();
+  private readonly clothQInv = new THREE.Quaternion();
+  private readonly clothAccum = new THREE.Quaternion();
+  private readonly clothRootQ = new THREE.Quaternion();
+  private readonly clothTmpQ = new THREE.Quaternion();
+  private readonly clothPos = new THREE.Vector3();
+  private readonly clothScale = new THREE.Vector3();
+  private readonly clothDir = new THREE.Vector3();
+  private readonly clothGravity = new THREE.Vector3();
+  private readonly clothDown = new THREE.Vector3(0, -1, 0);
   private ponyPitch = [0, 0, 0];
   private ponyYaw = [0, 0, 0];
   private compassRoll = 0;
@@ -526,6 +541,11 @@ export class AelionAnimator {
     this.scarfAnglesB.fill(0);
     this.scarfPitchA.fill(0);
     this.scarfPitchB.fill(0);
+    this.scarfPitchVelA.fill(0);
+    this.scarfSwayVelA.fill(0);
+    this.scarfPitchVelB.fill(0);
+    this.scarfSwayVelB.fill(0);
+    this.scarfPrimed = false;
     this.ponyPitch.fill(0);
     this.ponyYaw.fill(0);
     this.prevFacing = this.compassRoll = this.compassPitch = 0;
@@ -978,53 +998,57 @@ export class AelionAnimator {
         ? Math.sin(((fidgetCycle - 3.2) / 1.8) * Math.PI)
         : 0;
 
-    // Subtle heroic contrapposto stance: right foot slightly forward, weight softly resting on left hip
-    p.pelvisPos.x = 0.028 + sway * 0.018;
-    p.pelvisPos.y = 0.912 + breath * 0.010;
-    p.pelvisRot.y = -0.14 + sway * 0.05;
-    p.pelvisRot.z = -0.045 - sway * 0.025;
+    // Heroic contrapposto: weight settled on the left leg (its hip rides up), right leg relaxed
+    // and turned out with a soft knee; shoulders counter-tilt against the hips (S-curve).
+    p.pelvisPos.x = 0.036 + sway * 0.014;
+    p.pelvisPos.y = 0.912 + breath * 0.008;
+    p.pelvisRot.y = -0.16 + sway * 0.045;
+    p.pelvisRot.z = 0.026 - sway * 0.012;
 
-    // S-curve spine balance + chest breathing
-    p.spineLower.x = 0.04 + breath * 0.018;
-    p.spineLower.z = 0.025 + sway * 0.015;
-    p.spineUpper.x = -0.03 + breath * 0.026;
-    p.spineUpper.y = 0.12 - sway * 0.04;
-    p.spineUpper.z = 0.02;
+    // S-curve spine balance + chest breathing (chest proud, shoulders back)
+    p.spineLower.x = 0.03 + breath * 0.016;
+    p.spineLower.z = -0.045 + sway * 0.012;
+    p.spineUpper.x = -0.06 + breath * 0.024;
+    p.spineUpper.y = 0.14 - sway * 0.04;
+    p.spineUpper.z = -0.035;
 
-    // Curious attentive head scanning the sunlit plateau
-    p.neck.x = -0.02 - breath * 0.015;
+    // Chin level, eyes scanning the horizon; slight counter-tilt of the head.
+    p.neck.x = -0.03 - breath * 0.012;
     p.head.y = glance + fidgetWeight * 0.32;
-    p.head.x = 0.03 + Math.sin(t * 0.72) * 0.045 + fidgetWeight * 0.14;
-    p.head.z = Math.sin(t * 0.6) * 0.04 - fidgetWeight * 0.06;
+    p.head.x = 0.02 + Math.sin(t * 0.72) * 0.04 + fidgetWeight * 0.14;
+    p.head.z = 0.045 + Math.sin(t * 0.6) * 0.035 - fidgetWeight * 0.06;
 
-    // Left arm relaxed, gently resting near hip compass (fidget lifts hand slightly to check compass!)
-    p.upperArmL.x = 0.08 + breath * 0.03 - fidgetWeight * 0.28;
-    p.upperArmL.z = 0.20 + breath * 0.025 - fidgetWeight * 0.12;
-    p.forearmL.x = -0.34 - breath * 0.04 - fidgetWeight * 0.55;
-    p.forearmL.y = 0.14 + fidgetWeight * 0.35;
-    p.handL.z = -0.08;
+    // Left fist rests easy at the belt by the relic compass, elbow out.
+    p.upperArmL.x = 0.02 + breath * 0.025 - fidgetWeight * 0.24;
+    p.upperArmL.z = 0.3 + breath * 0.02 - fidgetWeight * 0.1;
+    p.forearmL.x = -0.62 - breath * 0.035 - fidgetWeight * 0.4;
+    p.forearmL.y = 0.32 + fidgetWeight * 0.25;
+    p.handL.z = -0.16;
 
-    // Right arm holds Runic Wind-Blade at a relaxed, grounded heroic down-rear angle (NEVER horizontal flagpole!)
-    p.upperArmR.x = 0.24 - breath * 0.03;
-    p.upperArmR.z = -0.22 - breath * 0.025;
+    // Sword arm in a poised low guard: blade angled forward-down and out, ready to rise.
+    p.upperArmR.x = 0.16 - breath * 0.025;
+    p.upperArmR.z = -0.25 - breath * 0.02;
     p.upperArmR.y = -0.18;
-    p.forearmR.x = -0.32 + breath * 0.03;
-    p.forearmR.y = -0.12;
-    p.handR.x = 0.72; // angles blade tip cleanly downward & slightly behind hip like Link!
-    p.handR.z = -0.18;
+    p.forearmR.x = -0.4 + breath * 0.025;
+    p.forearmR.y = -0.14;
+    p.handR.x = 0.78;
+    p.handR.z = -0.2;
 
-    // Planted natural adventurer stance (slight knee softness so he looks ready to leap!)
-    p.hipL.x = -0.06;
-    p.hipL.z = 0.07;
-    p.hipL.y = 0.12;
-    p.shinL.x = 0.12;
-    p.footL.x = -0.06;
+    // Weight leg straight and planted under the hips.
+    p.hipL.x = -0.02;
+    p.hipL.z = 0.015;
+    p.hipL.y = 0.1;
+    p.shinL.x = 0.05;
+    p.footL.x = -0.03;
+    p.footL.z = -0.05;
 
-    p.hipR.x = 0.09;
-    p.hipR.z = -0.07;
-    p.hipR.y = -0.14;
-    p.shinR.x = 0.11;
-    p.footR.x = -0.20;
+    // Free leg: knee eased forward and in, heel lifted a touch, toe turned out.
+    p.hipR.x = -0.12;
+    p.hipR.z = -0.1;
+    p.hipR.y = -0.3;
+    p.shinR.x = 0.38;
+    p.footR.x = -0.2;
+    p.footR.z = 0.06;
   }
 
   private evaluateLocomotion(
@@ -1606,48 +1630,8 @@ export class AelionAnimator {
     if (this.windWhipPhase > 6283.1853) this.windWhipPhase -= 6283.1853; // 1000 * 2PI keeps phase continuous
     const inwardHold = 1 - clamp(windIn * 0.7, 0, 0.85);
 
-    // 1. Twin Terracotta Wind-Scarf Tails (smooth aerodynamic breeze + velocity lift + turn/spin whip!)
-    const windBase = 0.38 + speedNorm * 0.9 + spinWhip * 0.95;
-    const smoothK = 1 - Math.exp(-(11 + impulseMag * 16) * dt);
-    for (let i = 0; i < b.scarfTailA.length; i++) {
-      const lag = i * 0.58;
-      const gust = Math.sin(this.windWhipPhase - lag * 1.4) * (0.12 + i * 0.05) * (windOut * 1.3 + windIn * 0.4);
-      const flutter = Math.sin(elapsed * (5.2 + speedNorm * 4.5) - lag) * (0.14 + i * 0.042) * inwardHold + gust;
-      const flutterB = Math.sin(elapsed * (5.8 + speedNorm * 4.8) - lag + 1.1) * (0.16 + i * 0.046) * inwardHold - gust;
-
-      const hangPitchA =
-        -0.30 - this.windForward * 0.085 +
-        Math.min(0.45, windBase * 0.34) -
-        i * (0.065 - Math.min(0.062, speedNorm * 0.055)) +
-        windOut * (0.52 + i * 0.06) -
-        windIn * (0.36 + i * 0.05);
-      const targetPitchA = hangPitchA + flutter * 0.62 - clamp(pelvisVelY * 0.07, -0.24, 0.24);
-      const targetYawA =
-        (-0.10 - this.windSide * 0.16 +
-          Math.cos(elapsed * 3.1 - lag) * (0.12 + i * 0.03) -
-          clamp(turnRate * 0.07, -0.35, 0.35) +
-          spinWhip * (0.34 + i * 0.05)) *
-          inwardHold -
-        windOut * (0.24 + i * 0.04);
-
-      const targetPitchB = hangPitchA - 0.10 + flutterB * 0.68 - clamp(pelvisVelY * 0.08, -0.24, 0.24);
-      const targetYawB =
-        (0.16 - this.windSide * 0.16 +
-          Math.sin(elapsed * 3.6 - lag + 0.8) * (0.14 + i * 0.032) -
-          clamp(turnRate * 0.08, -0.38, 0.38) +
-          spinWhip * (0.38 + i * 0.05)) *
-          inwardHold +
-        windOut * (0.24 + i * 0.04);
-
-      this.scarfPitchA[i] += (targetPitchA - this.scarfPitchA[i]) * smoothK;
-      this.scarfAnglesA[i] += (targetYawA - this.scarfAnglesA[i]) * smoothK;
-      this.scarfPitchB[i] += (targetPitchB - this.scarfPitchB[i]) * smoothK;
-      this.scarfAnglesB[i] += (targetYawB - this.scarfAnglesB[i]) * smoothK;
-
-      const whip = this.scarfWhip.position / (1 + i * 0.65);
-      b.scarfTailA[i].rotation.set(this.scarfPitchA[i] + whip, this.scarfAnglesA[i], flutter * 0.3);
-      b.scarfTailB[i].rotation.set(this.scarfPitchB[i] + whip * 0.85, this.scarfAnglesB[i], -flutterB * 0.3);
-    }
+    // 1. Knotted woven scarf tails: gravity-solved hanging chains with silky follow-through.
+    this.solveScarfTails(dt, elapsed, speedNorm, turnRate, spinWhip, detail, windOut, windIn, inwardHold);
 
     // 2. Bouncing Tied Ponytail + Jaunty Ahoge + Expressive Ears!
     const ponyK = 1 - Math.exp(-(13 + impulseMag * 14) * dt);
@@ -1718,6 +1702,96 @@ export class AelionAnimator {
     // Decay the reactive wind impulse (frame-rate independent)
     this.windImpulse *= Math.exp(-4.2 * dt);
     if (Math.abs(this.windImpulse) < 1e-3) this.windImpulse = 0;
+  }
+
+  /**
+   * Hanging cloth solver for both scarf tails. Each segment gets a target swing angle
+   * measured against the spine (pitch back, sway sideways); springs with growing lag give
+   * a travelling wave down the cloth. Targets are clamped against the spine (never into the
+   * back) AND against gravity (never above horizontal), so the tails can't stand up like a fin.
+   */
+  private solveScarfTails(
+    dt: number,
+    elapsed: number,
+    speedNorm: number,
+    turnRate: number,
+    spinWhip: number,
+    detail: number,
+    windOut: number,
+    windIn: number,
+    inwardHold: number,
+  ): void {
+    const b = this.rig.bones;
+    const collarParent = b.scarfTailA[0].parent;
+    if (!collarParent) return;
+    // Spine orientation relative to the (upright) rig root, scale stripped.
+    collarParent.updateWorldMatrix(true, false);
+    b.root.matrixWorld.decompose(this.clothPos, this.clothRootQ, this.clothScale);
+    collarParent.matrixWorld.decompose(this.clothPos, this.clothQ, this.clothScale);
+    this.clothQ.premultiply(this.clothRootQ.invert());
+    this.clothQInv.copy(this.clothQ).invert();
+    // World gravity expressed in spine space -> its swing angles relative to the spine's -Y.
+    this.clothGravity.set(0, -1, 0).applyQuaternion(this.clothQInv);
+    const gPitch = Math.atan2(-this.clothGravity.z, Math.max(1e-4, -this.clothGravity.y));
+    const gSway = Math.asin(clamp(this.clothGravity.x, -1, 1));
+
+    const sprint = clamp(speedNorm, 0, 1.7);
+    const whip = this.scarfWhip.position;
+    for (let chain = 0; chain < 2; chain++) {
+      const nodes = chain === 0 ? b.scarfTailA : b.scarfTailB;
+      const pitch = chain === 0 ? this.scarfPitchA : this.scarfPitchB;
+      const sway = chain === 0 ? this.scarfAnglesA : this.scarfAnglesB;
+      const pVel = chain === 0 ? this.scarfPitchVelA : this.scarfPitchVelB;
+      const sVel = chain === 0 ? this.scarfSwayVelA : this.scarfSwayVelB;
+      const side = chain === 0 ? -1 : 1;
+      const count = nodes.length;
+      this.clothAccum.identity();
+      for (let i = 0; i < count; i++) {
+        const along = i / Math.max(1, count - 1);
+        const lag = i * 0.62 + chain * 0.9;
+        // Rest drape: clears the shoulder mantle, then falls nearly plumb.
+        const minBody = (chain === 0 ? 0.3 : 0.36) - along * 0.17;
+        const flutterAmp = (0.035 + sprint * 0.085 + windOut * 0.16) * (0.25 + along) * detail * inwardHold;
+        const flutter = Math.sin(elapsed * (4.6 + sprint * 5.2) - lag) * flutterAmp
+          + Math.sin(elapsed * (7.9 + sprint * 3.1) - lag * 1.7) * flutterAmp * 0.35;
+        const lift = sprint * (0.5 + along * 0.32) + spinWhip * (0.55 + along * 0.2)
+          + windOut * (0.42 + along * 0.2) - windIn * 0.3 - this.windForward * 0.12
+          + (whip + this.ponyWhip.position * 0.3) * 0.6 * (0.5 + along);
+        let targetPitch = gPitch + 0.08 + lift + flutter;
+        // Never into the back, never above horizontal in the world.
+        targetPitch = clamp(targetPitch, minBody, Math.min(1.42, gPitch + 1.22));
+        let targetSway = gSway * 0.85 + (chain === 0 ? -0.035 : 0.11)
+          + (-this.windSide * 0.22 - clamp(turnRate * 0.075, -0.42, 0.42) + side * 0.04) * (0.6 + along)
+          + spinWhip * side * 0.12
+          + Math.cos(elapsed * (3.3 + sprint * 2.4) - lag) * flutterAmp * 0.9;
+        targetSway = clamp(targetSway, -0.85, 0.85);
+
+        if (!this.scarfPrimed) {
+          pitch[i] = targetPitch;
+          sway[i] = targetSway;
+          pVel[i] = sVel[i] = 0;
+        } else {
+          // Under-damped springs, softer toward the tip for follow-through.
+          const stiff = (78 - along * 46) * (1 + windOut * 0.6);
+          const damp = 2 * Math.sqrt(stiff) * 0.58;
+          pVel[i] += ((targetPitch - pitch[i]) * stiff - pVel[i] * damp) * dt;
+          sVel[i] += ((targetSway - sway[i]) * stiff - sVel[i] * damp) * dt;
+          pitch[i] += pVel[i] * dt;
+          sway[i] += sVel[i] * dt;
+          pitch[i] = clamp(pitch[i], minBody, 1.5);
+          sway[i] = clamp(sway[i], -0.95, 0.95);
+        }
+
+        // Desired segment direction in spine space -> local rotation relative to the parent node.
+        const cs = Math.cos(sway[i]);
+        this.clothDir.set(Math.sin(sway[i]), -Math.cos(pitch[i]) * cs, -Math.sin(pitch[i]) * cs);
+        this.clothTmpQ.copy(this.clothAccum).invert();
+        this.clothDir.applyQuaternion(this.clothTmpQ);
+        nodes[i].quaternion.setFromUnitVectors(this.clothDown, this.clothDir);
+        this.clothAccum.multiply(nodes[i].quaternion);
+      }
+    }
+    this.scarfPrimed = true;
   }
 
   private updateFaceExpression(

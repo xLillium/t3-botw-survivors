@@ -1196,6 +1196,9 @@ export class SoundEngine {
         this.noise(g, { t, attack: 0.02, release: 0.17, peak: 0.2 * boost, out, filter: 'bandpass', freq: this.rand(800, 1000) * p, freqEnd: 4200 * p, q: 1.3 });
         this.noise(g, { t: t + 0.01, attack: 0.01, release: 0.1, peak: 0.05, out, filter: 'highpass', freq: 5200 });
         this.tone(g, { freq: 540 * p, freqEnd: 260 * p, t, attack: 0.005, release: 0.1, peak: 0.04, out });
+        // Airy second layer + bright steel transient so the swipe reads crisp, not just whooshy.
+        this.noise(g, { t: t + 0.015, attack: 0.03, release: 0.14, peak: 0.06 * boost, out, filter: 'bandpass', freq: 2600 * p, freqEnd: 7400 * p, q: 2.2 });
+        this.tone(g, { type: 'triangle', freq: 3100 * p, freqEnd: 2300 * p, t, attack: 0.001, release: 0.05, peak: 0.028, out });
         if (evolved) {
           this.noise(g, { t: t + 0.06, attack: 0.02, release: 0.2, peak: 0.16, out, filter: 'bandpass', freq: 1200, freqEnd: 5200, q: 1.1 });
           this.chime(g, mtof(this.pick(ORB_NOTES)), t + 0.05, 0.03, out, 0.4);
@@ -1433,6 +1436,8 @@ export class SoundEngine {
     const out = this.varyBus(g, j.vol, 500);
     const v = j.pitch;
     this.noise(g, { t, attack: 0.001, release: 0.032, peak: 0.16, out, filter: 'bandpass', freq: 2100 * v, q: 1.4 });
+    // Bright impact transient: a razor click over the body thump.
+    this.noise(g, { t, attack: 0.0005, release: 0.014, peak: crit ? 0.1 : 0.06, out, filter: 'highpass', freq: 6200 * v });
     this.tone(g, { freq: (crit ? 235 : 180) * v, freqEnd: (crit ? 55 : 90) * v, t, attack: 0.002, release: crit ? 0.12 : 0.065, peak: crit ? 0.27 : 0.16, out });
     if (crit) {
       this.tone(g, { type: 'triangle', freq: 1580 * v, t, attack: 0.001, release: 0.20, peak: 0.07, out });
@@ -1551,6 +1556,8 @@ export class SoundEngine {
       const note = PICKUP_SCALE[idx < PICKUP_SCALE.length ? idx : tail + (idx - tail) % 5];
       const peak = kind === 'xp_large' ? 0.085 : kind === 'xp_medium' ? 0.07 : 0.055;
       this.chime(g, mtof(note + st), t, peak, bus, kind === 'xp_large' ? 0.44 : 0.28);
+      // Glassy resonant partial: a slightly sharp high ring that blooms into the reverb send.
+      this.tone(g, { freq: mtof(note + st) * 4.02, t: t + 0.004, attack: 0.002, release: 0.34, peak: peak * 0.1, out: g.reverbIn });
       if (kind === 'xp_large') this.chime(g, mtof(note + 12 + st), t + 0.02, 0.03 * j.vol, g.reverbIn, 1);
       if (idx >= PICKUP_SCALE.length && idx % 3 === 0) {
         this.chime(g, mtof(this.pick([98, 100, 102]) + st), t + 0.03, 0.025 * j.vol, g.reverbIn, 0.7);
@@ -1589,6 +1596,8 @@ export class SoundEngine {
     });
     const tail = t + arp.length * 0.065;
     for (const m of [86, 90, 93]) this.bell(g, m, tail, 0.28, g.reverbIn, 2.2);
+    // Warm horn swell beneath the arpeggio (D major).
+    for (const m of [50, 57, 66]) this.brass(g, m, t, 0.5, 0.3, g.sfx, 0.18);
     this.noise(g, { t: tail, attack: 0.05, release: 0.8, peak: 0.025, out: g.sfx, filter: 'highpass', freq: 7000 });
   }
 
@@ -1630,6 +1639,8 @@ export class SoundEngine {
     }
     for (const [i, m] of [86, 88, 93, 98].entries()) this.chime(g, mtof(m), t + 0.2 + i * 0.09, 0.04, g.reverbIn, 1.4);
     this.bell(g, 50, t, 0.45, g.sfx, 3);
+    // Deep ancient horn + synth chord underneath the purification shimmer (D–A–D).
+    for (const m of [38, 45, 50]) this.brass(g, m, t + 0.05, 1.5, 0.42, g.sfx, 0.35);
   }
 
   private sfxPot(): void {
@@ -1639,8 +1650,12 @@ export class SoundEngine {
     const out = g.sfx;
     this.noise(g, { t, attack: 0.001, release: 0.12, peak: 0.2, out, filter: 'bandpass', freq: 950, q: 3 });
     this.tone(g, { freq: 430, freqEnd: 290, t, attack: 0.002, release: 0.08, peak: 0.1, out });
-    for (let i = 0; i < 3; i++) {
-      this.noise(g, { t: t + 0.03 + i * this.rand(0.03, 0.05), attack: 0.001, release: 0.03, peak: 0.07, out, filter: 'bandpass', freq: this.rand(1400, 2600), q: 4 });
+    // Earthy ceramic shatter: low clay body crack + tumbling glazed shards that ring.
+    this.noise(g, { t, attack: 0.002, release: 0.09, peak: 0.12, out, filter: 'lowpass', freq: 620, freqEnd: 240, q: 0.9 });
+    for (let i = 0; i < 5; i++) {
+      const at = t + 0.025 + i * this.rand(0.025, 0.05);
+      this.noise(g, { t: at, attack: 0.001, release: 0.03, peak: 0.07, out, filter: 'bandpass', freq: this.rand(1400, 3200), q: 4 });
+      if (i % 2 === 0) this.tone(g, { freq: this.rand(1900, 3400), t: at, attack: 0.001, release: 0.06, peak: 0.018, out });
     }
   }
 
@@ -1652,6 +1667,10 @@ export class SoundEngine {
     this.brass(g, 45, t + 0.05, 1.6, 0.7, g.sfx, 0.45);
     this.brass(g, 51, t + 0.9, 0.9, 0.45, g.sfx, 0.3); // E♭ — ominous flat-two
     this.bell(g, 38, t, 0.9, g.reverbIn, 4);
+    // Ominous sub rumble + crystalline charge tone rising into the horn entry.
+    this.noise(g, { t, attack: 0.5, hold: 1.2, release: 1.6, peak: 0.3, out: g.sfx, filter: 'lowpass', freq: 90, freqEnd: 150, q: 1.2 });
+    this.tone(g, { freq: 1100, freqEnd: 3300, glide: 1.4, t, attack: 0.4, hold: 0.9, release: 0.5, peak: 0.03, out: g.reverbIn });
+    this.chime(g, mtof(98), t + 1.4, 0.05, g.reverbIn, 1.8);
     this.taiko(g, t, 1, g.sfx);
     this.taiko(g, t + 0.42, 0.7, g.sfx);
     this.taiko(g, t + 1.6, 1, g.sfx);

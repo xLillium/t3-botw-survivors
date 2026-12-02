@@ -551,7 +551,6 @@ export class GameUI {
   <div class="ws-title__veil" aria-hidden="true"></div>
   <header class="ws-title__head">
     <div class="ws-title__crest">${ICONS.crest}</div>
-    <p class="ws-title__kicker">An ancient melody stirs upon the plateau</p>
     <h1 class="ws-title__name">WILDSONG</h1>
     <div class="ws-rule" aria-hidden="true"><span></span><i></i><span></span></div>
     <p class="ws-title__subtitle">Echoes of the Ruins</p>
@@ -1201,7 +1200,6 @@ export class GameUI {
 <div class="ws-panel ws-end__panel">
   <header class="ws-end__head">
     <div class="ws-end__crest">${ICONS.crest}</div>
-    <p class="ws-end__kicker">${victory ? 'The plateau sings once more' : 'The wilds grow quiet…'}</p>
     <h2 id="ws-end-title" class="ws-end__title">${victory ? 'Victory' : 'Fallen'}</h2>
     <p class="ws-end__sub">${victory ? 'The Ancient Warden has been vanquished' : 'Aelion kneels as the ancient song fades'}</p>
   </header>

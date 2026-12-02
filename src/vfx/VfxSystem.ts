@@ -27,6 +27,7 @@ import {
   createExplosionDomeMaterial,
   createFresnelShellMaterial,
   createGlintBatchMaterial,
+  createMaliceMaterial,
   createGroundDecalMaterial,
   createCupolaWaveGeometry,
   createDebrisChunkGeometry,
@@ -144,6 +145,7 @@ const R_WAKE = 0;
 const R_RING = 1;
 const R_SIGIL = 2;
 const R_BRAID = 3;
+const R_PULL_ARROWS = 11;
 
 // Ring styles
 const RS_SHOCK = 0;
@@ -267,7 +269,6 @@ interface CycloneProjectileSlot {
   group: THREE.Group;
   outerRibbon: THREE.Mesh;
   innerRibbon: THREE.Mesh;
-  groundRing: THREE.Mesh;
   wallMesh: THREE.Mesh;
   wallMat: THREE.ShaderMaterial;
   innerWallMesh: THREE.Mesh;
@@ -1239,9 +1240,9 @@ class WeaponStrips {
       for (let i = 0; i < links; i++) {
         const a = this.orbs[i], b = this.orbs[(i + 1) % this.orbCount];
         const key = frame ^ Math.imul(this.orbIds[i], 733);
-        const w = this.evolved ? 0.062 : this.orbLevel >= 4 ? 0.044 : 0.036;
-        this.arc(a, b, key, w, 2, this.evolved ? 0.94 : 0.72, reduced ? 0.02 : this.evolved ? 0.045 : 0.075);
-        if (this.evolved) this.arc(a, b, ~key, 0.044, 3, 0.88, reduced ? 0.02 : 0.065);
+        const w = this.evolved ? 0.037 : this.orbLevel >= 4 ? 0.031 : 0.026;
+        this.arc(a, b, key, w, 2, this.evolved ? 0.58 : 0.46, reduced ? 0.02 : this.evolved ? 0.045 : 0.075);
+        if (this.evolved) this.arc(a, b, ~key, 0.022, 3, 0.39, reduced ? 0.02 : 0.065);
       }
     }
     for (let i = 0; i < HIT_BOLTS; i++) {
@@ -1363,6 +1364,9 @@ export class VfxSystem {
   private dustWindZ = 0;
 
   // Player anchor (refreshed before events are handled)
+  private lockedLaserId = -1;
+  private lockedLaserX = 0;
+  private lockedLaserZ = 0;
   private px = 0;
   private py = 0;
   private pz = 0;
@@ -1387,7 +1391,6 @@ export class VfxSystem {
   private readonly slashGeo: THREE.BufferGeometry;
   private readonly cycloneOuterGeo: THREE.BufferGeometry;
   private readonly cycloneInnerGeo: THREE.BufferGeometry;
-  private readonly shockRingGeo: THREE.BufferGeometry;
   private readonly decalDiscGeo: THREE.BufferGeometry;
   private readonly domeGeo: THREE.BufferGeometry;
   private readonly pillarCylGeo: THREE.BufferGeometry;
@@ -1474,10 +1477,9 @@ export class VfxSystem {
     this.scene.add(this.root);
 
     // 1. Shared parametric geometries
-    this.slashGeo = this.trackGeo(createCrescentSlashGeometry(1.05, 0.72, Math.PI * 0.96, 0.2));
-    this.cycloneOuterGeo = this.trackGeo(createCycloneRibbonGeometry(0.55, 1.02, 0.65, 1.75, 0.28));
-    this.cycloneInnerGeo = this.trackGeo(createCycloneRibbonGeometry(0.32, 0.78, 0.85, 1.45, 0.22));
-    this.shockRingGeo = this.trackGeo(createPolarCuppedRingGeometry(0.48, 1.0, 56, 4, 0.14));
+    this.slashGeo = this.trackGeo(createCrescentSlashGeometry(1.05, 0.44, Math.PI * 0.96, 0.2));
+    this.cycloneOuterGeo = this.trackGeo(createCycloneRibbonGeometry(0.55, 1.02, 0.65, 1.15, 0.14));
+    this.cycloneInnerGeo = this.trackGeo(createCycloneRibbonGeometry(0.32, 0.78, 0.85, 0.85, 0.10));
     this.decalDiscGeo = this.trackGeo(createPolarCuppedRingGeometry(0.0, 1.0, 48, 4, 0.08));
     this.domeGeo = this.trackGeo(createExplosionDomeGeometry(1.0, 28, 16));
     this.pillarCylGeo = this.trackGeo(new THREE.CylinderGeometry(0.52, 0.88, 1.0, 20, 1, true));
@@ -1504,8 +1506,8 @@ export class VfxSystem {
       createBotwToonMaterial({
         color: '#ffd24c',
         emissive: '#d48a14',
-        emissiveIntensity: 1.25,
-        rimColor: '#ffffff',
+        emissiveIntensity: 0.58,
+        rimColor: '#fff2bb',
         rimStrength: 0.75,
       }),
     );
@@ -1517,7 +1519,7 @@ export class VfxSystem {
       createBotwToonMaterial({
         color: '#2a8c98',
         emissive: '#2fe6f0',
-        emissiveIntensity: 1.05,
+        emissiveIntensity: 0.52,
         rimColor: '#e6ffff',
         rimStrength: 0.75,
       }),
@@ -1571,18 +1573,10 @@ export class VfxSystem {
 
     // Enemy calamity malice orbs
     const maliceCoreGeo = this.trackGeo(new THREE.SphereGeometry(0.26, 12, 10));
-    const maliceCoreMat = this.trackMat(new THREE.MeshBasicMaterial({ color: '#1b0518' }));
+    const maliceCoreMat = this.trackMat(createMaliceMaterial(false));
     this.enemyOrbCoreMesh = this.makeInstanced(maliceCoreGeo, maliceCoreMat, MAX_ENEMY_ORBS);
-    const maliceAuraGeo = this.trackGeo(new THREE.OctahedronGeometry(0.38, 1));
-    const maliceAuraMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: '#ff1f6a',
-        transparent: true,
-        opacity: 0.72,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
+    const maliceAuraGeo = this.trackGeo(new THREE.IcosahedronGeometry(0.35, 1));
+    const maliceAuraMat = this.trackMat(createMaliceMaterial(true));
     this.enemyOrbMaliceMesh = this.makeInstanced(maliceAuraGeo, maliceAuraMat, MAX_ENEMY_ORBS);
 
     // Instanced rune / sigil batch (rune wakes, lantern rings, braided auras, target sigils)
@@ -1874,6 +1868,7 @@ export class VfxSystem {
     this.rings.update(burstDt, this.px, this.py, this.pz);
     this.jelly.update(stepDt);
     this.splats.update(stepDt);
+    this.damageNumbers.setCamera(camera);
     this.damageNumbers.update(stepDt, reducedMotion);
     if (this.compactViewport?.matches) this.limitMobileLayers();
   }
@@ -1881,6 +1876,7 @@ export class VfxSystem {
   public reset(): void {
     this.rng = createSeededRandom(this.seed);
     this.strips.reset();
+    this.lockedLaserId = -1;
     this.domeCursor = this.decalCursor = this.pillarCursor = this.ribbonCursor = 0;
     this.sparkCursor = this.shardCursor = this.lightCursor = 0;
     this.weaponLevel.fill(1);
@@ -2234,6 +2230,7 @@ export class VfxSystem {
     for (let i = slashIdx; i < this.slashProjPool.length; i++) this.slashProjPool[i].group.visible = false;
     for (let i = cycloneIdx; i < this.cycloneProjPool.length; i++) this.cycloneProjPool[i].group.visible = false;
 
+    this.renderBossAttacks(enemies, projectiles, animTime);
     this.renderEnemyStatusAuras(enemies, animTime, emit);
     if (hasWindShield) {
       // Zephyr Dominion protective wind shield hugging Aelion (BotW Daruk/Revali wind barrier)
@@ -2437,7 +2434,7 @@ export class VfxSystem {
     if (this.orbIdx < MAX_SPIRIT_ORBS) {
       const lv = this.weaponLv[W_ORBS];
       const evo = pr.evolved;
-      const s = (evo ? 1.18 : 1.0) * Math.max(0.8, pr.radius * 1.3) * (1 + 0.22 * lv);
+      const s = (evo ? 1.18 : 1.0) * THREE.MathUtils.clamp(pr.radius * 1.3, 0.8, 1.05) * (1 + 0.22 * lv);
       const bobY = Math.max(groundY + 0.85, py) + Math.sin(animTime * 6.0 + pr.id) * 0.08;
 
       // Faceted rune-lantern crystal
@@ -2477,20 +2474,20 @@ export class VfxSystem {
           this.dummyObj.rotation.set(0, animTime * 0.55, 0);
           this.dummyObj.scale.setScalar(Math.max(1.8, ringR));
           this.dummyObj.updateMatrix();
-          this.pushRune(R_RING, 0.6, animTime * 0.3, 0.72, C_ORB_GOLD, 1.45);
+          this.pushRune(R_RING, 0.6, animTime * 0.3, 0.46, C_ORB_GOLD, 1.05);
           this.dummyObj.scale.setScalar(Math.max(1.8, ringR * 0.96));
           this.dummyObj.updateMatrix();
-          this.pushRune(R_RING, 0.5, -animTime * 0.35, 0.62, C_ORB_HALO, 1.55);
+          this.pushRune(R_RING, 0.5, -animTime * 0.35, 0.34, C_ORB_HALO, 0.98);
           this.dummyObj.position.set(pr.x, bobY, pr.z);
         }
         // Twin golden-sapphire braided aura rings
         this.dummyObj.rotation.set(0.7, animTime * 3.0 + pr.id, 0);
         this.dummyObj.scale.setScalar(s * 0.98);
         this.dummyObj.updateMatrix();
-        this.pushRune(R_BRAID, 0, animTime * 0.8, fadeOut, C_ORB_GOLD, 1.9);
+        this.pushRune(R_BRAID, 0, animTime * 0.8, fadeOut * 0.62, C_ORB_GOLD, 1.2);
         this.dummyObj.rotation.set(-0.7, -animTime * 3.4 - pr.id, 0);
         this.dummyObj.updateMatrix();
-        this.pushRune(R_BRAID, 0, -animTime * 0.9, fadeOut, C_ORB_SAPPHIRE, 2.3);
+        this.pushRune(R_BRAID, 0, -animTime * 0.9, fadeOut * 0.64, C_ORB_SAPPHIRE, 1.35);
         if (emit) {
           const g = this.glints.spawn(
             G_EMBER, pr.x, bobY, pr.z, 0.26, 0.08, 0.36,
@@ -2698,6 +2695,51 @@ export class VfxSystem {
     }
   }
 
+  private renderBossAttacks(enemies: EnemySnapshot[], shots: ProjectileSnapshot[], time: number): void {
+    let charging = -1;
+    for (let i = 0; i < enemies.length; i++) {
+      const boss = enemies[i];
+      if (!boss.isBoss || boss.hp <= 0) continue;
+      const x = boss.telegraphTargetX, z = boss.telegraphTargetZ;
+      const t = boss.telegraphProgress;
+      if (boss.telegraphKind === 'slam') {
+        this.dummyObj.position.set(x, getTerrainHeight(x, z) + 0.11, z);
+        this.dummyObj.rotation.set(0, boss.facingAngle, 0);
+        this.dummyObj.scale.setScalar(boss.telegraphRadius);
+        this.dummyObj.updateMatrix();
+        this.pushRune(R_SIGIL, t, t * 0.18, 0.34 + 0.38 * t, C_METEOR_FUSE,
+          0.9 + 0.3 * Math.sin(time * 10 + t * t * 8));
+      } else if (boss.telegraphKind === 'laser') {
+        charging = boss.id;
+        this.lockedLaserX = x;
+        this.lockedLaserZ = z;
+      } else if (this.lockedLaserId === boss.id) {
+        for (let j = 0; j < shots.length; j++) {
+          const pr = shots[j];
+          if (!pr.fromEnemy || pr.age > 0.15 || pr.vx * pr.vx + pr.vz * pr.vz < 400 ||
+              Math.hypot(pr.x - boss.x, pr.z - boss.z) > 4) continue;
+          const tx = this.lockedLaserX, tz = this.lockedLaserZ;
+          const y = getTerrainHeight(tx, tz);
+          this.strips.beam(boss.x, getTerrainHeight(boss.x, boss.z) + 1.88, boss.z,
+            tx, y + 0.16, tz, pr.id, 0.21, 0.16, false, 0.012);
+          this.glints.spawn(G_STAR, tx, y + 0.48, tz, 1.8, 0.45, 0.17, C_BOMB_HOT, 2.1);
+          this.spawnExplosionDome(tx, y, tz, 1.6, 0.36, '#fff3bf', '#fb7729', '#512e37', 1.6);
+          this.spawnGroundDecal(tx, tz, 1.42, 2.7, false, '#302228', '#f89739', 1.0);
+          this.opticalCallback?.('heat_haze', tx, tz, 0.32);
+          for (let k = 0; k < 4; k++) {
+            const a = k * 2.4 + pr.angle;
+            this.smoke.spawn(tx + Math.cos(a) * 0.42, y + 0.32, tz + Math.sin(a) * 0.42,
+              Math.cos(a), 1.6, Math.sin(a), 0.08 + k * 0.035, 0.8, 0.34, 1.15,
+              '#ff9850', '#6c5258', '#382d37', SS_DARK, this.rng);
+          }
+          this.spawnSparkBurst(tx, y + 0.28, tz, this.reducedMotion ? 3 : 12, 5, 3.8, -9, 0.48, '#ffd279', 1.7);
+          break;
+        }
+      }
+    }
+    this.lockedLaserId = charging;
+  }
+
   private renderEnemyStatusAuras(enemies: EnemySnapshot[], animTime: number, emit: boolean): void {
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
@@ -2709,7 +2751,7 @@ export class VfxSystem {
         this.dummyObj.rotation.set(0.3, animTime * 0.6 + e.id, 0.2);
         this.dummyObj.scale.set(s, s * 1.25, s);
         this.dummyObj.updateMatrix();
-        this.pushGlow(C_CHAKRAM_GOLD, 2.35);
+        this.pushGlow(C_CHAKRAM_GOLD, 1.32);
 
         this.dummyObj.position.set(e.x, gy + 0.08, e.z);
         this.dummyObj.rotation.set(0, animTime * 1.2, 0);
@@ -2727,7 +2769,7 @@ export class VfxSystem {
         this.dummyObj.rotation.set(0, animTime * 1.6, 0);
         this.dummyObj.scale.setScalar(Math.max(1.15, e.radius * 1.95));
         this.dummyObj.updateMatrix();
-        this.pushRune(R_SIGIL, 0.72 + 0.16 * Math.sin(animTime * 8), animTime * 0.5, 0.95, C_SIGIL_GOLD, 2.1);
+        this.pushRune(R_SIGIL, 0.72 + 0.16 * Math.sin(animTime * 8), animTime * 0.5, 0.64, C_SIGIL_GOLD, 1.2);
 
         this.dummyObj.position.set(e.x, gy + markH + Math.sin(animTime * 5) * 0.14, e.z);
         this.dummyObj.rotation.set(0, -animTime * 2.2, 0);
@@ -2745,7 +2787,7 @@ export class VfxSystem {
         this.dummyObj.rotation.set(0, animTime * 2.0, 0);
         this.dummyObj.scale.setScalar(Math.max(1.0, e.radius * 1.7));
         this.dummyObj.updateMatrix();
-        this.pushRune(R_RING, 0.5, animTime * 0.6, 0.95, C_LANCE_CYAN, 2.1);
+        this.pushRune(R_RING, 0.5, animTime * 0.6, 0.60, C_LANCE_CYAN, 1.2);
 
         if (this.arrowIdx < MAX_SKYFALL_ARROWS) {
           this.dummyObj.position.set(e.x, gy + 1.15, e.z);
@@ -2799,18 +2841,18 @@ export class VfxSystem {
       this.tmpNegDir.copy(this.tmpDir).negate();
       this.tmpQuat.setFromUnitVectors(this.upAxis, this.tmpNegDir);
       this.dummyObj.quaternion.copy(this.tmpQuat);
-      const s = evo ? 1.35 : 1.0;
+      const s = evo ? 1.17 : 1.0;
       const w = s * (1 + 0.28 * lv);
       this.dummyObj.scale.set(w, s * 1.25, w);
       this.dummyObj.updateMatrix();
       this.skyfallLanceMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
-      this.tmpColor.copy(evo && (pr.id & 1) === 1 ? C_LANCE_CYAN : C_LANCE_GOLD).multiplyScalar(1.6 + 1.3 * lv + (evo ? 0.6 : 0));
+      this.tmpColor.copy(evo && (pr.id & 1) === 1 ? C_LANCE_CYAN : C_LANCE_GOLD).multiplyScalar(1.35 + 0.34 * lv);
       this.skyfallLanceMesh.setColorAt(this.arrowIdx, this.tmpColor);
 
       this.dummyObj.scale.set(w * 1.1, s * (1.0 + 0.3 * lv), w * 1.1);
       this.dummyObj.updateMatrix();
       this.skyfallStreakMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
-      this.tmpColor.copy(evo ? C_STREAK_CYAN : C_STREAK_GOLD).multiplyScalar(0.7 + 0.7 * lv);
+      this.tmpColor.copy(evo && (pr.id & 1) === 1 ? C_STREAK_GOLD : C_STREAK_CYAN).multiplyScalar(0.7 + 0.7 * lv);
       this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
       this.arrowIdx++;
 
@@ -2878,16 +2920,16 @@ export class VfxSystem {
 
     // 1. Radiant BotW Sheikah rune circle opening in the sky above the cluster (stays cleanly below camera lens!)
     const skyY = groundY + 4.4 - t * 0.45;
-    const skyR = Math.min(4.2, rad * 0.54) * (0.48 + 0.52 * appear);
+    const skyR = Math.min(1.55, rad * 0.32) * (0.48 + 0.52 * appear);
     this.dummyObj.position.set(pr.x, skyY, pr.z);
     this.dummyObj.rotation.set(0, animTime * 0.9, 0);
     this.dummyObj.scale.setScalar(skyR);
     this.dummyObj.updateMatrix();
-    this.pushRune(R_SIGIL, t, animTime * 0.5, 0.9 * appear, C_LANCE_CYAN, 2.0 + t * 0.7);
+    this.pushRune(R_PULL_ARROWS, t, 0, 0.68 * appear, C_STREAK_CYAN, 1.28);
     this.dummyObj.rotation.set(0, -animTime * 1.25, 0);
     this.dummyObj.scale.setScalar(skyR * 0.8);
     this.dummyObj.updateMatrix();
-    this.pushRune(R_BRAID, t, -animTime * 0.7, 0.85 * appear, C_LANCE_GOLD, 2.1 + t * 0.65);
+    this.pushRune(R_WAKE, 0.48, -animTime * 0.7, 0.62 * appear, C_LANCE_GOLD, 1.18);
 
     // 2. Ground gravitational pull sigil beneath the sky circle
     const groundR = rad * (1.05 - 0.35 * t);
@@ -2895,10 +2937,7 @@ export class VfxSystem {
     this.dummyObj.rotation.set(0, -animTime * 0.8, 0);
     this.dummyObj.scale.setScalar(groundR);
     this.dummyObj.updateMatrix();
-    this.pushRune(R_SIGIL, t, animTime * 0.4, 0.88 * appear, C_SIGIL_GOLD, 1.7 + t * 0.9);
-    this.dummyObj.scale.setScalar(groundR * 0.62);
-    this.dummyObj.updateMatrix();
-    this.pushRune(R_RING, t, -animTime * 0.6, 0.82 * appear, C_SIGIL_CYAN, 1.85);
+    this.pushRune(R_PULL_ARROWS, t, 0, 0.72 * appear, C_SIGIL_GOLD, 1.22);
 
     // 3. Inward-pulling star motes swirling into the tight group
     if (this.curEmit && !this.curReduced) {
@@ -2928,11 +2967,26 @@ export class VfxSystem {
     const groundY = this.curGround;
     const py = this.curPy;
     const animTime = this.curAnim;
+    if (pr.vx * pr.vx + pr.vz * pr.vz > 400 && this.arrowIdx < MAX_SKYFALL_ARROWS) {
+      this.tmpNegDir.set(-pr.vx, 0, -pr.vz).normalize();
+      this.dummyObj.quaternion.setFromUnitVectors(this.upAxis, this.tmpNegDir);
+      this.dummyObj.position.set(pr.x, Math.max(groundY + 0.65, py), pr.z);
+      this.dummyObj.scale.set(0.63, 1.25, 0.63);
+      this.dummyObj.updateMatrix();
+      this.skyfallLanceMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
+      this.skyfallLanceMesh.setColorAt(this.arrowIdx, C_LANCE_CYAN);
+      this.dummyObj.rotateY(animTime * 8 + pr.id);
+      this.dummyObj.scale.set(0.72, 0.68, 0.72);
+      this.dummyObj.updateMatrix();
+      this.skyfallStreakMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
+      this.skyfallStreakMesh.setColorAt(this.arrowIdx++, C_STREAK_CYAN);
+      return;
+    }
     if (this.enemyOrbIdx < MAX_ENEMY_ORBS) {
       const s = Math.max(0.85, pr.radius * 1.65);
       const oy = Math.max(groundY + 0.65, py);
       this.dummyObj.position.set(pr.x, oy, pr.z);
-      this.dummyObj.rotation.set(0, 0, 0);
+      this.dummyObj.rotation.set(0, animTime * 2.8 + pr.id, 0);
       this.dummyObj.scale.setScalar(s);
       this.dummyObj.updateMatrix();
       this.enemyOrbCoreMesh.setMatrixAt(this.enemyOrbIdx, this.dummyObj.matrix);
@@ -2943,6 +2997,13 @@ export class VfxSystem {
       this.dummyObj.updateMatrix();
       this.enemyOrbMaliceMesh.setMatrixAt(this.enemyOrbIdx, this.dummyObj.matrix);
       this.enemyOrbIdx++;
+      if (this.curEmit) {
+        const ember = this.glints.spawn(G_EMBER, pr.x, oy, pr.z, 0.30, 0.08, 0.31,
+          (pr.id & 1) === 0 ? C_METEOR_FUSE : C_MALICE, 1.65);
+        ember.vx = -pr.vx * 0.07;
+        ember.vz = -pr.vz * 0.07;
+        ember.vy = 0.55;
+      }
     }
   }
 
@@ -2985,7 +3046,7 @@ export class VfxSystem {
     slot.group.position.set(pr.x, groundY + 0.62, pr.z);
     slot.group.rotation.set(0, pr.angle, 0);
     const scaleR = Math.max(0.82, pr.radius * (isFullCircle ? 1.15 : 1.05)) * (0.88 + 0.12 * appear + 0.05 * smoothstep(0.6, 1, t));
-    slot.group.scale.setScalar(scaleR);
+    slot.group.scale.set(scaleR, Math.min(1.5, scaleR), scaleR);
 
     const pm = slot.primaryMat.uniforms;
     pm.uTime.value = animTime + pr.id * 0.37;
@@ -3024,7 +3085,7 @@ export class VfxSystem {
     if (isTempest) {
       const sm = slot.secondaryMat.uniforms;
       sm.uTime.value = animTime * 1.25 + pr.id;
-      sm.uOpacity.value = opacity * 0.65;
+      sm.uOpacity.value = opacity * 0.41;
       sm.uIntensity.value = intensity;
       sm.uFill.value = 0.78;
       sm.uHead.value = head;
@@ -3533,8 +3594,9 @@ export class VfxSystem {
         const y = gy + (ev.enemyKind === 'keese' ? 1.4 : ev.enemyKind === 'warden' ? 2.6 : 0.82);
         this.damageNumbers.spawn(ev.enemyId, ev.enemyKind, ev.x, ev.z, gy, ev.damage, ev.crit, reducedMotion);
         const hitCol = this.getWeaponSparkColor(ev.weaponId, ev.crit);
+        const hitAngle = Math.atan2(ev.x - this.px, ev.z - this.pz);
         const count = reducedMotion ? 3 : ev.crit ? 10 : 5;
-        this.spawnSparkBurst(ev.x, y, ev.z, count, ev.crit ? 6.5 : 4.5, 3.2, -12.0, ev.crit ? 0.36 : 0.25, hitCol, ev.crit ? 2.4 : 1.7);
+        this.spawnSparkBurst(ev.x, y, ev.z, count, ev.crit ? 6.5 : 4.5, 3.2, -12.0, ev.crit ? 0.36 : 0.25, hitCol, ev.crit ? 2.4 : 1.7, 0, Math.PI * 0.5 - hitAngle);
         if (ev.crit) {
           if (ev.damage >= 20) this.opticalCallback?.('crit', ev.x, ev.z, Math.min(0.72, ev.damage / 90));
           setHexColor(this.tmpColor2, '#ffe985');
@@ -3542,7 +3604,7 @@ export class VfxSystem {
           g.rot = this.rng() * TAU;
           this.rings.spawn(ev.x, ev.z, 0.2, 1.45, 0.24, '#ffe985', false, 0.75, 0, RS_SHOCK, 1.4, 0, 0);
         }
-        const hitAngle = Math.atan2(ev.x - this.px, ev.z - this.pz);
+
         switch (ev.weaponId) {
           case 'gale_blade':
             this.glints.spawn(6, ev.x, y, ev.z, 1.65, 0.52, 0.13, C_SLASH_BODY, 2.55).rot = 0.7 + hitAngle;
@@ -3587,7 +3649,7 @@ export class VfxSystem {
             this.spawnSparkBurst(ev.x, y + 0.5, ev.z, 10, 6.8, 3.5, -3.0, 0.48, ev.evolved ? '#c9ff7a' : '#70ffdf', 2.0, 0.1);
           }
         } else if (ev.kind === 'shrine') {
-          this.spawnExplosionDome(ev.x, y, ev.z, rad * 0.85, 0.65, '#ffffff', '#42f5e6', '#1a5b69', 1.8);
+          this.spawnShockRing(ev.x, ev.z, rad * 0.35, rad, 0.65, '#53daca', false, 0.16, 0.32, RS_CHIME, 1.3);
           this.spawnShockRing(ev.x, ev.z, 0.8, rad * 1.35, 0.68, '#58fff0', false, 0.04, 0, RS_SHOCK, 1.5);
           this.spawnGroundDecal(ev.x, ev.z, rad * 0.85, 2.0, true, '#1a3030', '#4ef5e6', 1.5);
           this.spawnFlashLight(ev.x, y + 2.2, ev.z, '#4ef5e6', 6.5, 0.65);
@@ -3596,7 +3658,7 @@ export class VfxSystem {
         } else if (ev.kind === 'boss_slam') {
           this.opticalCallback?.('boss_slam', ev.x, ev.z, 1);
           this.spawnFragments(ev.x, y, ev.z, rad, 3, 14);
-          this.spawnExplosionDome(ev.x, y, ev.z, rad * 0.92, 0.58, '#ffaaa2', '#de2347', '#291e32', 1.6);
+          this.spawnShockRing(ev.x, ev.z, rad * 0.6, rad, 0.34, '#ffb857', false, 0.12, 0.08, RS_CHIME, 1.20);
           this.spawnShockRing(ev.x, ev.z, 0.6, rad * 1.25, 0.52, '#ff4757', false, 0.04, 0, RS_SHOCK, 1.4);
           this.spawnGroundDecal(ev.x, ev.z, rad * 0.96, 2.4, false, '#26141a', '#ff3b56', 1.3);
           this.spawnFlashLight(ev.x, y + 1.8, ev.z, '#ff4757', 6.0, 0.45);
@@ -3644,6 +3706,7 @@ export class VfxSystem {
 
       case 'level_up': {
         const y = getTerrainHeight(ev.x, ev.z);
+        this.spawnLightPillar(ev.x, y, ev.z, 1.35, reducedMotion ? 2.6 : 4.7, 0.88, '#4bdac4', '#ffcf65', true, 1.18);
         const count = reducedMotion ? 8 : this.quality === 'low' ? 10 : 22;
         const ring = this.rings.spawn(ev.x, ev.z, 0.5, reducedMotion ? 2.0 : 3.2,
           0.74, '#ffe086', false, 0.08, 0, RS_SHOCK, 1.15, 0, 0);
@@ -3969,7 +4032,7 @@ export class VfxSystem {
       case 'divine_vortex': {
         this.spawnShockRing(ev.x, ev.z, rad * 1.1, 0.4, 0.55, '#62f4ff', false, 0.1, 0, RS_SUCTION, 1.8);
         this.spawnShockRing(ev.x, ev.z, rad * 0.9, 0.3, 0.75, '#ffe26a', false, 0.16, 0, RS_SUCTION, 1.65, 0.2);
-        this.spawnLightPillar(ev.x, gy, ev.z, rad * 0.38, 12.0, 1.0, '#62f4ff', '#fff7d6', false, 1.25);
+        this.spawnLightPillar(ev.x, gy, ev.z, Math.min(1.4, rad * 0.25), 5.4, 0.84, '#62f4ff', '#fff7d6', false, 1.25);
         this.spawnFlashLight(ev.x, gy + 3.0, ev.z, '#7ef8ff', 5.5, 0.95);
         break;
       }
@@ -4130,7 +4193,7 @@ export class VfxSystem {
     if (!reducedMotion) {
       this.spawnSparkBurst(
         x, bodyY, z, isElite || isBoss ? 14 : 7, 5.2, 4.5, -9.5, 0.45,
-        isChuchu ? '#7ff5e4' : isElite ? '#ffe066' : '#c77dff', 1.8, 0.04,
+        isChuchu ? '#7ff5e4' : isElite ? '#ffe066' : '#e36fac', 1.8, 0.04,
       );
     }
 
@@ -4143,7 +4206,7 @@ export class VfxSystem {
         x + Math.cos(ang) * 0.2 * k, gy + 0.35 * k + this.rng() * 0.25, z + Math.sin(ang) * 0.2 * k,
         reducedMotion ? 0 : Math.cos(ang) * spd, 0.35 + this.rng() * 0.5, reducedMotion ? 0 : Math.sin(ang) * spd,
         0.06 + p * 0.008, 0.48 + this.rng() * 0.14, 0.36 * k, 1.0 * k,
-        '#ffd466', '#7a2f86', '#2e1238',
+        '#de95ba', '#513753', '#292434',
         SS_SPIRIT, this.rng,
       );
     }
@@ -4177,7 +4240,7 @@ export class VfxSystem {
     setHexColor(this.tmpColor2, '#fffffc');
     this.glints.spawn(G_FLASH, x, y + 0.7, z, rad * 0.3, rad * 0.95, 0.1, this.tmpColor2, 2.4 + 0.4 * lv);
     this.spawnExplosionDome(
-      x, y, z, rad, evolved ? 0.62 : 0.5, '#fff6dc', evolved ? '#ff8a1f' : '#ff5a1f', '#3a1c1a', 1.25 + 0.25 * lv,
+      x, y, z, rad * (evolved ? 0.72 : 0.86), evolved ? 0.54 : 0.46, '#fff6dc', evolved ? '#ff8a1f' : '#ff5a1f', '#3a1c1a', 1.25 + 0.25 * lv,
     );
     // Crisp expanding shockwave(s)
     this.spawnShockRing(x, z, 0.4, rad * 1.25, 0.42, '#ffb15c', false, 0.04, 0, RS_SHOCK, 1.7, 0.02);
@@ -4325,7 +4388,7 @@ export class VfxSystem {
       const p = d.age / d.duration;
       const easeOut = 1.0 - Math.pow(1.0 - p, 3.2);
       const r = d.maxRadius * (0.22 + 0.78 * easeOut);
-      d.mesh.scale.set(r, r * (0.85 + p * 0.25), r);
+      d.mesh.scale.set(r, Math.min(2.15, r * (0.70 + p * 0.22)), r);
       d.mat.uniforms.uProgress.value = p;
     }
   }
@@ -4600,7 +4663,7 @@ export class VfxSystem {
     whisperMesh.renderOrder = 8;
 
     // Evolved Tempest Sever counter-banked golden arcs (twin, 360 degrees)
-    const secondaryMat = this.trackMat(createWindSlashMaterial(this.textures, '#fff9cc', '#ffd859', '#38f5e0'));
+    const secondaryMat = this.trackMat(createWindSlashMaterial(this.textures, '#dcf7c4', '#49cdb9', '#508c70'));
     const secondaryMesh = new THREE.Mesh(this.slashGeo, secondaryMat);
     secondaryMesh.scale.set(1.18, 1.0, 1.12);
     secondaryMesh.rotation.set(0, 0, -0.32);
@@ -4631,8 +4694,6 @@ export class VfxSystem {
     outerRibbon.renderOrder = 8;
     const innerRibbon = new THREE.Mesh(this.cycloneInnerGeo, this.cycloneInnerMat);
     innerRibbon.renderOrder = 8;
-    const groundRing = new THREE.Mesh(this.shockRingGeo, this.cycloneOuterMat);
-    groundRing.renderOrder = 7;
 
     const wallMat = this.trackMat(createGustWallMaterial('#5cf5d0', '#ffffff', this.textures, this.depth));
     const wallMesh = new THREE.Mesh(this.gustWallGeo, wallMat);
@@ -4641,10 +4702,10 @@ export class VfxSystem {
     const innerWallMesh = new THREE.Mesh(this.gustWallGeo, innerWallMat);
     innerWallMesh.renderOrder = 8;
 
-    group.add(outerRibbon, innerRibbon, groundRing, wallMesh, innerWallMesh);
+    group.add(outerRibbon, innerRibbon, wallMesh, innerWallMesh);
     this.shapes.add(group);
 
-    const slot: CycloneProjectileSlot = { group, outerRibbon, innerRibbon, groundRing, wallMesh, wallMat, innerWallMesh, innerWallMat };
+    const slot: CycloneProjectileSlot = { group, outerRibbon, innerRibbon, wallMesh, wallMat, innerWallMesh, innerWallMat };
     this.cycloneProjPool.push(slot);
     return slot;
   }
@@ -4808,13 +4869,14 @@ export class VfxSystem {
     colorHex: string,
     stretch: number,
     delay = 0,
+    direction?: number,
   ): void {
     setHexColor(this.tmpColor, colorHex);
     for (let i = 0; i < count; i++) {
       const sp = this.sparks[this.sparkCursor];
       this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
 
-      const ang = this.rng() * TAU;
+      const ang = direction === undefined ? this.rng() * TAU : direction + (this.rng() - 0.5) * 1.65;
       const spd = horizSpeed * (0.35 + this.rng() * 0.85);
       sp.active = true;
       sp.age = -delay;

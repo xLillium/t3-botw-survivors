@@ -86,9 +86,7 @@ export class PickupVisualPool {
   private readonly ownedTextures: THREE.Texture[] = [];
 
   // Instanced faceted Rupee / Spirit Shard meshes
-  private readonly xpSmallMesh: THREE.InstancedMesh;
-  private readonly xpMediumMesh: THREE.InstancedMesh;
-  private readonly xpLargeMesh: THREE.InstancedMesh;
+  private readonly shardMesh: THREE.InstancedMesh;
 
   // Instanced faceted Crimson Heart Crystal + Golden Filigree Collar
   private readonly heartRubyMesh: THREE.InstancedMesh;
@@ -143,50 +141,45 @@ export class PickupVisualPool {
     // 1. Faceted Hylian Rupee / Spirit Shard Geometry
     const rupeeGeo = this.trackGeo(this.createFacetedRupeeGeometry());
 
-    const xpSmallMat = this.trackMat(
-      createBotwToonMaterial({
-        color: '#00a4c6',
-        emissive: '#29c8ff',
-        emissiveIntensity: 0.30,
-        rimColor: '#d3fcff',
-        rimStrength: 0.62,
-        rimPower: 2.0,
-      }),
-    );
-    const xpMediumMat = this.trackMat(
-      createBotwToonMaterial({
-        color: '#39c9f0',
-        emissive: '#40daff',
-        emissiveIntensity: 0.40,
-        rimColor: '#d3fcff',
-        rimStrength: 0.65,
-        rimPower: 2.0,
-      }),
-    );
-    const xpLargeMat = this.trackMat(
-      createBotwToonMaterial({
-        color: '#7ae8ff',
-        emissive: '#93eeff',
-        emissiveIntensity: 0.53,
-        rimColor: '#d3fcff',
-        rimStrength: 0.72,
-        rimPower: 1.9,
-      }),
-    );
-
-    for (const mat of [xpSmallMat, xpMediumMat, xpLargeMat]) mat.vertexColors = true;
-    this.xpSmallMesh = new THREE.InstancedMesh(rupeeGeo, xpSmallMat, MAX_XP_SMALL);
-    this.xpMediumMesh = new THREE.InstancedMesh(rupeeGeo, xpMediumMat, MAX_XP_MEDIUM);
-    this.xpLargeMesh = new THREE.InstancedMesh(rupeeGeo, xpLargeMat, MAX_XP_LARGE);
-
-    for (const m of [this.xpSmallMesh, this.xpMediumMesh, this.xpLargeMesh]) {
-      m.castShadow = true;
-      m.frustumCulled = false;
-      this.root.add(m);
-    }
-    this.hideAllInstances(this.xpSmallMesh, MAX_XP_SMALL);
-    this.hideAllInstances(this.xpMediumMesh, MAX_XP_MEDIUM);
-    this.hideAllInstances(this.xpLargeMesh, MAX_XP_LARGE);
+    const jewelMat = this.trackMat(new THREE.ShaderMaterial({
+      vertexColors: true,
+      vertexShader: `
+        varying vec3 vFacet;
+        varying vec3 vEye;
+        varying vec3 vGem;
+        varying float vPolish;
+        void main() {
+          vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+          vFacet = normalMatrix * mat3(instanceMatrix) * normal;
+          vEye = -mv.xyz;
+          vGem = instanceColor;
+          vPolish = color.r;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying vec3 vFacet;
+        varying vec3 vEye;
+        varying vec3 vGem;
+        varying float vPolish;
+        void main() {
+          vec3 n = normalize(vFacet + vec3(1e-5));
+          vec3 eye = normalize(vEye + vec3(1e-5));
+          float light = dot(n, vec3(-0.49, 0.74, 0.45));
+          float band = step(-0.18, light) * 0.37 + step(0.47, light) * 0.38;
+          float bevel = smoothstep(0.91, 1.62, vPolish);
+          float glint = smoothstep(0.85, 0.94, dot(n, normalize(eye + vec3(-0.55,0.77,0.32))));
+          vec3 cut = mix(vec3(0.014,0.09,0.14), vGem, min(1.0, vPolish * (0.32 + band)));
+          gl_FragColor = vec4(mix(cut, vec3(1.18,1.43,1.40), max(bevel * 0.82, glint)), 1.0);
+        }`,
+    }));
+    this.shardMesh = new THREE.InstancedMesh(rupeeGeo, jewelMat, MAX_XP_SMALL + MAX_XP_MEDIUM + MAX_XP_LARGE);
+    this.shardMesh.setColorAt(0, this.haloPalette.xp_small);
+    this.shardMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.shardMesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    this.shardMesh.count = 0;
+    this.shardMesh.castShadow = true;
+    this.shardMesh.frustumCulled = false;
+    this.root.add(this.shardMesh);
 
     // 2. Faceted Crimson Heart Crystal + Golden Hylian Crown Collar
     const heartGeo = this.trackGeo(this.createFacetedHeartGeometry());
@@ -291,8 +284,12 @@ export class PickupVisualPool {
     this.chestRaysGeo = this.trackGeo(new THREE.CylinderGeometry(1.18, 0.42, 4.2, 20, 1, true));
     this.chestRaysGeo.translate(0, 2.1, 0);
 
-    this.magnet = this.buildMagnet();
     this.chest = this.buildChest();
+    this.magnet = this.buildMagnet();
+    const magnetRays = new THREE.Mesh(this.chestRaysGeo, this.chest.raysMat);
+    magnetRays.scale.set(0.54, 0.34, 0.54);
+    magnetRays.position.y = -0.5;
+    this.magnet.group.add(magnetRays);
     this.magnetParts = new PickupParts(this.magnet.group, this.root);
     this.chestParts = new PickupParts(this.chest.group, this.root);
   }
@@ -333,7 +330,7 @@ export class PickupVisualPool {
     for (const pop of this.pops) pop.active = false;
     this.collectHearts.mesh.visible = this.collectJewels.mesh.visible = false;
     this.collectHearts.mesh.count = this.collectJewels.mesh.count = 0;
-    this.xpSmallMesh.count = this.xpMediumMesh.count = this.xpLargeMesh.count = 0;
+    this.shardMesh.count = 0;
     this.heartGoldMesh.count = this.heartRubyMesh.count = this.groundHaloMesh.count = 0;
     this.chestParts.submit(0);
     this.magnetParts.submit(0);
@@ -370,16 +367,18 @@ export class PickupVisualPool {
         pop.active = false;
         continue;
       }
-      const glide = t * t * (3 - 2 * t);
+      const glide = t * t;
+      const turn = pop.rotation + glide * 4.8;
+      const swirl = reducedMotion ? 0 : 0.32 * Math.sin(Math.PI * t);
       const back = Math.min(1, t / 0.40) - 1;
       const crest = reducedMotion ? 1.18 : 1.55;
       const tuck = THREE.MathUtils.smoothstep(t, 0.4, 1);
       const scale = 1 + (crest - 1) * (1 + back * back * (2.70158 * back + 1.70158)) - (crest - 0.45) * tuck;
       const arc = 4 * t * (1 - t) * (reducedMotion ? 0.24 : 0.85);
       this.dummyObj.position.set(
-        THREE.MathUtils.lerp(pop.x, playerX ?? pop.x, glide),
+        THREE.MathUtils.lerp(pop.x, playerX ?? pop.x, glide) + Math.cos(turn) * swirl,
         THREE.MathUtils.lerp(pop.y, chestY ?? (pop.y + 0.55), glide) + arc,
-        THREE.MathUtils.lerp(pop.z, playerZ ?? pop.z, glide),
+        THREE.MathUtils.lerp(pop.z, playerZ ?? pop.z, glide) + Math.sin(turn) * swirl,
       );
       this.dummyObj.rotation.set(0, pop.rotation + (reducedMotion ? 0 : t * 1.2), 0);
       this.dummyObj.scale.setScalar(PICKUP_SCALE[pop.kind] * scale);
@@ -407,10 +406,9 @@ export class PickupVisualPool {
     dt: number, elapsed: number, pickups: PickupSnapshot[], events?: GameplayEvent[],
     playerX?: number, playerZ?: number, reducedMotion = false,
   ): void {
+    this.chest.raysMat.uniforms.uTime.value = reducedMotion ? 0 : elapsed;
     this.updateCollectPops(dt, elapsed, events, playerX, playerZ, reducedMotion);
-    let smallIdx = 0;
-    let medIdx = 0;
-    let largeIdx = 0;
+    let shardCount = 0;
     let heartIdx = 0;
     let magnetIdx = 0;
     let chestIdx = 0;
@@ -455,12 +453,9 @@ export class PickupVisualPool {
         this.dummyObj.scale.setScalar(baseScale * spawnPop * magBoost);
         this.dummyObj.updateMatrix();
 
-        if (p.kind === 'xp_small' && smallIdx < MAX_XP_SMALL) {
-          this.xpSmallMesh.setMatrixAt(smallIdx++, this.dummyObj.matrix);
-        } else if (p.kind === 'xp_medium' && medIdx < MAX_XP_MEDIUM) {
-          this.xpMediumMesh.setMatrixAt(medIdx++, this.dummyObj.matrix);
-        } else if (p.kind === 'xp_large' && largeIdx < MAX_XP_LARGE) {
-          this.xpLargeMesh.setMatrixAt(largeIdx++, this.dummyObj.matrix);
+        if (shardCount < this.shardMesh.instanceMatrix.count) {
+          this.shardMesh.setMatrixAt(shardCount, this.dummyObj.matrix);
+          this.shardMesh.setColorAt(shardCount++, this.haloPalette[p.kind]);
         }
       } else if (p.kind === 'heart') {
         if (heartIdx < MAX_HEARTS) {
@@ -492,22 +487,20 @@ export class PickupVisualPool {
         slot.group.rotation.y = Math.sin(elapsed * 0.6 + p.id) * 0.08;
         slot.group.scale.setScalar(spawnPop);
         slot.lockGem.rotation.y = elapsed * 2.5;
-        slot.raysMat.uniforms.uTime.value = elapsed;
         this.chestParts.write(chestIdx++);
       }
     }
 
     // Submit only active instances to the GPU (zero wasted shadow/main draw triangles!)
-    this.xpSmallMesh.count = smallIdx;
-    this.xpMediumMesh.count = medIdx;
-    this.xpLargeMesh.count = largeIdx;
+    this.shardMesh.count = shardCount;
     this.heartRubyMesh.count = heartIdx;
     this.heartGoldMesh.count = heartIdx;
     this.groundHaloMesh.count = haloIdx;
 
-    if (smallIdx > 0) this.xpSmallMesh.instanceMatrix.needsUpdate = true;
-    if (medIdx > 0) this.xpMediumMesh.instanceMatrix.needsUpdate = true;
-    if (largeIdx > 0) this.xpLargeMesh.instanceMatrix.needsUpdate = true;
+    if (shardCount > 0) {
+      this.shardMesh.instanceMatrix.needsUpdate = true;
+      this.shardMesh.instanceColor!.needsUpdate = true;
+    }
     if (heartIdx > 0) {
       this.heartRubyMesh.instanceMatrix.needsUpdate = true;
       this.heartGoldMesh.instanceMatrix.needsUpdate = true;
@@ -525,9 +518,7 @@ export class PickupVisualPool {
     this.scene.remove(this.root);
     this.collectHearts.mesh.dispose();
     this.collectJewels.mesh.dispose();
-    this.xpSmallMesh.dispose();
-    this.xpMediumMesh.dispose();
-    this.xpLargeMesh.dispose();
+    this.shardMesh.dispose();
     this.heartRubyMesh.dispose();
     this.heartGoldMesh.dispose();
     this.groundHaloMesh.dispose();
@@ -617,7 +608,18 @@ export class PickupVisualPool {
     outline.lineTo(-0.14,-0.09);
     outline.closePath();
     const crown = new THREE.ExtrudeGeometry(outline,{depth:0.19, bevelSize:0.012, bevelThickness:0.012, bevelSegments:1, curveSegments:5});
-    return crown.translate(0,0,-0.095);
+    crown.translate(0,0,-0.095);
+    const filigree: THREE.BufferGeometry[] = [crown];
+    for (const face of [-1, 1]) {
+      for (const side of [-1, 1]) {
+        const curl = new THREE.TorusGeometry(0.064, 0.012, 4, 12, Math.PI * 1.68).toNonIndexed();
+        curl.scale(1, 0.75, 1).rotateZ(side * 0.63).translate(side * 0.115, -0.095, face * 0.109);
+        filigree.push(curl);
+      }
+    }
+    const collar = mergeGeometries(filigree)!;
+    for (const part of filigree) part.dispose();
+    return collar;
   }
 
   private createFacetedHeartGeometry(): THREE.BufferGeometry {
@@ -658,6 +660,14 @@ export class PickupVisualPool {
     grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = 'rgba(255,255,255,0.58)';
+    ctx.lineWidth = 3;
+    for (let j = 0; j < 3; j++) {
+      const start = j * Math.PI * 2 / 3;
+      ctx.beginPath();
+      ctx.arc(c, c, c * 0.69, start, start + Math.PI * 0.49);
+      ctx.stroke();
+    }
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;

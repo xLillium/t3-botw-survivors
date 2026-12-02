@@ -138,6 +138,11 @@ export class DamageNumbers {
   private readonly glyphAttr: THREE.InstancedBufferAttribute;
   private readonly styleAttr: THREE.InstancedBufferAttribute;
   private readonly popups: Popup[] = [];
+  private camera?: THREE.Camera;
+  private readonly viewCenter = new THREE.Vector3();
+  // View-space rectangles divided by eye depth, in the same units as glyph height.
+  private readonly occupiedRows = new Uint8Array(MAX_POPUPS);
+  private readonly layout = new Float32Array(MAX_POPUPS * 4);
   private rng = createSeededRandom(7331);
 
   constructor(private readonly parent: THREE.Object3D) {
@@ -165,7 +170,7 @@ export class DamageNumbers {
       vertexShader: /* glsl */ `
         attribute vec3 iCenter;
         attribute vec4 iGlyph; // glyph index, x offset (advances), size (depth fraction), alpha
-        attribute vec4 iStyle; // crit, heat, tilt, _
+        attribute vec4 iStyle; // crit, heat, tilt, vertical layout offset
         varying vec2 vUv;
         varying float vAlpha;
         varying float vCrit;
@@ -178,6 +183,7 @@ export class DamageNumbers {
           float c = cos(iStyle.z);
           float s = sin(iStyle.z);
           mv.xy += vec2(local.x * c - local.y * s, local.x * s + local.y * c);
+          mv.y += iStyle.w * depth;
           gl_Position = projectionMatrix * mv;
           float cellU = 0.02 + (position.x + 0.5) * 0.96;
           vUv = vec2((iGlyph.x + cellU) / ${ATLAS_COLS.toFixed(1)}, position.y + 0.5);
@@ -313,11 +319,45 @@ export class DamageNumbers {
     this.writeDigits(slot);
   }
 
+  public setCamera(camera?: THREE.Camera): void {
+    this.camera = camera;
+  }
+
+  private placeLabel(p: Popup, count: number): number {
+    if (!this.camera) return 0;
+    const center = this.viewCenter.set(p.x, p.y, p.z).applyMatrix4(this.camera.matrixWorldInverse);
+    const depth = Math.max(1, -center.z);
+    const x = center.x / depth, y = center.y / depth;
+    const height = (p.crit ? CRIT_SIZE : NORMAL_SIZE) * 1.07;
+    const halfWidth = height * (p.digitCount * GLYPH_ADVANCE + 0.30) * 0.5;
+    const halfHeight = height * 0.47;
+    // Each intersecting rectangle excludes a contiguous run of candidate rows.
+    // Reserve room for the entire pop animation so labels stay in their rows as they grow.
+    this.occupiedRows.fill(0);
+    const step = height * 1.02;
+    for (let j = 0; j < count * 4; j += 4) {
+      if (x + halfWidth <= this.layout[j] || x - halfWidth >= this.layout[j + 1]) continue;
+      const lo = Math.max(0, Math.ceil((this.layout[j + 2] - halfHeight - y) / step));
+      const hi = Math.min(MAX_POPUPS - 1, Math.floor((this.layout[j + 3] + halfHeight - y) / step));
+      if (hi >= lo) this.occupiedRows.fill(1, lo, hi + 1);
+    }
+    let row = 0;
+    while (row < MAX_POPUPS && this.occupiedRows[row]) row++;
+    const offset = row * step;
+    const j = count * 4;
+    this.layout[j] = x - halfWidth;
+    this.layout[j + 1] = x + halfWidth;
+    this.layout[j + 2] = y + offset - halfHeight;
+    this.layout[j + 3] = y + offset + halfHeight;
+    return offset;
+  }
+
   public update(dt: number, reducedMotion: boolean): void {
     const centers = this.centerAttr.array as Float32Array;
     const glyphs = this.glyphAttr.array as Float32Array;
     const styles = this.styleAttr.array as Float32Array;
     let g = 0;
+    let placed = 0;
 
     for (let i = 0; i < MAX_POPUPS; i++) {
       const p = this.popups[i];
@@ -350,6 +390,7 @@ export class DamageNumbers {
       const heat = 1 - popK;
       const tilt = p.tilt * (0.35 + 0.65 * (1 - popK));
       const half = (p.digitCount - 1) * 0.5;
+      const offset = this.placeLabel(p, placed++);
 
       for (let d = 0; d < p.digitCount; d++) {
         if (g >= MAX_GLYPHS) break;
@@ -365,7 +406,7 @@ export class DamageNumbers {
         styles[c4] = p.crit ? 1 : 0;
         styles[c4 + 1] = heat;
         styles[c4 + 2] = tilt;
-        styles[c4 + 3] = 0;
+        styles[c4 + 3] = offset;
         g++;
       }
     }

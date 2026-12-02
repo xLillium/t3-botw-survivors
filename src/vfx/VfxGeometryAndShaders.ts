@@ -493,7 +493,7 @@ export function createWindSlashMaterial(
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
     uniforms: {
       ...flowUniforms(textures),
       uCoreColor: { value: new THREE.Color(coreColorHex) },
@@ -530,21 +530,24 @@ export function createWindSlashMaterial(
         float tipFade = pow(max(0.0001, arcMask), 0.75);
         float innerEdge = clamp(1.0 - uFill, 0.0, 0.85);
 
-        float leadEdge = smoothstep(0.7, 0.95, vUv.y) * (1.0 - smoothstep(0.95, 1.0, vUv.y));
-        float bodyBand = smoothstep(innerEdge, innerEdge + 0.25, vUv.y) * (1.0 - smoothstep(0.88, 1.0, vUv.y));
-        vec4 ink = flowingInk(vec2(vUv.x * 1.5 - uTime * 0.32, vUv.y * 2.2), uTime * 0.6);
-        float wisp = ink.g * (0.25 + 0.75 * ink.b);
-        float wispStreaks = smoothstep(0.40, 0.66, wisp) * smoothstep(innerEdge * 0.6, 0.65, vUv.y) * 0.55;
-        float head = uHead < 0.0 ? 0.0 : exp(-abs(vUv.x - uHead) * 7.0);
-
-        // Saturated body stays below the bloom threshold; only the leading edge goes HDR.
-        vec3 body = mix(uRimColor, uBodyColor, smoothstep(0.2, 0.7, vUv.y)) * 0.8;
-        vec3 edge = mix(uBodyColor, uCoreColor, 0.55 + 0.45 * head) * clamp(uIntensity, 0.0, 3.8);
-        vec3 col = mix(body, edge, clamp(leadEdge * 1.25, 0.0, 1.0));
-
-        float alpha = (leadEdge * 1.0 + bodyBand * (0.32 + 0.3 * wisp) + wispStreaks * 0.7) * tipFade * uOpacity * (0.8 + 0.4 * head);
+        // Thin continuous nib, two broken bristle marks and a translucent wash.
+        float aa = max(0.012, fwidth(vUv.y) * 0.55);
+        vec4 ink = flowingInk(vec2(vUv.x * 2.3 - uTime * 0.19, vUv.y * 1.4), uTime * 0.46);
+        float nibY = 0.946 - 0.018 * sin(vUv.x * 9.0);
+        float nib = 1.0 - smoothstep(0.013, 0.014 + aa, abs(vUv.y - nibY));
+        float bend = 0.075 * sin(vUv.x * 10.0 + ink.r * 3.0);
+        float stroke = min(abs(vUv.y - 0.68 - bend), abs(vUv.y - 0.44 + bend));
+        float bristle = (1.0 - smoothstep(0.012, 0.019 + aa, stroke)) * smoothstep(0.39, 0.64, ink.g);
+        float wash = smoothstep(innerEdge, innerEdge + 0.22, vUv.y) * (1.0 - smoothstep(0.94, 1.0, vUv.y));
+        float head = uHead < 0.0 ? 0.0 : exp(-abs(vUv.x - uHead) * 9.0);
+        vec3 pigment = mix(uRimColor, uBodyColor, 0.28 + 0.52 * step(0.49, ink.r));
+        float strokeLength = smoothstep(0.06, 0.30, vUv.x) * (1.0 - smoothstep(0.69, 0.98, vUv.x));
+        vec3 edge = mix(uBodyColor * 0.74, uCoreColor, 0.14 + 0.55 * head) * min(1.31, uIntensity);
+        vec3 col = mix(pigment, edge, max(nib, 0.48 * bristle));
+        float coverage = max(nib, max(wash * (0.15 + 0.07 * ink.r), 0.38 * bristle));
+        float alpha = coverage * tipFade * uOpacity * strokeLength;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(min(col, vec3(3.8)), clamp(alpha, 0.0, 1.0));
+        gl_FragColor = vec4(min(vec3(1.55), col), clamp(alpha, 0.0, 1.0));
       }
     `,
   });
@@ -583,7 +586,7 @@ export function createSlashBackingMaterial(darkHex: string): THREE.ShaderMateria
         float inner = clamp(1.0 - uFill, 0.0, 0.85);
         float edge = smoothstep(0.6, 0.88, vUv.y) * (1.0 - smoothstep(0.96, 1.0, vUv.y));
         float body = smoothstep(inner, inner + 0.3, vUv.y) * 0.3;
-        float a = max(edge * 0.72, body) * tipFade * uOpacity;
+        float a = max(edge * 0.31, body * 0.18) * tipFade * uOpacity;
         if (a < 0.01) discard;
         gl_FragColor = vec4(uColor, clamp(a, 0.0, 1.0));
       }
@@ -657,16 +660,16 @@ export function createExplosionDomeMaterial(textures: ProceduralVfxTextures, dep
         vec4 ink = flowingInk(uv, prog * 1.3);
         float cell = ink.r + ink.a * 0.16;
         float contactRim = (1.0 - smoothstep(0.0, 0.60, getSceneDepthDiff())) * step(0.5, uHasDepth);
-        float density = cell * 1.16 + ndotv * 0.27;
+        float density = cell * 1.16 + ndotv * 0.17;
 
-        float threshold = smoothstep(0.18, 0.98, prog) * 1.08;
+        float threshold = 0.30 + smoothstep(0.08, 0.98, prog) * 0.78;
         if (density + contactRim * 0.16 < threshold) discard;
 
         // Crisp 3-step thermal ramp: dark smoke rim -> fiery orange-crimson body -> white-hot HDR core
         // (the core is the camera-facing centre of the dome, so the silhouette stays fiery/dark)
         float edgeDist = density - threshold;
         float core = smoothstep(0.62, 0.87, ndotv + (cell - 0.5) * 0.5) * (1.0 - smoothstep(0.0, 0.5, prog));
-        float hotMask = step(0.2, edgeDist) * core;
+        float hotMask = smoothstep(0.17, 0.35, edgeDist) * core;
         float midMask = step(0.06, edgeDist) * (1.0 - smoothstep(0.5, 0.95, prog));
 
         float boost = clamp(uHotBoost, 0.0, 3.8);
@@ -680,8 +683,8 @@ export function createExplosionDomeMaterial(textures: ProceduralVfxTextures, dep
         col += uMidColor * cutGlow * (1.0 - prog * 0.8) * (0.5 + 0.3 * boost);
 
         float baseFade = smoothstep(0.005, 0.28, vGroundClearance);
-        col = mix(col, uHotColor * 2.55, max(contactRim, ink.a * ink.a * (1.0 - prog) * 0.72));
-        gl_FragColor = vec4(min(vec3(3.8), col), clamp(max(baseFade, contactRim) * (1.0 - prog * 0.35), 0.0, 1.0));
+        col = mix(col, uHotColor * 2.55, max(contactRim * cutGlow, ink.a * ink.a * hotMask * 0.55));
+        gl_FragColor = vec4(min(vec3(3.8), col), max(baseFade, contactRim) * (0.28 + 0.46 * smoothstep(0.03, 0.24, edgeDist)) * (1.0 - prog * 0.50));
       }
     `,
   });
@@ -881,7 +884,7 @@ export function createInstancedShockRingMaterial(): THREE.ShaderMaterial {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
     vertexShader: /* glsl */ `
       attribute vec4 iRing;
       attribute vec3 iRingColor;
@@ -907,7 +910,7 @@ export function createInstancedShockRingMaterial(): THREE.ShaderMaterial {
         float ring;
         if (style < 0.5) {
           // Crisp lip: thin bright leading edge with a short soft wake
-          ring = smoothstep(0.62, 0.9, y) * (1.0 - smoothstep(0.93, 1.0, y)) + smoothstep(0.35, 0.85, y) * (1.0 - smoothstep(0.85, 0.95, y)) * 0.18;
+          ring = smoothstep(0.84, 0.92, y) * (1.0 - smoothstep(0.94, 0.98, y)) + smoothstep(0.35, 0.85, y) * (1.0 - smoothstep(0.85, 0.95, y)) * 0.18;
           ring *= 0.72 + 0.28 * sin(vUv.x * 50.265 + prog * 8.0);
         } else if (style < 1.5) {
           float line = (1.0 - smoothstep(0.0, 0.1, abs(y - 0.86)));
@@ -915,16 +918,16 @@ export function createInstancedShockRingMaterial(): THREE.ShaderMaterial {
           float sparkle = (1.0 - smoothstep(0.0, 0.14, abs(y - 0.7))) * step(0.82, fract(vUv.x * 14.0 - prog * 2.0));
           ring = line * (0.45 + 0.55 * dash) + sparkle;
         } else if (style < 2.5) {
-          ring = smoothstep(0.0, 0.14, y) * (1.0 - smoothstep(0.12, 0.55, y));
+          ring = (1.0 - smoothstep(0.012, 0.055, abs(y - 0.22))) * smoothstep(-0.45, 0.25, sin(vUv.x * 37.699));
           ring *= 0.7 + 0.3 * sin(vUv.x * 37.7 - prog * 12.0);
         } else {
-          ring = smoothstep(0.25, 0.75, y) * (1.0 - smoothstep(0.8, 1.0, y));
+          ring = 1.0 - smoothstep(0.015, 0.076, abs(y - 0.75));
           ring *= 0.6 + 0.4 * sin(vUv.x * 25.13 + y * 6.0);
         }
         float fade = pow(max(0.0001, 1.0 - prog), 1.35);
         float alpha = ring * fade * vRing.w;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(vColor * max(0.0, vRing.y), clamp(alpha, 0.0, 1.0));
+        gl_FragColor = vec4(min(vec3(1.48), vColor * max(0.0, vRing.y)), clamp(alpha, 0.0, 1.0));
       }
     `,
   });
@@ -1054,7 +1057,7 @@ export function createLightPillarMaterial(depthShared?: DepthSharedUniforms | nu
         float clearance = smoothstep(0.23, 0.59, length(vFromAnchor - spine * along));
         float contact = (1.0 - smoothstep(0.0, 0.52, getSceneDepthDiff())) * step(0.5, uHasDepth);
         col = mix(col, uCoreColor * 2.2, contact);
-        float alpha = max(strip, contact * 0.72) * env * mix(clearance, 1.0, contact) * max(contact, smoothstep(0.0, 0.08, vUv.y))
+        float alpha = strip * (0.78 + 0.22 * contact) * env * mix(clearance, 1.0, contact) * max(contact, smoothstep(0.0, 0.08, vUv.y))
                     * (1.0 - smoothstep(0.73, 1.0, vUv.y)) * 0.70;
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(min(col, vec3(3.8)), clamp(alpha, 0.0, 1.0));
@@ -1077,7 +1080,7 @@ export function createSdfSigilMaterial(): THREE.ShaderMaterial {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
     vertexShader: /* glsl */ `
       attribute vec4 iRune;
       attribute vec3 iRuneColor;
@@ -1129,8 +1132,8 @@ export function createSdfSigilMaterial(): THREE.ShaderMaterial {
           mask = band * pow(max(0.0001, tail), 1.6) * (runes + lead * 1.4);
         } else if (mode < 1.5) {
           float u2 = fract(u + phase);
-          float outer = (1.0 - smoothstep(0.0, 0.04, abs(r - 0.92)));
-          float inner = (1.0 - smoothstep(0.0, 0.035, abs(r - 0.68)));
+          float outer = (1.0 - smoothstep(0.0, 0.023 + fwR * 0.35, abs(r - 0.92)));
+          float inner = (1.0 - smoothstep(0.0, 0.021 + fwR * 0.35, abs(r - 0.68)));
           float tick = step(0.55, fract(u2 * 12.0)) * smoothstep(0.74, 0.76, r) * (1.0 - smoothstep(0.84, 0.86, r));
           float glyph = step(0.82, fract(u2 * 6.0 + 0.3)) * smoothstep(0.5, 0.52, r) * (1.0 - smoothstep(0.6, 0.62, r));
           mask = outer + inner * 0.7 + tick * 0.85 + glyph * 0.6;
@@ -1155,6 +1158,14 @@ export function createSdfSigilMaterial(): THREE.ShaderMaterial {
           mask = s1 + s2 * 0.85;
         } else if (mode < 4.5) {
           mask = pow(max(0.0001, 1.0 - r), 2.0) * 0.6;
+        } else if (mode > 10.5) {
+          // Eight in-pointing arrowheads mark the pull radius. The center stays open.
+          float sector = mod(ang + 0.39270, 0.78540) - 0.39270;
+          vec2 point = r * vec2(cos(sector), sin(sector));
+          float chevron = abs(point.x - 0.80 - abs(point.y) * 0.86);
+          float stroke = max(0.012, fwR * 0.75);
+          mask = (1.0 - smoothstep(stroke, stroke * 2.0, chevron))
+               * (1.0 - smoothstep(0.105, 0.13, abs(point.y)));
         } else {
           float style = mode - 5.0;
           float a = ang + phase;
@@ -1182,7 +1193,7 @@ export function createSdfSigilMaterial(): THREE.ShaderMaterial {
 
         float a = mask * vRune.w;
         if (a < 0.004) discard;
-        gl_FragColor = vec4(clamp(vColor, vec3(0.0), vec3(3.8)), clamp(a, 0.0, 1.0));
+        gl_FragColor = vec4(clamp(vColor, vec3(0.0), vec3(1.60)), clamp(a, 0.0, 1.0));
       }
     `,
   });
@@ -1272,7 +1283,7 @@ export function createGustWallMaterial(colorHex: string, coreHex: string, textur
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
     uniforms: { ...flowUniforms(textures), ...makeDepthUniforms(depthShared),
       uColor: { value: new THREE.Color(colorHex) },
       uCoreColor: { value: new THREE.Color(coreHex) },
@@ -1312,20 +1323,23 @@ export function createGustWallMaterial(colorHex: string, coreHex: string, textur
         float prog = clamp(uProgress, 0.0, 1.0);
         float h = clamp(vUv.y, 0.0, 1.0);
         float graze = 1.0 - abs(dot(normalize(vNormalV + vec3(1e-5)), normalize(vViewDir + vec3(1e-5))));
-        float vert = pow(max(0.0001, 1.0 - h), 1.3) * smoothstep(0.0, 0.06, h);
-        float swirl = sin(vUv.x * 6.2831853 * uDensity + h * 5.0 - uTime * 7.0) * 0.5 + 0.5;
-        vec4 ink = flowingInk(vec2(vUv.x * 3.0 + h * 0.2, h - uTime * 0.2), uTime * 0.55);
-        float streak = smoothstep(0.32, 0.68, ink.g * 0.45 + ink.b * 0.35 + swirl * 0.2);
-        float seam = (1.0 - smoothstep(0.0, 0.48, getSceneDepthDiff())) * step(0.5, uHasDepth);
-        float lip = (1.0 - smoothstep(0.0, 0.22, h));
-        float crestH = 0.55 + 0.22 * sin(vUv.x * 18.849556 + uTime * 3.0);
-        float crest = (1.0 - smoothstep(0.0, 0.07, abs(h - crestH))) * 0.6;
-        float env = smoothstep(0.0, 0.12, prog) * pow(max(0.0001, 1.0 - prog), 1.1);
-        vec3 col = mix(uColor, uCoreColor, clamp(lip * 0.8 + crest, 0.0, 1.0)) * clamp(uIntensity, 0.0, 3.8);
-        col = mix(col, uCoreColor * 2.25, seam);
-        float a = (seam + vert * (0.12 + streak * 0.88) + lip * 0.5 + crest) * env * uOpacity * (0.45 + 0.85 * graze);
+        vec4 ink = flowingInk(vec2(vUv.x * 2.0, h * 1.4 - uTime * 0.12), uTime * 0.4);
+        float angle = vUv.x * 6.2831853;
+        float crest = 0.55 + 0.22 * sin(angle * 3.0 + uTime * 1.7);
+        float aa = max(0.012, fwidth(h) * 0.55);
+        float cut = 1.0 - smoothstep(0.014, 0.017 + aa, abs(h - crest));
+        float taper = smoothstep(-0.56, 0.48, sin(angle * 3.0 - uTime * 1.9));
+        float wake = abs(fract(h * 2.0 + 0.32 * sin(angle * 2.0 + uTime) + 0.12 * ink.r) - 0.5);
+        float fibers = (1.0 - smoothstep(0.025, 0.035 + aa, wake)) * step(0.38, ink.g);
+        float lip = (1.0 - smoothstep(0.025, 0.05 + aa, h)) * smoothstep(-0.2, 0.55, cos(angle * uDensity - uTime));
+        float wash = (0.15 + 0.06 * step(0.54, ink.r)) * smoothstep(0.0, 0.24, crest - h);
+        float rim = max(cut * taper, lip * (0.36 + 0.64 * graze));
+        float env = smoothstep(0.0, 0.10, prog) * (1.0 - smoothstep(0.38, 1.0, prog));
+        float soft = mix(0.45, 1.0, smoothstep(0.0, 0.18, getSceneDepthDiff()));
+        float a = max(rim, max(wash * taper, fibers * 0.30)) * env * uOpacity * soft;
         if (a < 0.01) discard;
-        gl_FragColor = vec4(min(col, vec3(3.8)), clamp(a, 0.0, 1.0));
+        vec3 col = mix(uColor * 0.72, mix(uColor, uCoreColor, 0.54), rim) * min(uIntensity, 1.38);
+        gl_FragColor = vec4(min(col, vec3(1.5)), clamp(a, 0.0, 1.0));
       }
     `,
   });
@@ -1442,6 +1456,51 @@ export function createJellySplatMaterial(): THREE.ShaderMaterial {
         gl_FragColor = vec4(min(col, vec3(3.8)), clamp(alpha, 0.0, 1.0));
       }
     `,
+  });
+}
+
+/** A molten seed and pierced enamel shell rotate independently in the orb batches. */
+export function createMaliceMaterial(shell: boolean): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: shell,
+    depthWrite: !shell,
+    vertexShader: `
+      varying vec3 vPattern;
+      varying vec3 vFacet;
+      varying vec3 vEye;
+      void main() {
+        vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        vPattern = position;
+        vEye = -mv.xyz;
+        vFacet = normalMatrix * mat3(instanceMatrix) * normal;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec3 vPattern;
+      varying vec3 vFacet;
+      varying vec3 vEye;
+      void main() {
+        vec3 n = normalize(vFacet + vec3(1e-5));
+        vec3 eye = normalize(vEye + vec3(1e-5));
+        vec3 p = normalize(vPattern + vec3(1e-5));
+        float facing = max(0.0, dot(n, eye));
+        float turn = atan(p.z, p.x + 1e-5) + p.y * 3.6;
+        ${shell ? `
+        float thread = abs(sin(turn * 1.5));
+        float braid = 1.0 - smoothstep(0.11, 0.25 + min(0.15, fwidth(thread)), thread);
+        float glyph = step(0.72, cos(turn * 3.0)) * step(0.46, sin(p.y * 13.0));
+        float rim = (1.0 - smoothstep(0.04, 0.24, facing)) * 0.42;
+        float a = max(rim, max(braid, glyph) * (1.0 - smoothstep(0.72, 0.98, abs(p.y))));
+        if (a < 0.03) discard;
+        vec3 enamel = mix(vec3(0.48, 0.024, 0.15), vec3(0.14, 0.81, 0.92), glyph);
+        gl_FragColor = vec4(enamel, a * 0.9);` : `
+        float lit = dot(n, normalize(vec3(-0.44, 0.64, 0.62)));
+        float core = smoothstep(0.74, 0.93, facing + lit * 0.16);
+        vec3 lava = mix(vec3(0.086, 0.012, 0.095), vec3(0.80, 0.056, 0.075), step(0.03, lit));
+        lava = mix(lava, vec3(1.38, 0.42, 0.075), core);
+        float seed = smoothstep(0.95, 1.075, facing + lit * 0.16);
+        gl_FragColor = vec4(mix(lava, vec3(1.85, 1.44, 0.71), seed), 1.0);`}
+      }`,
   });
 }
 

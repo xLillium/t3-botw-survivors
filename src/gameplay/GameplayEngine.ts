@@ -24,11 +24,19 @@ export class GameplayEngine {
   private combo = 0;
   private readonly pullTime = new Map<number, number>();
   private pendingEvents: GameplayEvent[] = [];
+  private viewAspect = 16 / 9;
 
   constructor(seed = 0x57494c44) {
     this.seed = seed;
     this.sim = new Simulation(createSeededRandom(seed));
+    this.sim.viewAspect = this.viewAspect;
     this.layout();
+  }
+  /** Supply deterministic viewport aspect ratio so on-screen targeting (e.g. Marked Prey) matches the player's camera view. */
+  setViewAspect(aspect: number): void {
+    if (!Number.isFinite(aspect) || aspect <= 0) return;
+    this.viewAspect = Math.min(3.2, Math.max(0.35, aspect));
+    this.sim.viewAspect = this.viewAspect;
   }
   /** Permanent upgrades take effect when the next run is initialized. */
   setMetaBonuses(bonuses?: Partial<MetaBonuses>): void {
@@ -37,6 +45,7 @@ export class GameplayEngine {
   reset(seed = this.seed): void {
     this.seed = seed;
     this.sim = new Simulation(createSeededRandom(seed), this.metaBonuses);
+    this.sim.viewAspect = this.viewAspect;
     this.waves = new Waves();
     this.arsenal = new Arsenal();
     this.accumulator = this.dashLeft = this.combo = this.comboTimer = this.dashAngle = 0;

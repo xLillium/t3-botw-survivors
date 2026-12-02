@@ -956,3 +956,154 @@ test('gale_pulse levels unlock Echo Ring, Updraft, Return to Sender, Second Wind
     assert.equal(world.player.windShield, false, 'Wind shield should be consumed after absorbing a hit');
   }
 });
+
+test('review regressions: view-bounded Marked Prey, moving-hero Chakram recall, bounded Catch & Throw, full-map Seeker/Sanctuary, stasis immobility', () => {
+  // 1. Skyfall Lv2 Marked Prey never marks an off-screen enemy behind the camera over a visible foe
+  {
+    const { engine, world } = fixture(17);
+    engine.setViewAspect(1280 / 720);
+    world.weapons = [weaponSlot('skyfall_arrows', 2)];
+    const boko = spawn(engine, 'boko', 3.0);
+    boko.x = 0;
+    boko.z = -3.0; // 3 m ahead of stationary hero (in view)
+    boko.hp = boko.maxHp = 80;
+    const lizal = spawn(engine, 'lizal', 15.0);
+    lizal.x = 0;
+    lizal.z = 15.0; // 15 m toward/behind camera (off-screen)
+    lizal.hp = lizal.maxHp = 500;
+    const snap = engine.step(frame, idle);
+    assert.equal(boko.markedPrey, true, 'Visible Boko ahead of hero should be marked');
+    assert.equal(lizal.markedPrey, false, 'Off-screen Lizal behind camera must NOT be marked');
+    const arrows = snap.projectiles.filter((p) => p.kind === 'skyfall_arrow');
+    assert.ok(arrows.length > 0, 'Skyfall should cast arrows');
+    assert.ok(
+      arrows.some((a) => Math.hypot(a.x - boko.x, a.z - boko.z) < 0.6),
+      'Skyfall volley should prioritize the visible marked Boko',
+    );
+  }
+
+  // 2. Astral Chakram dash recall dynamically tracks the moving hero and passes right through them
+  {
+    const { engine, world } = fixture(17);
+    const slot = weaponSlot('rune_boomerang', 5);
+    slot.evolved = true;
+    world.weapons = [slot];
+    engine.step(frame, idle);
+    let minD0 = Infinity;
+    let minD1 = Infinity;
+    let sawPullEvent = false;
+    for (let i = 0; i < 20; i++) {
+      const snap = engine.step(frame, i === 0 ? { ...east, dashPressed: true } : east);
+      if (snap.events.some((e) => e.type === 'weapon_ability' && e.ability === 'chakram_pull')) {
+        sawPullEvent = true;
+      }
+      const ch = snap.projectiles.filter((p) => p.kind === 'chakram');
+      assert.equal(ch.length, 2);
+      minD0 = Math.min(minD0, Math.hypot(ch[0].x - snap.player.x, ch[0].z - snap.player.z));
+      minD1 = Math.min(minD1, Math.hypot(ch[1].x - snap.player.x, ch[1].z - snap.player.z));
+    }
+    assert.ok(sawPullEvent, 'Astral Chakram dash recall should emit chakram_pull aligned with crossing');
+    assert.ok(minD0 < 0.65 && minD1 < 0.65, `Both chakrams should slice right through moving hero (got ${minD0.toFixed(2)}m, ${minD1.toFixed(2)}m)`);
+  }
+
+  // 3. Catch & Throw reuses a bounded pair across 60s with zero flight leaks and catches every return
+  {
+    const { engine, world } = fixture(17);
+    world.weapons = [weaponSlot('rune_boomerang', 4)];
+    let catches = 0;
+    for (let i = 0; i < 60 * 60; i++) {
+      const snap = engine.step(frame, idle);
+      for (const e of snap.events) {
+        if (e.type === 'weapon_ability' && e.ability === 'catch_and_throw') catches++;
+      }
+    }
+    const booms = world.projectiles.filter((p) => p.kind === 'boomerang');
+    const flightCount = engine['arsenal']['flights'].size;
+    assert.equal(booms.length, 2, 'Catch & Throw should keep a bounded pair of 2 live boomerangs');
+    assert.equal(flightCount, 2, `Flights map must not leak records (got ${flightCount})`);
+    assert.ok(catches >= 120, `Continuous catches over 60s should never stall (got ${catches} catches)`);
+  }
+
+  // 4. Seeker targets distant living elite over nearby normal foe; Sanctuary Ring beams distant living foe
+  {
+    const { engine, world } = fixture(48);
+    world.weapons = [weaponSlot('spirit_orbs', 5)];
+    const boko = spawn(engine, 'boko', 4.8);
+    boko.hp = boko.maxHp = 200;
+    const stalker = spawn(engine, 'stalker', 19.6);
+    stalker.isElite = true;
+    stalker.hp = stalker.maxHp = 400;
+    const events = run(engine, 2.2);
+    const launch = events.find((e) => e.type === 'weapon_ability' && e.ability === 'spirit_seeker_launch');
+    assert.ok(
+      launch && launch.type === 'weapon_ability' && Math.hypot((launch.targetX ?? 0) - stalker.x, (launch.targetZ ?? 0) - stalker.z) < 2.0,
+      'Lv5 Seeker should select the living Stalker elite at 19.6m over nearby Boko',
+    );
+    assert.ok(stalker.hp < 400, 'Lv5 Seeker should hit the distant elite');
+
+    const { engine: eng2, world: w2, sim: sim2 } = fixture(49);
+    const evoOrb = weaponSlot('spirit_orbs', 5);
+    evoOrb.evolved = true;
+    w2.weapons = [evoOrb];
+    const farBoko = spawn(eng2, 'boko', 31.0);
+    farBoko.hp = farBoko.maxHp = 300;
+    eng2.step(frame, idle);
+    w2.projectiles.push({
+      id: sim2.nextId++,
+      kind: 'enemy_orb',
+      x: 2.0,
+      y: 0.9,
+      z: 0,
+      vx: -4,
+      vy: 0,
+      vz: 0,
+      angle: 0,
+      radius: 0.4,
+      age: 0,
+      duration: 4,
+      evolved: false,
+      fromEnemy: true,
+    });
+    const evoEvents = run(eng2, 0.2);
+    assert.ok(
+      evoEvents.some((e) => e.type === 'weapon_ability' && e.ability === 'sanctuary_beam'),
+      'Sanctuary Ring should fire a beam at a living enemy 31m away',
+    );
+    assert.ok(farBoko.hp < 300, 'Sanctuary Ring beam should damage the living enemy at 31m');
+  }
+
+  // 5. Zephyr Dominion cyclone & Divine Barrage vortex respect Chrono Amber freeze and Sky Pin stasis
+  {
+    const { engine, world } = fixture(77);
+    const gp = weaponSlot('gale_pulse', 5);
+    gp.evolved = true;
+    world.weapons = [gp];
+    const lizal = spawn(engine, 'lizal', 1.05);
+    lizal.x = 0;
+    lizal.z = 1.05;
+    lizal.hp = lizal.maxHp = 800;
+    lizal.amberTimer = 0.65;
+    run(engine, 0.4);
+    assert.ok(
+      Math.abs(lizal.z - 1.05) < 0.01 && Math.abs(lizal.x) < 0.01,
+      `Amber-frozen enemy must stay put inside Zephyr Dominion cyclone (moved to x=${lizal.x.toFixed(2)}, z=${lizal.z.toFixed(2)})`,
+    );
+  }
+
+  // 6. Spirit Orbs Lv2 Breathing Orbit & Lv3 Kindred Threads emit distinct ability cues
+  {
+    const { engine, world } = fixture(81);
+    world.weapons = [weaponSlot('spirit_orbs', 2)];
+    const lv2Events = run(engine, 0.1);
+    assert.ok(
+      lv2Events.some((e) => e.type === 'weapon_ability' && e.ability === 'breathing_orbit'),
+      'Spirit Orbs Lv2 should emit breathing_orbit audio/ability cue',
+    );
+    world.weapons = [weaponSlot('spirit_orbs', 3)];
+    const lv3Events = run(engine, 3.2);
+    assert.ok(
+      lv3Events.some((e) => e.type === 'weapon_ability' && e.ability === 'kindred_threads'),
+      'Spirit Orbs Lv3 should emit kindred_threads audio/ability cue',
+    );
+  }
+});

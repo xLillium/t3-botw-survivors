@@ -86,6 +86,18 @@ export function initialWorld(bonuses: Readonly<MetaBonuses> = ZERO_META_BONUSES)
   };
 }
 
+export interface HitResult {
+  dealt: number;
+  crit: boolean;
+  killed: boolean;
+}
+
+export interface AreaResult {
+  hits: EnemySnapshot[];
+  crits: EnemySnapshot[];
+  kills: EnemySnapshot[];
+}
+
 export class Simulation {
   world: WorldSnapshot;
   readonly metaBonuses: Readonly<MetaBonuses>;
@@ -97,6 +109,10 @@ export class Simulation {
   killTimer = 0;
   hitstopCooldown = 0;
   chestDrafts = 0;
+  /** Deterministic viewport aspect ratio used for on-screen targeting checks (defaults to 16:9). */
+  viewAspect = 16 / 9;
+  private readonly hitRes: HitResult = { dealt: 0, crit: false, killed: false };
+  private readonly areaRes: AreaResult = { hits: [], crits: [], kills: [] };
   constructor(random: () => number, bonuses: Readonly<MetaBonuses> = ZERO_META_BONUSES) {
     this.random = random;
     this.metaBonuses = bonuses;
@@ -158,9 +174,15 @@ export class Simulation {
     impulse = 0,
     origin = this.world.player as Vec2,
     critChanceOverride?: number,
-  ): { dealt: number; crit: boolean; killed: boolean } {
+  ): HitResult {
+    const out = this.hitRes;
     const w = this.world;
-    if (enemy.hp <= 0 || w.phase !== 'playing') return { dealt: 0, crit: false, killed: false };
+    if (enemy.hp <= 0 || w.phase !== 'playing') {
+      out.dealt = 0;
+      out.crit = false;
+      out.killed = false;
+      return out;
+    }
     const critChance = critChanceOverride ?? 0.09;
     const crit = !!slot && this.random() < critChance;
     const power = slot ? (1 + 0.14 * rank(w, 'hylian_whetstone')) * this.metaBonuses.damageMultiplier : 1;
@@ -203,7 +225,12 @@ export class Simulation {
       w.hitstopTimer = killed ? 4 / 60 : 3 / 60;
       this.hitstopCooldown = 0.25;
     }
-    if (enemy.hp > 0) return { dealt, crit, killed: false };
+    if (enemy.hp > 0) {
+      out.dealt = dealt;
+      out.crit = crit;
+      out.killed = false;
+      return out;
+    }
     w.player.kills++;
     w.player.streak = this.killTimer > 0 ? w.player.streak + 1 : 1;
     this.killTimer = 2;
@@ -232,37 +259,33 @@ export class Simulation {
         w.player.animState = 'victory';
       }
     }
-    return { dealt, crit, killed: true };
+    out.dealt = dealt;
+    out.crit = crit;
+    out.killed = true;
+    return out;
   }
 
-  area(
+  /** Zero-allocation area damage query for callers that do not inspect hits/crits/kills. */
+  areaDamage(
     center: Vec2,
     radius: number,
     damage: number,
     slot?: WeaponSlotState,
     impulse = 0,
-    accept: (point: Vec2, id: number, radius: number) => boolean = () => true,
+    accept?: (point: Vec2, id: number, radius: number) => boolean,
     critChanceOverride?: number,
-  ): { hits: EnemySnapshot[]; crits: EnemySnapshot[]; kills: EnemySnapshot[] } {
-    const hits: EnemySnapshot[] = [];
-    const crits: EnemySnapshot[] = [];
-    const kills: EnemySnapshot[] = [];
+  ): void {
     for (const enemy of this.grid.nearby(center.x, center.z, radius + 2.5)) {
       if (
         enemy.hp > 0 &&
         distance(center, enemy) <= radius + enemy.radius &&
-        accept(enemy, enemy.id, enemy.radius)
+        (!accept || accept(enemy, enemy.id, enemy.radius))
       ) {
-        const res = this.hit(enemy, damage, slot, impulse, center, critChanceOverride);
-        if (res.dealt > 0) {
-          hits.push(enemy);
-          if (res.crit) crits.push(enemy);
-          if (res.killed) kills.push(enemy);
-        }
+        this.hit(enemy, damage, slot, impulse, center, critChanceOverride);
       }
     }
     for (const pot of this.world.pots) {
-      if (pot.broken || distance(center, pot) > radius + 0.45 || !accept(pot, pot.id, 0.45)) continue;
+      if (pot.broken || distance(center, pot) > radius + 0.45 || (accept && !accept(pot, pot.id, 0.45))) continue;
       pot.hp = Math.max(0, pot.hp - damage);
       if (pot.hp) continue;
       pot.broken = true;
@@ -271,6 +294,45 @@ export class Simulation {
       const kind = roll < 0.35 ? 'heart' : roll < 0.58 ? 'magnet' : 'xp_large';
       this.drop(kind, pot, kind === 'heart' ? 28 : kind === 'magnet' ? 1 : 10);
     }
-    return { hits, crits, kills };
+  }
+
+  area(
+    center: Vec2,
+    radius: number,
+    damage: number,
+    slot?: WeaponSlotState,
+    impulse = 0,
+    accept?: (point: Vec2, id: number, radius: number) => boolean,
+    critChanceOverride?: number,
+    out: AreaResult = this.areaRes,
+  ): AreaResult {
+    out.hits.length = 0;
+    out.crits.length = 0;
+    out.kills.length = 0;
+    for (const enemy of this.grid.nearby(center.x, center.z, radius + 2.5)) {
+      if (
+        enemy.hp > 0 &&
+        distance(center, enemy) <= radius + enemy.radius &&
+        (!accept || accept(enemy, enemy.id, enemy.radius))
+      ) {
+        const res = this.hit(enemy, damage, slot, impulse, center, critChanceOverride);
+        if (res.dealt > 0) {
+          out.hits.push(enemy);
+          if (res.crit) out.crits.push(enemy);
+          if (res.killed) out.kills.push(enemy);
+        }
+      }
+    }
+    for (const pot of this.world.pots) {
+      if (pot.broken || distance(center, pot) > radius + 0.45 || (accept && !accept(pot, pot.id, 0.45))) continue;
+      pot.hp = Math.max(0, pot.hp - damage);
+      if (pot.hp) continue;
+      pot.broken = true;
+      this.world.events.push({ type: 'pot_broken', x: pot.x, z: pot.z });
+      const roll = this.random();
+      const kind = roll < 0.35 ? 'heart' : roll < 0.58 ? 'magnet' : 'xp_large';
+      this.drop(kind, pot, kind === 'heart' ? 28 : kind === 'magnet' ? 1 : 10);
+    }
+    return out;
   }
 }

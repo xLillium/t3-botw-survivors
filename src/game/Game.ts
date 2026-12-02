@@ -226,6 +226,7 @@ export class Game {
     this.postPipeline.setDepthExclusions([this.vfx.root, this.heroAnimator.bladeTrail.mesh]);
 
     this.cameraRig = new HeroCameraRig(this.camera);
+    this.engine.setViewAspect(this.camera.aspect);
 
     const uiRoot = this.getElement('#ui-root');
     this.ui = new GameUI(uiRoot, {
@@ -486,6 +487,7 @@ export class Game {
     if (resizeRenderer(this.renderer, this.camera, this.maxDpr)) {
       this.postPipeline.setSize(this.canvas.clientWidth, this.canvas.clientHeight);
       this.world.setQuality(this.effectiveWorldQuality());
+      this.engine.setViewAspect(this.camera.aspect);
     }
     this.renderer.info.reset();
     this.postPipeline.render();

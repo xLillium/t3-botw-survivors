@@ -1,12 +1,52 @@
 import type {
+  EnemySnapshot,
   ProjectileSnapshot,
   ProjectileKind,
   Vec2,
   WeaponId,
   WeaponSlotState,
 } from '../types/contracts.js';
-import { bearing, clamp, distance, Simulation, TAU } from './simulation.js';
+import { bearing, clamp, distance, Simulation, TAU, type AreaResult } from './simulation.js';
 import { rank } from './upgrades.js';
+
+// Matches HeroCameraRig baseOffset (0, 8.9, 10.9), fov 42 deg, focus y = 1.0
+const CAM_OFFSET_Y = 8.9;
+const CAM_OFFSET_Z = 10.9;
+const CAM_DIST = Math.hypot(CAM_OFFSET_Y, CAM_OFFSET_Z);
+const CAM_FY = -CAM_OFFSET_Y / CAM_DIST;
+const CAM_FZ = -CAM_OFFSET_Z / CAM_DIST;
+const CAM_UY = -CAM_FZ;
+const CAM_UZ = CAM_FY;
+const CAM_TAN_HALF_FOV = Math.tan((42 * Math.PI) / 360);
+
+/** Deterministic projection check matching HeroCameraRig so on-screen targeting never marks off-screen foes. */
+function isInGameplayView(
+  px: number,
+  pz: number,
+  ex: number,
+  ez: number,
+  eRadius: number,
+  aspect: number,
+  enemyCount: number,
+  hasBoss: boolean,
+): boolean {
+  const safeAspect = Math.max(0.35, aspect);
+  const swarmZoom = clamp((enemyCount - 12) / 85, 0, 1) * 0.14;
+  const bossZoom = hasBoss ? 0.13 : 0;
+  const portraitPad = safeAspect < 0.78 ? 0.15 : 0;
+  const zoom = 1 + swarmZoom + bossZoom + portraitPad;
+  const vx = ex - px;
+  const vy = 0.5 - (1.0 + CAM_OFFSET_Y * zoom);
+  const vz = ez - (pz + CAM_OFFSET_Z * zoom);
+  const depth = vy * CAM_FY + vz * CAM_FZ;
+  if (depth <= 0.6 || depth > 28 * zoom) return false;
+  const invH = 1 / (depth * CAM_TAN_HALF_FOV);
+  const ndcY = (vy * CAM_UY + vz * CAM_UZ) * invH;
+  const ndcX = (vx * invH) / safeAspect;
+  const padY = eRadius * 0.45 * invH;
+  const padX = padY / safeAspect;
+  return Math.abs(ndcX) <= 0.96 + padX && Math.abs(ndcY) <= 0.94 + padY;
+}
 
 function pointSegmentDistSq(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const vx = bx - ax;
@@ -51,6 +91,7 @@ interface Flight {
   orbIndex?: number;
   seekerPhase?: 'idle' | 'out' | 'back';
   seekerTimer?: number;
+  seekerDuration?: number;
   seekerTargetId?: number;
   seekerStart?: Vec2;
   seekerEnd?: Vec2;
@@ -71,14 +112,17 @@ export class Arsenal {
   private chakramAngle = 0;
   private chakramRadius = 3.1;
   private chakramPullTimer = 0;
-  private chakramPullDuration = 0.36;
+  private chakramPullDuration = 0.28;
   private chakramPullStarts: Vec2[] = [];
-  private chakramPullEnds: Vec2[] = [];
+  private chakramPullCrossed: boolean[] = [];
   private chakramPullHits = new Set<number>();
   private spiritThreadContacts = new Map<number, number>();
   private seekerCooldown = 1.4;
   private skyfallCastCount = 0;
   private lastMarkedPreyId = -1;
+  private readonly areaScratchA: AreaResult = { hits: [], crits: [], kills: [] };
+  private readonly areaScratchB: AreaResult = { hits: [], crits: [], kills: [] };
+  private readonly killScratch: EnemySnapshot[] = [];
   private pendingEchoRings: Array<{
     delay: number;
     slot: WeaponSlotState;
@@ -572,11 +616,13 @@ export class Arsenal {
     if (skySlot && skySlot.level >= 2) {
       let bestPrey: (typeof w.enemies)[number] | null = null;
       let bestScore = -1;
+      const enemyCount = w.enemies.length;
+      const hasBoss = w.activeBoss !== null;
       for (const e of w.enemies) {
         e.markedPrey = false;
         if (e.hp <= 0) continue;
+        if (!isInGameplayView(p.x, p.z, e.x, e.z, e.radius, sim.viewAspect, enemyCount, hasBoss)) continue;
         const d = distance(p, e);
-        if (d > 18) continue;
         const tier = e.isBoss ? 100000 : e.isElite ? 10000 : 0;
         const score = tier + e.hp - d * 0.5;
         if (score > bestScore) {
@@ -654,25 +700,7 @@ export class Arsenal {
         this.chakramPullTimer = this.chakramPullDuration;
         this.chakramPullHits.clear();
         this.chakramPullStarts = chakrams.map((c) => ({ x: c.x, z: c.z }));
-        this.chakramPullEnds = chakrams.map((c) => {
-          const dx = p.x - c.x;
-          const dz = p.z - c.z;
-          const len = Math.max(0.5, Math.hypot(dx, dz));
-          return { x: p.x + (dx / len) * 2.4, z: p.z + (dz / len) * 2.4 };
-        });
-        for (let k = 0; k < chakrams.length; k++) {
-          w.events.push({
-            type: 'weapon_ability',
-            weaponId: 'rune_boomerang',
-            ability: 'chakram_pull',
-            x: this.chakramPullStarts[k].x,
-            z: this.chakramPullStarts[k].z,
-            targetX: this.chakramPullEnds[k].x,
-            targetZ: this.chakramPullEnds[k].z,
-            radius: 1.45 * scale,
-            evolved: true,
-          });
-        }
+        this.chakramPullCrossed = chakrams.map(() => false);
       }
       if (this.chakramPullTimer > 0) {
         this.chakramPullTimer = Math.max(0, this.chakramPullTimer - dt);
@@ -865,7 +893,7 @@ export class Arsenal {
         }
         case 'cutting_gust': {
           shot.angle += dt * 11;
-          sim.area(shot, shot.radius, f.damage, f.slot, 3.5, oneHit, 0);
+          sim.areaDamage(shot, shot.radius, f.damage, f.slot, 3.5, oneHit, 0);
           break;
         }
         case 'boomerang': {
@@ -967,7 +995,7 @@ export class Arsenal {
           shot.angle += dt * (f.isReThrow ? 19 : 13);
           // Lv4 Catch and Throw: return flight deals double damage
           const hitDmg = level >= 4 && isReturnLeg ? f.damage * 2 : f.damage;
-          sim.area(shot, shot.radius, hitDmg, f.slot, 3.5, oneHit);
+          sim.areaDamage(shot, shot.radius, hitDmg, f.slot, 3.5, oneHit);
 
           // Lv5 Rune Trail: drop glowing damaging trail segments lasting 1 s
           if (level >= 5) {
@@ -978,23 +1006,43 @@ export class Arsenal {
             }
           }
 
-          // Lv4 Catch and Throw: instantly re-throw faster upon returning to Aelion
-          if (shot.age >= shot.duration && level >= 4 && !f.isReThrow) {
-            const near = w.enemies
-              .filter((e) => e.hp > 0 && distance(p, e) < 19)
-              .sort((a, b) => distance(p, a) - distance(p, b))[0];
+          // Lv4 Catch and Throw: when a boomerang reaches Aelion, immediately re-throw the SAME
+          // boomerang faster (bounded pair, zero flight leaks) unless evolved into Astral Chakram.
+          if (shot.age >= shot.duration && level >= 4 && !f.slot.evolved) {
+            let near: EnemySnapshot | null = null;
+            let nearDist = 19;
+            for (const e of w.enemies) {
+              if (e.hp <= 0) continue;
+              const d = distance(p, e);
+              if (d < nearDist) {
+                nearDist = d;
+                near = e;
+              }
+            }
             const reAngle = near ? bearing(p, near) : f.direction;
-            this.spawnBoomerangFlight(
-              sim,
-              f.slot,
-              reAngle,
-              f.reach * 1.12,
-              0.68,
-              shot.radius * 1.08,
-              f.damage * 1.1,
-              -mirrorSign,
-              true,
-            );
+            const baseReach = (8 + 0.65 * f.slot.level) * scale * 1.12;
+            const baseDmg = 15 * (1 + 0.16 * (f.slot.level - 1)) * 1.1;
+            shot.age = 0;
+            shot.duration = 0.68;
+            shot.x = p.x;
+            shot.z = p.z;
+            shot.angle = reAngle;
+            shot.radius = 0.9 * scale * 1.08;
+            f.origin.x = p.x;
+            f.origin.z = p.z;
+            f.target.x = p.x + Math.sin(reAngle) * baseReach;
+            f.target.z = p.z + Math.cos(reAngle) * baseReach;
+            f.direction = reAngle;
+            f.phase = -mirrorSign;
+            f.reach = baseReach;
+            f.damage = baseDmg;
+            f.level = f.slot.level;
+            f.isReThrow = true;
+            f.ricochetState = 'none';
+            f.ricochetTimer = 0;
+            f.ricochetTargetId = undefined;
+            f.ricochetFrom = undefined;
+            f.contacts.clear();
             w.events.push({
               type: 'weapon_ability',
               weaponId: 'rune_boomerang',
@@ -1014,7 +1062,7 @@ export class Arsenal {
             f.contacts.set(id, shot.age + 0.34);
             return true;
           };
-          sim.area(shot, shot.radius, f.damage, f.slot, 0, trailOneHit);
+          sim.areaDamage(shot, shot.radius, f.damage, f.slot, 0, trailOneHit);
           break;
         }
         case 'chakram': {
@@ -1022,21 +1070,50 @@ export class Arsenal {
           // Keep persistent chakrams alive monotonically so trails never reset
           if (shot.age > shot.duration - 10) shot.duration += 999999;
           const speedMult = 1 + clamp(p.speed / 5.8, 0, 2.6) * 0.72;
-          if (this.chakramPullTimer > 0 && this.chakramPullStarts[k] && this.chakramPullEnds[k]) {
-            const pullT = 1 - this.chakramPullTimer / this.chakramPullDuration;
+          if (this.chakramPullTimer > 0 && this.chakramPullStarts[k]) {
+            const pullT = clamp(1 - this.chakramPullTimer / this.chakramPullDuration);
             const ease = pullT < 0.5 ? 2 * pullT * pullT : 1 - Math.pow(-2 * pullT + 2, 2) / 2;
             const st = this.chakramPullStarts[k];
-            const en = this.chakramPullEnds[k];
-            shot.x = st.x + (en.x - st.x) * ease;
-            shot.z = st.z + (en.z - st.z) * ease;
+            const dx = p.x - st.x;
+            const dz = p.z - st.z;
+            const len = Math.max(0.5, Math.hypot(dx, dz));
+            const overshoot = 2.4;
+            const endX = p.x + (dx / len) * overshoot;
+            const endZ = p.z + (dz / len) * overshoot;
+            shot.x = st.x + (endX - st.x) * ease;
+            shot.z = st.z + (endZ - st.z) * ease;
             shot.angle += dt * 28;
-            const pullHit = (_pt: Vec2, id: number) => {
-              const key = id * 4 + k;
-              if (this.chakramPullHits.has(key)) return false;
-              this.chakramPullHits.add(key);
-              return true;
-            };
-            sim.area(shot, shot.radius * 1.35, f.damage * 2.35, f.slot, 11, pullHit);
+            // Emit slicing beam VFX aligned to the actual live path through the moving hero
+            const passFrac = len / (len + overshoot);
+            if (!this.chakramPullCrossed[k] && ease >= passFrac) {
+              this.chakramPullCrossed[k] = true;
+              w.events.push({
+                type: 'weapon_ability',
+                weaponId: 'rune_boomerang',
+                ability: 'chakram_pull',
+                x: st.x,
+                z: st.z,
+                targetX: endX,
+                targetZ: endZ,
+                radius: 1.45 * scale,
+                evolved: true,
+              });
+            }
+            // Swept segment damage along the exact path (prev -> shot) so fast recalls never skip foes
+            const sliceRadius = shot.radius * 1.35;
+            const midX = (prev.x + shot.x) * 0.5;
+            const midZ = (prev.z + shot.z) * 0.5;
+            const segHalf = Math.hypot(shot.x - prev.x, shot.z - prev.z) * 0.5;
+            for (const enemy of sim.grid.nearby(midX, midZ, segHalf + sliceRadius + 2.0)) {
+              if (enemy.hp <= 0) continue;
+              const key = enemy.id * 4 + k;
+              if (this.chakramPullHits.has(key)) continue;
+              const hitR = sliceRadius + enemy.radius;
+              if (pointSegmentDistSq(enemy.x, enemy.z, prev.x, prev.z, shot.x, shot.z) <= hitR * hitR) {
+                this.chakramPullHits.add(key);
+                sim.hit(enemy, f.damage * 2.35, f.slot, 11, shot);
+              }
+            }
           } else {
             const a = this.chakramAngle + f.phase;
             const spiralPulse = 1 + 0.14 * Math.sin(w.elapsed * 3.6 + f.phase);
@@ -1050,7 +1127,7 @@ export class Arsenal {
               f.contacts.set(id, w.elapsed + 0.3);
               return true;
             };
-            sim.area(shot, shot.radius, f.damage * speedMult, f.slot, 5, chakraHit);
+            sim.areaDamage(shot, shot.radius, f.damage * speedMult, f.slot, 5, chakraHit);
             // Leave glowing astral rune trail when moving briskly
             if (p.speed > 1.8) {
               f.trailAccum = (f.trailAccum ?? 0) + dt;
@@ -1082,7 +1159,7 @@ export class Arsenal {
               f.seekerEnd.x = liveTarget.x;
               f.seekerEnd.z = liveTarget.z;
             }
-            const st = clamp(f.seekerTimer / 0.26);
+            const st = clamp(f.seekerTimer / Math.max(0.22, f.seekerDuration ?? 0.26));
             const ease = st * st * (3 - 2 * st);
             shot.x = f.seekerStart.x + (f.seekerEnd.x - f.seekerStart.x) * ease;
             shot.z = f.seekerStart.z + (f.seekerEnd.z - f.seekerStart.z) * ease;
@@ -1091,7 +1168,7 @@ export class Arsenal {
               if (liveTarget) {
                 sim.hit(liveTarget, f.damage * 2.6, f.slot, 11, p);
               } else {
-                sim.area(shot, shot.radius * 1.4, f.damage * 2.2, f.slot, 9);
+                sim.areaDamage(shot, shot.radius * 1.4, f.damage * 2.2, f.slot, 9);
               }
               w.events.push({
                 type: 'weapon_ability',
@@ -1107,12 +1184,12 @@ export class Arsenal {
             }
           } else if (f.seekerPhase === 'back' && f.seekerStart) {
             f.seekerTimer = (f.seekerTimer ?? 0) + dt;
-            const st = clamp(f.seekerTimer / 0.28);
+            const st = clamp(f.seekerTimer / Math.max(0.24, f.seekerDuration ?? 0.28));
             const ease = 1 - Math.pow(1 - st, 2);
             shot.x = f.seekerStart.x + (homeX - f.seekerStart.x) * ease;
             shot.z = f.seekerStart.z + (homeZ - f.seekerStart.z) * ease;
             shot.y = 1.0 + Math.sin(st * Math.PI) * 0.45;
-            sim.area(shot, shot.radius, f.damage, f.slot, 3, oneHit);
+            sim.areaDamage(shot, shot.radius, f.damage, f.slot, 3, oneHit);
             if (st >= 1) {
               f.seekerPhase = 'idle';
               f.seekerTimer = 0;
@@ -1121,7 +1198,7 @@ export class Arsenal {
             shot.x = homeX;
             shot.z = homeZ;
             shot.y = 1 + 0.22 * Math.sin(2 * a);
-            sim.area(shot, shot.radius, f.damage, f.slot, 3, oneHit);
+            sim.areaDamage(shot, shot.radius, f.damage, f.slot, 3, oneHit);
           }
 
           // Lv4 Warding Lights: spirits block enemy projectiles
@@ -1169,19 +1246,40 @@ export class Arsenal {
             // Calamity Meteor shatters amber-frozen enemies for heavy bonus damage!
             if (isMeteor) {
               let shatteredAny = false;
-              const shatterRes = sim.area(shot, f.reach, f.damage * 1.45, f.slot, 18, (pt) => {
-                const enemy = pt as { amberTimer?: number };
-                if ((enemy.amberTimer ?? 0) > 0) {
-                  enemy.amberTimer = 0;
-                  shatteredAny = true;
+              const shatterRes = sim.area(
+                shot,
+                f.reach,
+                f.damage * 1.45,
+                f.slot,
+                18,
+                (pt) => {
+                  const enemy = pt as { amberTimer?: number };
+                  if ((enemy.amberTimer ?? 0) > 0) {
+                    enemy.amberTimer = 0;
+                    shatteredAny = true;
+                    return true;
+                  }
+                  return false;
+                },
+                undefined,
+                this.areaScratchA,
+              );
+              const normalRes = sim.area(
+                shot,
+                f.reach,
+                f.damage,
+                f.slot,
+                15,
+                (pt) => {
+                  const id = (pt as { id?: number }).id;
+                  for (let j = 0; j < shatterRes.hits.length; j++) {
+                    if (shatterRes.hits[j].id === id) return false;
+                  }
                   return true;
-                }
-                return false;
-              });
-              const normalRes = sim.area(shot, f.reach, f.damage, f.slot, 15, (pt) => {
-                const enemy = pt as { id?: number };
-                return !shatterRes.hits.some((h) => h.id === enemy.id);
-              });
+                },
+                undefined,
+                this.areaScratchB,
+              );
               if (shatteredAny) {
                 w.events.push({
                   type: 'weapon_ability',
@@ -1193,9 +1291,11 @@ export class Arsenal {
                   evolved: true,
                 });
               }
-              const allKills = [...shatterRes.kills, ...normalRes.kills];
+              this.killScratch.length = 0;
+              for (const k of shatterRes.kills) this.killScratch.push(k);
+              for (const k of normalRes.kills) this.killScratch.push(k);
               this.spawnScatterEmbers(sim, f.slot, shot, f.damage * 0.48, scale, true);
-              this.queueFuseChains(sim, f.slot, allKills, f.damage * 0.72, scale, 1, true);
+              this.queueFuseChains(sim, f.slot, this.killScratch, f.damage * 0.72, scale, 1, true);
               this.spawnScorchedCrater(sim, f.slot, shot, f.reach * 1.05, f.damage * 0.36, true);
             } else {
               const res = sim.area(shot, f.reach, f.damage, f.slot, 14);
@@ -1276,7 +1376,7 @@ export class Arsenal {
             f.contacts.set(id, shot.age + (shot.evolved ? 0.24 : 0.3));
             return true;
           };
-          sim.area(shot, shot.radius, f.damage, f.slot, shot.evolved ? 3 : 1.5, burnHit);
+          sim.areaDamage(shot, shot.radius, f.damage, f.slot, shot.evolved ? 3 : 1.5, burnHit);
           break;
         }
         case 'skyfall_arrow': {
@@ -1291,30 +1391,58 @@ export class Arsenal {
               evolved: shot.evolved,
             });
             // Lv2 Marked Prey: +50% damage to marked prey
+            this.areaScratchA.hits.length = 0;
+            this.areaScratchA.crits.length = 0;
+            this.areaScratchA.kills.length = 0;
             const markedRes =
               level >= 2
-                ? sim.area(shot, f.reach, f.damage * 1.5, f.slot, 5, (pt) => Boolean((pt as { markedPrey?: boolean }).markedPrey))
-                : { hits: [], crits: [], kills: [] };
-            const normalRes = sim.area(shot, f.reach, f.damage, f.slot, 5, (pt) => {
-              const id = (pt as { id?: number }).id;
-              return !markedRes.hits.some((h) => h.id === id);
-            });
-            const allHits = [...markedRes.hits, ...normalRes.hits];
-            const allKills = [...markedRes.kills, ...normalRes.kills];
+                ? sim.area(
+                    shot,
+                    f.reach,
+                    f.damage * 1.5,
+                    f.slot,
+                    5,
+                    (pt) => Boolean((pt as { markedPrey?: boolean }).markedPrey),
+                    undefined,
+                    this.areaScratchA,
+                  )
+                : this.areaScratchA;
+            const normalRes = sim.area(
+              shot,
+              f.reach,
+              f.damage,
+              f.slot,
+              5,
+              (pt) => {
+                const id = (pt as { id?: number }).id;
+                for (let j = 0; j < markedRes.hits.length; j++) {
+                  if (markedRes.hits[j].id === id) return false;
+                }
+                return true;
+              },
+              undefined,
+              this.areaScratchB,
+            );
+            const totalHits = markedRes.hits.length + normalRes.hits.length;
+            const totalKills = markedRes.kills.length + normalRes.kills.length;
 
             // Lv5 Sky Pin: pin hit targets in place for 0.5 s and cancel attack wind-ups
-            if (level >= 5 && allHits.length > 0) {
+            if (level >= 5 && totalHits > 0) {
               let cancelledAny = false;
-              for (const enemy of allHits) {
-                if (enemy.hp <= 0) continue;
-                enemy.pinTimer = Math.max(enemy.pinTimer ?? 0, 0.5);
-                if (enemy.telegraphKind !== 'none') {
-                  enemy.telegraphKind = 'none';
-                  enemy.telegraphProgress = 0;
-                  enemy.telegraphRadius = 0;
-                  cancelledAny = true;
+              const applyPin = (list: EnemySnapshot[]) => {
+                for (const enemy of list) {
+                  if (enemy.hp <= 0) continue;
+                  enemy.pinTimer = Math.max(enemy.pinTimer ?? 0, 0.5);
+                  if (enemy.telegraphKind !== 'none') {
+                    enemy.telegraphKind = 'none';
+                    enemy.telegraphProgress = 0;
+                    enemy.telegraphRadius = 0;
+                    cancelledAny = true;
+                  }
                 }
-              }
+              };
+              applyPin(markedRes.hits);
+              applyPin(normalRes.hits);
               w.events.push({
                 type: 'weapon_ability',
                 weaponId: 'skyfall_arrows',
@@ -1327,7 +1455,7 @@ export class Arsenal {
             }
 
             // Lv4 Shatterfall: arrows that kill split into 3 ground shards
-            if (level >= 4 && allKills.length > 0) {
+            if (level >= 4 && totalKills > 0) {
               this.spawnSkyfallShards(sim, f.slot, shot, f.damage * 0.65, scale, shot.evolved);
             }
           }
@@ -1337,7 +1465,7 @@ export class Arsenal {
           shot.x = f.origin.x + (f.target.x - f.origin.x) * t;
           shot.z = f.origin.z + (f.target.z - f.origin.z) * t;
           shot.y = 0.55;
-          const markedHit = sim.area(
+          sim.areaDamage(
             shot,
             shot.radius,
             f.damage * 1.5,
@@ -1345,13 +1473,13 @@ export class Arsenal {
             4,
             (pt, id) => Boolean((pt as { markedPrey?: boolean }).markedPrey) && oneHit(pt, id),
           );
-          sim.area(
+          sim.areaDamage(
             shot,
             shot.radius,
             f.damage,
             f.slot,
             4,
-            (pt, id) => !markedHit.hits.some((h) => h.id === id) && oneHit(pt, id),
+            (pt, id) => !Boolean((pt as { markedPrey?: boolean }).markedPrey) && oneHit(pt, id),
           );
           break;
         }
@@ -1359,7 +1487,7 @@ export class Arsenal {
           // Evolution Divine Barrage: pull nearby enemies into a tight group for 1 s, then rain 12 arrows!
           const pullR = f.reach;
           for (const e of sim.grid.nearby(shot.x, shot.z, pullR + 1.5)) {
-            if (e.hp <= 0) continue;
+            if (e.hp <= 0 || (e.amberTimer ?? 0) > 0 || (e.pinTimer ?? 0) > 0) continue;
             const dx = shot.x - e.x;
             const dz = shot.z - e.z;
             const d = Math.hypot(dx, dz);
@@ -1480,7 +1608,7 @@ export class Arsenal {
           shot.x = f.origin.x + (f.target.x - f.origin.x) * t;
           shot.z = f.origin.z + (f.target.z - f.origin.z) * t;
           shot.y = 0.9;
-          sim.area(shot, shot.radius, f.damage, f.slot, 10, oneHit);
+          sim.areaDamage(shot, shot.radius, f.damage, f.slot, 10, oneHit);
           break;
         }
         case 'zephyr_cyclone': {
@@ -1489,9 +1617,9 @@ export class Arsenal {
           shot.z = p.z;
           shot.angle += dt * 7.5;
           const cycR = shot.radius;
-          // Continuously push enemies away from Aelion
+          // Continuously push enemies away from Aelion (respecting Chrono Amber & Sky Pin stasis)
           for (const e of sim.grid.nearby(p.x, p.z, cycR + 1.4)) {
-            if (e.hp <= 0) continue;
+            if (e.hp <= 0 || (e.amberTimer ?? 0) > 0 || (e.pinTimer ?? 0) > 0) continue;
             const dx = e.x - p.x;
             const dz = e.z - p.z;
             const d = Math.hypot(dx, dz);
@@ -1508,7 +1636,7 @@ export class Arsenal {
             f.contacts.set(id, w.elapsed + 0.44);
             return true;
           };
-          sim.area(p, cycR, f.damage, f.slot, 4, cycHit);
+          sim.areaDamage(p, cycR, f.damage, f.slot, 4, cycHit);
           // Also reflect enemy orbs touching the permanent cyclone
           for (const orb of w.projectiles) {
             if (orb.fromEnemy && orb.age < orb.duration && distance(p, orb) <= cycR + orb.radius) {
@@ -1522,9 +1650,21 @@ export class Arsenal {
       shot.vx = (shot.x - prev.x) / dt;
       shot.vy = (shot.y - prev.y) / dt;
       shot.vz = (shot.z - prev.z) / dt;
-      if (t >= 1) this.flights.delete(shot.id);
+      if (shot.age >= shot.duration) this.flights.delete(shot.id);
     }
-    w.projectiles = w.projectiles.filter((s) => s.age < s.duration);
+    // Compact live projectiles in-place and guarantee every expired flight record is freed
+    {
+      let write = 0;
+      for (let i = 0; i < w.projectiles.length; i++) {
+        const s = w.projectiles[i];
+        if (s.age < s.duration) {
+          w.projectiles[write++] = s;
+        } else {
+          this.flights.delete(s.id);
+        }
+      }
+      w.projectiles.length = write;
+    }
 
     // Spirit Orbs collective behaviors: Lv3 Kindred Threads, Lv5 Seeker, and Evolution Sanctuary Ring
     const orbSlot = w.weapons.find((s) => s.id === 'spirit_orbs');
@@ -1540,6 +1680,9 @@ export class Arsenal {
         const threadDmg = baseDmg * (evo ? 0.92 : 0.62);
         const searchR = 7.5 * scale;
         const nearby = sim.grid.nearby(p.x, p.z, searchR);
+        let zappedAny = false;
+        let zapX = p.x;
+        let zapZ = p.z;
         for (const enemy of nearby) {
           if (enemy.hp <= 0) continue;
           const nextAllowed = this.spiritThreadContacts.get(enemy.id) ?? 0;
@@ -1557,11 +1700,25 @@ export class Arsenal {
           if (crossed) {
             this.spiritThreadContacts.set(enemy.id, w.elapsed + (evo ? 0.3 : 0.38));
             sim.hit(enemy, threadDmg, orbSlot, evo ? 4.5 : 2.5, p);
+            zappedAny = true;
+            zapX = enemy.x;
+            zapZ = enemy.z;
           }
+        }
+        if (zappedAny) {
+          w.events.push({
+            type: 'weapon_ability',
+            weaponId: 'spirit_orbs',
+            ability: 'kindred_thread_zap',
+            x: zapX,
+            z: zapZ,
+            radius: 1.0,
+            evolved: evo,
+          });
         }
       }
 
-      // Lv5 Seeker: every 4s one spirit darts to the nearest elite or boss (or strongest foe), hits it, and returns
+      // Lv5 Seeker: every 4s one spirit darts to the nearest elite or boss (across all live enemies), hits it, and returns
       if (level >= 5 && !evo && orbs.length > 0) {
         this.seekerCooldown -= dt;
         if (this.seekerCooldown <= 0) {
@@ -1570,17 +1727,32 @@ export class Arsenal {
             return fl && (!fl.seekerPhase || fl.seekerPhase === 'idle');
           });
           if (idleOrb) {
-            const eliteOrBoss = w.enemies
-              .filter((e) => e.hp > 0 && (e.isBoss || e.isElite) && distance(p, e) < 18)
-              .sort((a, b) => distance(p, a) - distance(p, b))[0];
-            const fallback = w.enemies
-              .filter((e) => e.hp > 0 && distance(p, e) < 15)
-              .sort((a, b) => b.maxHp - a.maxHp || distance(p, a) - distance(p, b))[0];
+            let eliteOrBoss: EnemySnapshot | null = null;
+            let eliteDist = Infinity;
+            let fallback: EnemySnapshot | null = null;
+            let fallbackHp = -1;
+            let fallbackDist = Infinity;
+            for (const e of w.enemies) {
+              if (e.hp <= 0) continue;
+              const d = distance(p, e);
+              if (e.isBoss || e.isElite) {
+                if (d < eliteDist) {
+                  eliteDist = d;
+                  eliteOrBoss = e;
+                }
+              } else if (e.maxHp > fallbackHp || (e.maxHp === fallbackHp && d < fallbackDist)) {
+                fallbackHp = e.maxHp;
+                fallbackDist = d;
+                fallback = e;
+              }
+            }
             const target = eliteOrBoss ?? fallback;
             if (target) {
               const fl = this.flights.get(idleOrb.id)!;
+              const distToTarget = distance(idleOrb, target);
               fl.seekerPhase = 'out';
               fl.seekerTimer = 0;
+              fl.seekerDuration = clamp(distToTarget / 32, 0.24, 0.56);
               fl.seekerTargetId = target.id;
               fl.seekerStart = { x: idleOrb.x, z: idleOrb.z };
               fl.seekerEnd = { x: target.x, z: target.z };
@@ -1599,21 +1771,30 @@ export class Arsenal {
         }
       }
 
-      // Evolution Sanctuary Ring: closed ring of light blocks EVERY enemy projectile and turns each into a beam at nearest enemy
+      // Evolution Sanctuary Ring: closed ring of light blocks EVERY enemy projectile and turns each into a beam at nearest living enemy
       if (evo && orbs.length >= 3) {
         const ringR = distance(p, orbs[0]);
+        let blockedAny = false;
         for (const proj of w.projectiles) {
           if (!proj.fromEnemy || proj.age >= proj.duration) continue;
           const distToPlayer = distance(p, proj);
           if (distToPlayer <= ringR + proj.radius + 0.55) {
             proj.age = proj.duration;
-            const target = w.enemies
-              .filter((e) => e.hp > 0 && distance(proj, e) < 24)
-              .sort((a, b) => distance(proj, a) - distance(proj, b))[0];
+            blockedAny = true;
+            let target: EnemySnapshot | null = null;
+            let bestDist = Infinity;
+            for (const e of w.enemies) {
+              if (e.hp <= 0) continue;
+              const d = distance(proj, e);
+              if (d < bestDist) {
+                bestDist = d;
+                target = e;
+              }
+            }
             if (target) {
               const beamDmg = baseDmg * 3.1;
               sim.hit(target, beamDmg, orbSlot, 10, proj);
-              sim.area(target, 1.5 * scale, beamDmg * 0.45, orbSlot, 5, (_pt, id) => id !== target.id);
+              sim.areaDamage(target, 1.5 * scale, beamDmg * 0.45, orbSlot, 5, (_pt, id) => id !== target!.id);
               w.events.push({
                 type: 'weapon_ability',
                 weaponId: 'spirit_orbs',
@@ -1638,7 +1819,18 @@ export class Arsenal {
             }
           }
         }
-        w.projectiles = w.projectiles.filter((s) => s.age < s.duration);
+        if (blockedAny) {
+          let write = 0;
+          for (let i = 0; i < w.projectiles.length; i++) {
+            const s = w.projectiles[i];
+            if (s.age < s.duration) {
+              w.projectiles[write++] = s;
+            } else {
+              this.flights.delete(s.id);
+            }
+          }
+          w.projectiles.length = write;
+        }
       }
     }
   }
@@ -1817,19 +2009,41 @@ export class Arsenal {
           } else {
             const rad = 0.9 * scale;
             const dmg = damage(15);
-            this.spawnBoomerangFlight(sim, slot, direction, reach, 1.05, rad, dmg, 1, false);
-            if (level >= 3) {
-              // Lv3 Twin Arc: mirrored curve forming a figure-eight
-              this.spawnBoomerangFlight(sim, slot, direction, reach, 1.05, rad, dmg, -1, false);
-              w.events.push({
-                type: 'weapon_ability',
-                weaponId: 'rune_boomerang',
-                ability: 'twin_arc',
-                x: p.x,
-                z: p.z,
-                angle: direction,
-                radius: reach,
-              });
+            if (level >= 4) {
+              // Lv4+ Catch & Throw: reuse a bounded Twin Arc pair continuously re-thrown on catch
+              let activeCount = 0;
+              for (const s of w.projectiles) if (s.kind === 'boomerang') activeCount++;
+              if (activeCount < 1) {
+                this.spawnBoomerangFlight(sim, slot, direction, reach, 1.05, rad, dmg, 1, false);
+                activeCount++;
+              }
+              if (activeCount < 2) {
+                this.spawnBoomerangFlight(sim, slot, direction, reach, 1.05, rad, dmg, -1, false);
+                w.events.push({
+                  type: 'weapon_ability',
+                  weaponId: 'rune_boomerang',
+                  ability: 'twin_arc',
+                  x: p.x,
+                  z: p.z,
+                  angle: direction,
+                  radius: reach,
+                });
+              }
+            } else {
+              this.spawnBoomerangFlight(sim, slot, direction, reach, 1.05, rad, dmg, 1, false);
+              if (level >= 3) {
+                // Lv3 Twin Arc: mirrored curve forming a figure-eight
+                this.spawnBoomerangFlight(sim, slot, direction, reach, 1.05, rad, dmg, -1, false);
+                w.events.push({
+                  type: 'weapon_ability',
+                  weaponId: 'rune_boomerang',
+                  ability: 'twin_arc',
+                  x: p.x,
+                  z: p.z,
+                  angle: direction,
+                  radius: reach,
+                });
+              }
             }
           }
           break;
@@ -1862,6 +2076,26 @@ export class Arsenal {
                 seekerPhase: 'idle',
               });
             }
+          }
+          // Distinct level cues for Lv2 Breathing Orbit and Lv3+ Kindred Threads
+          if (!evo && level === 2) {
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'spirit_orbs',
+              ability: 'breathing_orbit',
+              x: p.x,
+              z: p.z,
+              radius: reach,
+            });
+          } else if (!evo && level >= 3) {
+            w.events.push({
+              type: 'weapon_ability',
+              weaponId: 'spirit_orbs',
+              ability: 'kindred_threads',
+              x: p.x,
+              z: p.z,
+              radius: reach,
+            });
           }
           break;
         }
@@ -1935,7 +2169,7 @@ export class Arsenal {
         case 'skyfall_arrows': {
           this.skyfallCastCount++;
           reach = (1.65 + 0.14 * level + (evo ? 0.9 : 0)) * scale;
-          const marked = level >= 2 ? candidates.find((e) => e.markedPrey) : undefined;
+          const marked = level >= 2 ? w.enemies.find((e) => e.hp > 0 && e.markedPrey) : undefined;
           if (evo) {
             // Divine Barrage: open a sky rune circle pulling nearby foes together for 1 s, then rain 12 arrows
             let center: Vec2 = marked ?? target;

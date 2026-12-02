@@ -1060,6 +1060,21 @@ export class SoundEngine {
       case 'chakram_surge':
         this.chime(g, mtof(83), t, 0.04, g.reverbIn, 0.55);
         break;
+      case 'breathing_orbit':
+        // Lv2 Breathing Orbit: warm dual-voice inhaling harmonic swell
+        this.tone(g, { type: 'sine', freq: 392, freqEnd: 523, t, attack: 0.14, release: 0.34, peak: 0.065, out });
+        this.tone(g, { type: 'sine', freq: 587, freqEnd: 784, t: t + 0.04, attack: 0.12, release: 0.32, peak: 0.045, out: g.reverbIn });
+        this.noise(g, { t, attack: 0.1, release: 0.28, peak: 0.035, out, filter: 'bandpass', freq: 950, freqEnd: 1700, q: 2.4 });
+        break;
+      case 'kindred_threads':
+        // Lv3 Kindred Threads: 3-note ascending Sheikah crystalline harp triad
+        [76, 81, 88].forEach((m, i) => this.chime(g, mtof(m), t + i * 0.055, 0.05, i === 2 ? g.reverbIn : out, 0.65));
+        break;
+      case 'kindred_thread_zap':
+        // Subtle luminous string pluck when an enemy crosses a Kindred Thread
+        this.tone(g, { type: 'triangle', freq: 1180, freqEnd: 760, t, attack: 0.002, release: 0.09, peak: 0.045, out });
+        this.chime(g, mtof(91), t, 0.03, out, 0.2);
+        break;
       case 'spirit_block':
         this.chime(g, mtof(93), t, 0.07, out, 0.4);
         this.noise(g, { t, attack: 0.002, release: 0.07, peak: 0.14, out, filter: 'bandpass', freq: 3600, freqEnd: 6200, q: 3 });

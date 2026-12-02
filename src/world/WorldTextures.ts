@@ -6,10 +6,10 @@ import { createSeededRandom } from '../utils/random';
  * weathered limestone ruins, ancient clay amphorae, and soft contact shadows.
  */
 
-export const MEADOW_TRAILS = [-Math.PI * 0.75, -Math.PI * 0.25, Math.PI * 0.5];
+export const MEADOW_TRAILS = [-Math.PI * 0.75, -Math.PI * 0.25, Math.PI * 0.5, 0.045];
 
 export function meadowTrailAngle(direction: number, radius: number): number {
-  return direction + Math.sin((radius - 10) * 0.17) * Math.sin((radius - 22) * 0.12) * 0.11;
+  return direction + Math.sin((radius - 10) * 0.17) * Math.sin((radius - 22) * 0.12) * 0.16;
 }
 
 export function createMeadowTerrainTexture(): THREE.CanvasTexture {
@@ -121,7 +121,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
     for (const side of [-1, 1]) {
       for (let j = 0; j <= steps; j++) {
         const t = (side < 0 ? j : steps - j) / steps;
-        const w = (ring ? 1.14 : 1.69) + 0.21 * Math.sin(t * 46 + dir) + rng() * 0.43;
+        const w = (ring ? 1.48 : 2.03) + 0.21 * Math.sin(t * 46 + dir) + rng() * 0.43;
         const [x, z] = at(t, side * w);
         if (side < 0 && j === 0) trail.moveTo(x, z);
         else trail.lineTo(x, z);
@@ -299,7 +299,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
       ctx.fill(slab);
       ctx.save();
       ctx.translate(0.046, 0.082);
-      ctx.strokeStyle = 'rgba(222,207,172,.38)';
+      ctx.strokeStyle = 'rgba(230,213,177,.50)';
       ctx.lineWidth = 0.14;
       ctx.stroke(slab);
       ctx.restore();
@@ -317,7 +317,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
         ctx.lineTo(x + 0.04 + rng() * 0.45, z - rng() * 0.10);
         ctx.stroke();
       }
-      if (rng() < (row >= 4 ? 0.64 : 0.38)) {
+      if (rng() < (row >= 4 ? 0.72 : 0.49)) {
         ctx.save();
         ctx.rotate(mid);
         ctx.beginPath();
@@ -326,7 +326,7 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
         ctx.lineTo(r1 - 0.36, -0.05);
         ctx.lineTo(r1 - 0.52, -0.19);
         ctx.lineWidth = 0.032;
-        ctx.strokeStyle = row >= 4 ? '#8c9268' : '#9d8e74';
+        ctx.strokeStyle = row >= 4 ? '#7a815d' : '#958669';
         ctx.stroke();
         ctx.restore();
       }
@@ -366,8 +366,8 @@ export function createMeadowTerrainTexture(): THREE.CanvasTexture {
   for (let i = 0; i < 8; i++) {
     ctx.save();
     ctx.rotate(i * Math.PI / 4);
-    const tip = i % 2 ? 5.85 : 8.86;
-    const w = i % 2 ? 0.26 : 0.41;
+    const tip = i % 2 ? 4.65 : 7.3;
+    const w = i % 2 ? 0.12 : 0.19;
     for (const side of [-1, 1]) {
       ctx.fillStyle = side < 0 ? '#b49a65' : '#cdb785';
       ctx.beginPath();

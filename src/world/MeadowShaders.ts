@@ -38,6 +38,7 @@ export interface MeadowSharedUniforms {
   uCloudShadowStrength: { value: number };
   uWarmth: { value: number };
   uClimax: { value: number };
+  uShrineSpill: THREE.Uniform<THREE.Vector4[]>;
   uPushers: { value: THREE.Vector4[] };
   uWakeEnds: { value: THREE.Vector2[] };
   uPusherCount: { value: number };
@@ -85,12 +86,12 @@ export function sampleMeadowTone(x: number, z: number, y: number): number {
   const nMid = valueNoise2D(x * 0.115 - 7.5, z * 0.115 + 5.2);
   const elevGlow = Math.max(0, Math.min(1, (y + 0.5) * 0.34));
   const groundFold = valueNoise2D(x * 0.29 - z * 0.07, z * 0.23 + 4.7);
-  const tone = nMacro * 0.40 + nMid * 0.23 + groundFold * 0.23 + elevGlow * 0.14;
-  return Math.max(0, Math.min(1, (tone - 0.46) * 2.25 + 0.49));
+  const tone = nMacro * 0.46 + nMid * 0.29 + groundFold * 0.13 + elevGlow * 0.12;
+  return Math.max(0, Math.min(1, (tone - 0.46) * 2.6 + 0.49));
 }
 
 /**
- * Returns [0..1] for WILDSONG's three winding radial trails + a gentle
+ * Returns [0..1] for the winding radial trails and a gentle
  * scenic ring connector trail around r ~ 29m.
  */
 export function sampleDirtPathMask(x: number, z: number): number {
@@ -101,14 +102,14 @@ export function sampleDirtPathMask(x: number, z: number): number {
   const shoulder = (valueNoise2D(x * 0.73, z * 0.73) - 0.5) * 0.82;
   let best = 0;
 
-  // 1. Three winding radial dirt trails radiating from the central plaza
+  // 1. Winding dirt trails radiating from the central plaza
   for (let i = 0; i < MEADOW_TRAILS.length; i++) {
     const dir = MEADOW_TRAILS[i];
     const trailTheta = meadowTrailAngle(dir, r);
     const dAngle = Math.atan2(Math.sin(theta - trailTheta), Math.cos(theta - trailTheta));
     const lateralDist = Math.abs(dAngle) * r;
-    const halfWidth = 1.84 + 0.35 * Math.sin(r * 0.45 + dir * 2.1) + shoulder;
-    const mask = 1 - smoothstep(halfWidth * 0.44, halfWidth, lateralDist);
+    const halfWidth = 2.65 + 0.49 * Math.sin(r * 0.39 + dir * 2.1) + shoulder;
+    const mask = 1 - smoothstep(halfWidth * 0.20, halfWidth, lateralDist);
     if (mask > best) best = mask;
   }
 
@@ -116,7 +117,7 @@ export function sampleDirtPathMask(x: number, z: number): number {
   const ringR = 29.5 + Math.sin(theta * 3.0 + 0.65) * 3.2 + Math.cos(theta * 5.0 - 1.1) * 1.1;
   const distRing = Math.abs(r - ringR);
   const ringBreak = 0.62 + 0.38 * valueNoise2D(x * 0.11 + 1.9, z * 0.11 - 3.4);
-  const ringMask = 0.78 * ringBreak * (1 - smoothstep(0.42, 1.74 + shoulder, distRing));
+  const ringMask = 0.78 * ringBreak * (1 - smoothstep(0.42, 2.32 + shoulder, distRing));
   if (ringMask > best) best = ringMask;
 
   const fadeIn = smoothstep(9.5, 12.2, r);
@@ -282,7 +283,8 @@ export const MEADOW_CLOUD_SHADOW_GLSL = /* glsl */ `
     float c1 = botwVNoise(q);
     float c2 = botwVNoise(mat2(0.80, -0.60, 0.60, 0.80) * q * 2.03 + vec2(17.1, 31.7));
     float cumulus = c1 * 0.68 + c2 * 0.32;
-    return smoothstep(.33, .57, cumulus);
+    float dapple = botwVNoise(worldXZ * vec2(.32,.23) - windScroll * .029 + w);
+    return mix(.22, 1., smoothstep(.28, .65, cumulus + (dapple-.5)*.24));
   }
 `;
 
@@ -438,7 +440,7 @@ export const MEADOW_DIR_SHADOW_GLSL = /* glsl */ `
 
   // Skylight scattered into cast shadows, in linear RGB.
   vec3 meadowShadowBounce(float visibility, float climax) {
-    return mix(vec3(.032,.050,.066), vec3(.022,.024,.054), climax) * (1.0 - visibility);
+    return mix(vec3(.031,.032,.025), vec3(.020,.018,.036), climax) * (1.0 - visibility);
   }
 
   vec3 evalMeadowPointLights(vec3 viewN, vec3 albedo) {

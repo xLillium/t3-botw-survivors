@@ -13,6 +13,7 @@ export const PLAZA_INNER_CLEAR_RADIUS = 2.35;
 export const PLAZA_OUTER_RADIUS = 10.12;
 
 export const PUSHER_COUNT = 16;
+export const TELEGRAPH_ZONE_COUNT = 8;
 
 // Linear RGB meadow palette shared identically between CPU grass root sampling
 // and GPU terrain shading so blade bases melt invisibly into the ground.
@@ -41,6 +42,10 @@ export interface MeadowSharedUniforms {
   uWakeEnds: { value: THREE.Vector2[] };
   uPusherCount: { value: number };
   uPusherBounds: { value: THREE.Vector4 };
+  uTelegraphZones: { value: THREE.Vector4[] };
+  uTelegraphEnds: { value: THREE.Vector2[] };
+  uTelegraphCount: { value: number };
+  uTelegraphBounds: { value: THREE.Vector4 };
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -326,6 +331,10 @@ export const MEADOW_PARTING_GLSL = /* glsl */ `
   uniform vec4 uPusherBounds;
   uniform vec2 uWakeEnds[16];
   uniform int uPusherCount;
+  uniform vec4 uTelegraphZones[8];
+  uniform vec2 uTelegraphEnds[8];
+  uniform vec4 uTelegraphBounds;
+  uniform int uTelegraphCount;
 
   vec3 plantParting(vec2 anchor) {
     vec3 strongest = vec3(0.0);
@@ -346,6 +355,38 @@ export const MEADOW_PARTING_GLSL = /* glsl */ `
       float bend = (1.0 - smoothstep(0.0, p.z, dist)) * p.w * (1.0 - 0.78 * along);
       if (bend > strongest.z) {
         strongest = vec3((delta / max(0.12, dist)) * bend, bend);
+      }
+    }
+    return strongest;
+  }
+
+  // Flattens meadow grass & flowers inside active enemy ground telegraph footprints
+  // so warnings stay 100% crisp under hardware depthTest on every tier (High/Low, desktop/mobile).
+  // Returns vec3(outwardDirXZ.x, outwardDirXZ.y, flattenAmount 0..1).
+  vec3 sampleTelegraphFlatten(vec2 anchor) {
+    vec3 strongest = vec3(0.0);
+    if (uTelegraphCount <= 0) return strongest;
+    if (any(lessThan(anchor, uTelegraphBounds.xy)) || any(greaterThan(anchor, uTelegraphBounds.zw))) {
+      return strongest;
+    }
+    for (int i = 0; i < 8; i++) {
+      if (i >= uTelegraphCount) break;
+      vec4 z = uTelegraphZones[i];
+      if (z.w <= 0.001) continue;
+      vec2 delta = anchor - z.xy;
+      vec2 seg = uTelegraphEnds[i] - z.xy;
+      float segLen2 = dot(seg, seg);
+      float along = segLen2 > 0.0001 ? clamp(dot(delta, seg) / segLen2, 0.0, 1.0) : 0.0;
+      delta -= seg * along;
+      float r2 = dot(delta, delta);
+      float outerR = z.z + 0.45;
+      if (r2 >= outerR * outerR) continue;
+      float dist = sqrt(r2);
+      // Full flatten inside z.z, smooth feathered transition over 0.45m border
+      float flatten = (1.0 - smoothstep(z.z * 0.92, outerR, dist)) * z.w;
+      if (flatten > strongest.z) {
+        vec2 dir = dist > 0.001 ? delta / dist : vec2(1.0, 0.0);
+        strongest = vec3(dir, flatten);
       }
     }
     return strongest;

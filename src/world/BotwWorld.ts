@@ -25,6 +25,7 @@ import {
   MEADOW_NOISE_GLSL,
   MEADOW_SPRING_WIND_GLSL,
   PUSHER_COUNT,
+  TELEGRAPH_ZONE_COUNT,
   sampleDirtPathMask,
   sampleMeadowTone,
   samplePlazaMask,
@@ -221,6 +222,10 @@ export class BotwWorld {
     uWakeEnds: this.windUniforms.uWakeEnds,
     uPusherCount: this.windUniforms.uPusherCount,
     uPusherBounds: this.windUniforms.uPusherBounds,
+    uTelegraphZones: { value: Array.from({ length: TELEGRAPH_ZONE_COUNT }, () => new THREE.Vector4(0, 0, 1, 0)) },
+    uTelegraphEnds: { value: Array.from({ length: TELEGRAPH_ZONE_COUNT }, () => new THREE.Vector2()) },
+    uTelegraphCount: { value: 0 },
+    uTelegraphBounds: { value: new THREE.Vector4() },
   };
   private readonly noonShadowCol = new THREE.Color('#4d6c88');
   private readonly duskShadowCol = new THREE.Color('#5f5178');
@@ -571,6 +576,8 @@ export class BotwWorld {
     this.enemyIds.fill(-1);
     for (const p of this.windUniforms.uPushers.value) p.w = 0;
     this.windUniforms.uPusherCount.value = 0;
+    for (const z of this.meadowUniforms.uTelegraphZones.value) z.w = 0;
+    this.meadowUniforms.uTelegraphCount.value = 0;
     this.fallbackWind.scrollX = this.fallbackWind.scrollZ = 0;
     for (const m of this.moteSlots) {
       m.x = m.ox;
@@ -658,6 +665,69 @@ export class BotwWorld {
     }
     this.windUniforms.uPusherBounds.value.set(minX, minZ, maxX, maxZ);
     this.windUniforms.uPusherCount.value = last + 1;
+    this.updateTelegraphZones(snapshot);
+  }
+
+  private updateTelegraphZones(snapshot: WorldSnapshot): void {
+    const zones = this.meadowUniforms.uTelegraphZones.value;
+    const ends = this.meadowUniforms.uTelegraphEnds.value;
+    const enemies = snapshot.enemies;
+    let count = 0;
+    let minX = 1e6, minZ = 1e6, maxX = -1e6, maxZ = -1e6;
+
+    // Two passes: bosses first so Warden/Stalker danger rings always get a slot, then other telegraphs.
+    for (let pass = 0; pass < 2 && count < TELEGRAPH_ZONE_COUNT; pass++) {
+      const wantBoss = pass === 0;
+      for (let i = 0; i < enemies.length && count < TELEGRAPH_ZONE_COUNT; i++) {
+        const e = enemies[i];
+        if (e.hp <= 0 || e.isBoss !== wantBoss) continue;
+        if (e.telegraphKind === 'none' || e.telegraphProgress <= 0.01) continue;
+
+        const strength = THREE.MathUtils.smoothstep(e.telegraphProgress, 0.01, 0.10);
+        let sx = e.x;
+        let sz = e.z;
+        let ex = sx;
+        let ez = sz;
+        let radius = 1.5;
+
+        if (e.telegraphKind === 'slam') {
+          sx = ex = e.telegraphTargetX;
+          sz = ez = e.telegraphTargetZ;
+          radius = Math.max(1.5, e.telegraphRadius || 3.5) + 0.35;
+        } else if (e.telegraphKind === 'laser') {
+          sx = ex = e.telegraphTargetX;
+          sz = ez = e.telegraphTargetZ;
+          radius = Math.max(0.85, e.telegraphRadius || 1.15) + 0.25;
+        } else if (e.telegraphKind === 'lunge') {
+          const dx = e.telegraphTargetX - e.x;
+          const dz = e.telegraphTargetZ - e.z;
+          const len = Math.sqrt(dx * dx + dz * dz);
+          const dist = Math.max(1.8, len);
+          const nx = len > 1e-4 ? dx / len : Math.sin(e.facingAngle);
+          const nz = len > 1e-4 ? dz / len : Math.cos(e.facingAngle);
+          ex = sx + nx * dist;
+          ez = sz + nz * dist;
+          radius = Math.max(0.75, (e.telegraphRadius || 0.65) * 1.6) * 0.5 + 0.34;
+        } else if (e.telegraphKind === 'volley') {
+          radius = Math.max(e.kind === 'stalker' ? 6.2 : 5.5, e.telegraphRadius) + 0.35;
+        } else {
+          continue;
+        }
+
+        zones[count].set(sx, sz, radius, strength);
+        ends[count].set(ex, ez);
+        const pad = radius + 0.5;
+        minX = Math.min(minX, sx - pad, ex - pad);
+        minZ = Math.min(minZ, sz - pad, ez - pad);
+        maxX = Math.max(maxX, sx + pad, ex + pad);
+        maxZ = Math.max(maxZ, sz + pad, ez + pad);
+        count++;
+      }
+    }
+
+    for (let i = count; i < TELEGRAPH_ZONE_COUNT; i++) zones[i].w = 0;
+    this.meadowUniforms.uTelegraphCount.value = count;
+    this.meadowUniforms.uTelegraphBounds.value.set(minX, minZ, maxX, maxZ);
   }
 
   public update(

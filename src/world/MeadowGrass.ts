@@ -324,14 +324,19 @@ const GRASS_VERTEX_MAIN = /* glsl */ `
   float mgTotal = (mgWind.x + mgFlutter) * aBladeMeta.z;
   vMgWindCrest = clamp(mgGust * 0.82 + mgWind.x * 0.25, 0.0, 1.0);
 
-  // Hero + enemy parting with wake trail
+  // Hero + enemy parting with wake trail, plus active ground telegraph flattening
   vec3 mgPart = plantParting(mgOrigin.xz);
-  vec2 mgAmp = uWindDir * (mgTotal * 0.56 * mgBladeH) + mgPart.xy * (0.62 * min(1.0, mgBladeH * 1.6));
+  vec3 mgTele = sampleTelegraphFlatten(mgOrigin.xz);
+  float mgFlat = mgTele.z;
+  vec2 mgAmp = (uWindDir * (mgTotal * 0.56 * mgBladeH) + mgPart.xy * (0.62 * min(1.0, mgBladeH * 1.6))) * (1.0 - mgFlat * 0.85)
+             + mgTele.xy * (0.34 * mgFlat * mgBladeH);
 
   float mgBendW = mgH * mgH;
   vec2 mgDispXZ = mgAmp * mgBendW;
-  float mgDispY = -(length(mgDispXZ) * 0.28 + mgPart.z * 0.2 * mgBladeH * mgBendW);
+  float mgDispY = -(length(mgDispXZ) * 0.28 + mgPart.z * 0.2 * mgBladeH * mgBendW) * (1.0 - mgFlat * 0.85);
   vec3 mgDispW = vec3(mgDispXZ.x, mgDispY, mgDispXZ.y);
+  // Press blades cleanly below the ground telegraph plane (y = ground + 0.085m) when inside a warning footprint
+  transformed.y *= 1.0 - 0.96 * mgFlat;
   // World displacement -> instance-local (columns of R*S are orthogonal)
   transformed += vec3(dot(mgDispW, mgC0), dot(mgDispW, mgC1), dot(mgDispW, mgC2)) * mgInvSq;
 
@@ -468,10 +473,14 @@ const FLOWER_VERTEX_MAIN = /* glsl */ `
   vFlCrest = clamp(flWind.y * 0.82 + flWind.x * 0.25, 0.0, 1.0);
 
   vec3 flPart = plantParting(flOrigin.xz);
-  vec2 flAmp = uWindDir * ((flWind.x + flFlutter) * 0.42 * flScale) + flPart.xy * 0.45;
+  vec3 flTele = sampleTelegraphFlatten(flOrigin.xz);
+  float flFlat = flTele.z;
+  vec2 flAmp = (uWindDir * ((flWind.x + flFlutter) * 0.42 * flScale) + flPart.xy * 0.45) * (1.0 - flFlat * 0.85)
+             + flTele.xy * (0.28 * flFlat * flScale);
   float flBend = flH * flH;
   vec2 flDisp = flAmp * flBend;
-  vec3 flDispW = vec3(flDisp.x, -(length(flDisp) * 0.26 + flPart.z * 0.12 * flBend), flDisp.y);
+  vec3 flDispW = vec3(flDisp.x, -(length(flDisp) * 0.26 + flPart.z * 0.12 * flBend) * (1.0 - flFlat * 0.85), flDisp.y);
+  transformed.y *= 1.0 - 0.96 * flFlat;
   transformed += vec3(dot(flDispW, flC0), dot(flDispW, flC1), dot(flDispW, flC2)) * flInvSq;
 
   vFlNormal = normalize(mat3(modelMatrix) * (flInst * (normal * flInvSq)) + vec3(0.0, 1e-5, 0.0));

@@ -14,7 +14,6 @@ import {
 } from './EnemyRigs';
 import { InstancedEnemies, SWARM_CAPACITY, type SwarmKind } from './InstancedEnemies';
 import { getSharedContactShadowTexture } from './WorldTextures';
-import { DEPTH_FADE_GLSL, makeDepthUniforms, type DepthSharedUniforms } from '../vfx/DepthShared';
 
 interface DiscBatch {
   mesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
@@ -92,20 +91,6 @@ const engravings = /* glsl */ `
   }
   float polarAngle(vec2 p) {
     return atan(p.x, abs(p.y)<0.00001 ? 0.00001 : p.y);
-  }
-`;
-
-// Ground telegraphs render with depthTest:false so dense meadow blades never shred warnings,
-// while sampling the opaque depth pre-pass (which excludes grass) so hero, enemies, and ruins
-// still cleanly stand in front of the decal.
-const groundTelegraphDepth = /* glsl */ `
-  ${DEPTH_FADE_GLSL}
-  float telegraphSolidMask() {
-    if (uHasDepth < 0.5) return 1.0;
-    vec2 suv = clamp(gl_FragCoord.xy / max(uResolution, vec2(1.0)), vec2(0.001), vec2(0.999));
-    float solidZ = linearizeSceneDepth(texture2D(tDepth, suv).r);
-    float fragZ = linearizeSceneDepth(gl_FragCoord.z);
-    return mix(0.18, 1.0, smoothstep(-0.34, -0.06, solidZ - fragZ));
   }
 `;
 
@@ -212,10 +197,7 @@ export class EnemyVisualPool {
   private readonly arcOffB = new Float32Array(ARC_POINTS);
   private arcState = 1;
 
-  private readonly depthUniforms: DepthSharedUniforms;
-
-  constructor(private readonly scene: THREE.Scene, depthShared?: DepthSharedUniforms | null) {
-    this.depthUniforms = makeDepthUniforms(depthShared);
+  constructor(private readonly scene: THREE.Scene) {
     this.root.name = 'EnemyVisualPool';
     this.scene.add(this.root);
     this.root.add(this.telegraphGroup);
@@ -745,19 +727,16 @@ export class EnemyVisualPool {
     const mat = this.trackMat(
       new THREE.ShaderMaterial({
         transparent: true,
-        depthTest: false,
         depthWrite: false,
         side: THREE.DoubleSide,
         forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
           uTime: { value: 0 },
-          ...this.depthUniforms,
         },
         vertexShader: discVertex,
         fragmentShader: /* glsl */ `
           ${engravings}
-          ${groundTelegraphDepth}
           varying vec2 vXZ;
           varying float uProgress, uFan;
           uniform float uTime;
@@ -818,7 +797,7 @@ export class EnemyVisualPool {
             alpha = max(alpha, crackInk*mix(0.22,0.58,uProgress));
             alpha = max(alpha, crackCore*lit*0.92);
             alpha = max(alpha, max(implInk*0.8, impl*0.95));
-            gl_FragColor = vec4(col, alpha * inside(r-0.998) * telegraphSolidMask());
+            gl_FragColor = vec4(col,alpha*inside(r-0.998));
           }
         `,
       }),
@@ -1196,7 +1175,6 @@ export class EnemyVisualPool {
     const reticleMat = this.trackMat(
       new THREE.ShaderMaterial({
         transparent: true,
-        depthTest: false,
         depthWrite: false,
         side: THREE.DoubleSide,
         forceSinglePass: true,
@@ -1204,12 +1182,10 @@ export class EnemyVisualPool {
         uniforms: {
           uProgress: { value: 0 },
           uTime: { value: 0 },
-          ...this.depthUniforms,
         },
         vertexShader: discVertex,
         fragmentShader: /* glsl */ `
           ${engravings}
-          ${groundTelegraphDepth}
           varying vec2 vXZ;
           uniform float uProgress;
           uniform float uTime;
@@ -1249,7 +1225,7 @@ export class EnemyVisualPool {
             col = mix(col, mix(ember, amber, uProgress), face);
             col = mix(col, mix(ember, mix(amber, lockHot, heat), snap), triFace);
             col = mix(col, mix(ember, amber, uProgress), ringFace);
-            gl_FragColor = vec4(col, backing * telegraphSolidMask());
+            gl_FragColor = vec4(col, backing);
           }
         `,
       }),
@@ -1282,14 +1258,12 @@ export class EnemyVisualPool {
     const mat = this.trackMat(
       new THREE.ShaderMaterial({
         transparent: true,
-        depthTest: false,
         depthWrite: false,
         side: THREE.DoubleSide,
         forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
           uTime: { value: 0 },
-          ...this.depthUniforms,
         },
         vertexShader: /* glsl */ `
           ${groundProjection}
@@ -1304,7 +1278,6 @@ export class EnemyVisualPool {
         `,
         fragmentShader: /* glsl */ `
           ${engravings}
-          ${groundTelegraphDepth}
           varying float vProgress;
           varying vec2 vUv;
           uniform float uTime;
@@ -1332,7 +1305,7 @@ export class EnemyVisualPool {
             float fill = 0.28+vProgress*0.15;
             float a = outline*max(fill,max(max(inkEdge*0.95,rail*0.9),max(arrowsBack*0.88,arrows*0.97)));
             a = max(a, halo*0.42);
-            gl_FragColor = vec4(col, a * telegraphSolidMask());
+            gl_FragColor = vec4(col,a);
           }
         `,
       }),
@@ -1350,19 +1323,16 @@ export class EnemyVisualPool {
     const mat = this.trackMat(
       new THREE.ShaderMaterial({
         transparent: true,
-        depthTest: false,
         depthWrite: false,
         side: THREE.DoubleSide,
         forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
           uTime: { value: 0 },
-          ...this.depthUniforms,
         },
         vertexShader: discVertex,
         fragmentShader: /* glsl */ `
           ${engravings}
-          ${groundTelegraphDepth}
           varying vec2 vXZ;
           varying float uProgress, uFan;
           uniform float uTime;
@@ -1400,7 +1370,7 @@ export class EnemyVisualPool {
             color = mix(color,hot,tip);
             float alpha = max(base*0.93,lane*(0.68+0.30*max(max(rail,ticks),max(ticksBack,tip))));
             alpha = max(alpha, halo*0.45);
-            gl_FragColor = vec4(color, alpha * telegraphSolidMask());
+            gl_FragColor = vec4(color,alpha);
           }
         `,
       }),

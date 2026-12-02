@@ -7,15 +7,21 @@ import {
 } from '../utils/toonMaterial';
 import {
   createBladeTexture,
+  createChainmailTexture,
+  createEmbossedLeatherTexture,
   createIrisTexture,
   createLeatherTexture,
   createScarfTexture,
+  createTrousersTexture,
   createTunicTexture,
   DynamicFaceCanvas,
   type HeroExpression,
 } from './HeroTextures';
-import { buildHeroHeadAndFace, type HeroFaceController } from './hero/HeroHeadFace';
+import { buildHeroBody } from './hero/HeroBody';
+import { buildHeroClothing } from './hero/HeroClothing';
 import { buildHeroHair } from './hero/HeroHair';
+import { buildHeroHand } from './hero/HeroHands';
+import { buildHeroHeadAndFace, type HeroFaceController } from './hero/HeroHeadFace';
 import { type OutlineSpec } from './hero/HeroSculptUtils';
 
 function normalizeForMerge(
@@ -60,7 +66,7 @@ function normalizeForMerge(
 
 /**
  * Merges rigid direct Mesh children of a bone group by (material, castShadow, receiveShadow, renderOrder).
- * Preserves all nested child Groups/Object3Ds (articulated sub-bones, sockets, markers) untouched.
+ * Used on the un-skinned swordGroup so setSwordDrawn() stays cheap and clean.
  */
 function mergeBoneStaticMeshes(group: THREE.Object3D): void {
   const directMeshes: THREE.Mesh[] = [];
@@ -134,7 +140,7 @@ function mergeBoneStaticMeshes(group: THREE.Object3D): void {
 
 /**
  * Continuous smooth cloth ribbon mesh driven by a multi-bone chain.
- * Eliminates blocky segmented boxes — produces silky, flowing BotW terracotta wind-scarf tails!
+ * Drives Aelion's flowing slate-grey cowl scarf tails with zero per-frame allocations.
  */
 export class ContinuousScarfRibbon {
   readonly mesh: THREE.Mesh;
@@ -158,6 +164,8 @@ export class ContinuousScarfRibbon {
     const vertCount = (this.subdivisions + 1) * 2;
     this.positions = new Float32Array(vertCount * 3);
     const uvs = new Float32Array(vertCount * 2);
+    const colors = new Float32Array(vertCount * 3);
+    colors.fill(1);
     const indices: number[] = [];
 
     for (let i = 0; i <= this.subdivisions; i++) {
@@ -178,6 +186,7 @@ export class ContinuousScarfRibbon {
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
     this.geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    this.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     this.geometry.setIndex(indices);
 
     this.mesh = new THREE.Mesh(this.geometry, material);
@@ -186,14 +195,13 @@ export class ContinuousScarfRibbon {
     this.mesh.frustumCulled = false;
   }
 
-  /** Samples bone chain positions in `space` (usually rig.root local space) and rebuilds silky strip! */
+  /** Samples bone chain positions in rig.root local space and rebuilds the cloth strip. */
   updateFromChain(bones: THREE.Object3D[], invRootMatrix: THREE.Matrix4): void {
     const n = bones.length;
     for (let i = 0; i < n; i++) {
       bones[i].getWorldPosition(this.ctrlPoints[i]).applyMatrix4(invRootMatrix);
     }
 
-    // Zero-alloc inline Catmull-Rom spline sampling into pre-allocated curvePoints
     const segCount = Math.max(1, n - 1);
     for (let i = 0; i <= this.subdivisions; i++) {
       const u = (i / this.subdivisions) * segCount;
@@ -222,14 +230,12 @@ export class ContinuousScarfRibbon {
       if (this.tmpTan.lengthSq() < 1e-6) this.tmpTan.set(0, 0, -1);
       else this.tmpTan.normalize();
 
-      // Compute graceful ribbon width axis mostly horizontal, with subtle natural twist
       this.tmpSide.crossVectors(this.tmpTan, this.tmpUp);
       if (this.tmpSide.lengthSq() < 1e-4) this.tmpSide.set(1, 0, 0);
       else this.tmpSide.normalize();
 
-      // Gentle flare through middle, elegant tapered swallowtail point at tip!
-      const flare = 0.78 + Math.sin(t * Math.PI * 0.85) * 0.55;
-      const tipTaper = t > 0.78 ? Math.max(0.08, 1 - ((t - 0.78) / 0.22) * 0.92) : 1;
+      const flare = 0.78 + Math.sin(t * Math.PI * 0.85) * 0.42;
+      const tipTaper = t > 0.74 ? Math.max(0.08, 1 - ((t - 0.74) / 0.26) * 0.92) : 1;
       const halfW = this.baseWidth * 0.5 * flare * tipTaper;
 
       const idx = i * 6;
@@ -261,12 +267,12 @@ export interface AelionBones {
   head: THREE.Group;
   earL: THREE.Group;
   earR: THREE.Group;
-  ponytail: THREE.Group[]; // 3-segment bouncing ponytail
-  ahoge: THREE.Group; // jaunty top hair tuft
+  ponytail: THREE.Group[];
+  ahoge: THREE.Group;
 
   scarfCollar: THREE.Group;
-  scarfTailA: THREE.Group[]; // 6-node invisible driver chain for continuous ribbon A
-  scarfTailB: THREE.Group[]; // 6-node invisible driver chain for continuous ribbon B
+  scarfTailA: THREE.Group[];
+  scarfTailB: THREE.Group[];
 
   tunicFlapFront: THREE.Group;
   tunicFlapBack: THREE.Group;
@@ -326,16 +332,28 @@ export class AelionRig {
     bodyScale.name = 'BodyScale';
     this.root.add(bodyScale);
 
-    // Painterly procedural textures
+    // ==================== PAINTERLY PROCEDURAL TEXTURE KIT ====================
     const tunicTex = createTunicTexture();
-    const leatherTex = createLeatherTexture('#7D5033', '#A26D47');
+    const leatherTex = createLeatherTexture('#784A2C', '#9E6640');
+    const embossedLeatherTex = createEmbossedLeatherTexture();
     const scarfTex = createScarfTexture();
+    const chainmailTex = createChainmailTexture();
+    const trousersTex = createTrousersTexture();
     const bladeTex = createBladeTexture();
     const irisTex = createIrisTexture();
     this.faceCanvas = new DynamicFaceCanvas();
-    this.ownedTextures.push(tunicTex, leatherTex, scarfTex, bladeTex, irisTex);
+    this.ownedTextures.push(
+      tunicTex,
+      leatherTex,
+      embossedLeatherTex,
+      scarfTex,
+      chainmailTex,
+      trousersTex,
+      bladeTex,
+      irisTex,
+    );
 
-    // Cohesive BotW cel-shaded materials (warm golden-peach skin with amber cel terminator & cheek blush!)
+    // ==================== SHARED BOTW CEL-SHADED MATERIAL KIT ====================
     const skinMat = createBotwToonMaterial({
       color: '#EDB380',
       rimColor: '#FFEFC2',
@@ -378,6 +396,7 @@ export class AelionRig {
       rimColor: '#CBEBFF',
       rimStrength: 0.55,
     });
+
     const hairMat = createBotwToonMaterial({
       color: '#D9A73F',
       rimColor: '#FFF2A8',
@@ -398,36 +417,110 @@ export class AelionRig {
       hairSpecStrength: 0.32,
       vertexColors: true,
     });
+    const hairTieMat = createBotwToonMaterial({ color: '#394652', rimColor: '#98B4CC', rimStrength: 0.25 });
+
     const tunicMat = createBotwToonMaterial({
       color: '#FFFFFF',
       map: tunicTex,
-      rimColor: '#C5F6FF',
-      rimStrength: 0.36,
+      rimColor: '#B8F0FF',
+      rimStrength: 0.34,
+      shadowTint: '#114D7D',
+      shadowTintStrength: 0.32,
+      vertexColors: true,
     });
-    const tunicSolidMat = createBotwToonMaterial({ color: '#278BB0', rimColor: '#BDF5FF', rimStrength: 0.34 });
-    const undershirtMat = createBotwToonMaterial({ color: '#F5EBD6', rimColor: '#FFF8E2', rimStrength: 0.24 });
-    const goldMat = createBotwToonMaterial({ color: '#ECC056', rimColor: '#FFF6BA', rimStrength: 0.48 });
+    const tunicSolidMat = createBotwToonMaterial({
+      color: '#1E8CCB',
+      rimColor: '#B8F0FF',
+      rimStrength: 0.32,
+      shadowTint: '#114D7D',
+      shadowTintStrength: 0.32,
+      vertexColors: true,
+    });
+    const innerSleeveMat = createBotwToonMaterial({
+      color: '#3F4B45',
+      rimColor: '#98ADA2',
+      rimStrength: 0.20,
+      vertexColors: true,
+    });
+    const chainmailMat = createBotwToonMaterial({
+      color: '#FFFFFF',
+      map: chainmailTex,
+      rimColor: '#B8C6D4',
+      rimStrength: 0.28,
+      vertexColors: true,
+    });
+    const whiteTrimMat = createBotwToonMaterial({
+      color: '#F2F0E8',
+      rimColor: '#FFFFFF',
+      rimStrength: 0.22,
+      vertexColors: true,
+    });
+    const trousersMat = createBotwToonMaterial({
+      color: '#FFFFFF',
+      map: trousersTex,
+      rimColor: '#FFF2CE',
+      rimStrength: 0.24,
+      shadowTint: '#807148',
+      shadowTintStrength: 0.30,
+      vertexColors: true,
+    });
     const scarfMat = createBotwToonMaterial({
       color: '#FFFFFF',
       map: scarfTex,
-      rimColor: '#FFD6B8',
-      rimStrength: 0.38,
-      side: THREE.DoubleSide,
-    });
-    const trousersMat = createBotwToonMaterial({ color: '#396F79', rimColor: '#B8E8EE', rimStrength: 0.25 });
-    const leatherMat = createBotwToonMaterial({
-      color: '#D8C2B0',
-      map: leatherTex,
-      rimColor: '#F6D3A8',
+      rimColor: '#B8CAD8',
       rimStrength: 0.26,
+      side: THREE.DoubleSide,
+      vertexColors: true,
+    });
+    const leatherMat = createBotwToonMaterial({
+      color: '#E0C6B2',
+      map: leatherTex,
+      rimColor: '#F5D2A6',
+      rimStrength: 0.26,
+      shadowTint: '#4D2B19',
+      shadowTintStrength: 0.30,
+      vertexColors: true,
+    });
+    const embossedLeatherMat = createBotwToonMaterial({
+      color: '#E6D6C8',
+      map: embossedLeatherTex,
+      rimColor: '#EBC9A2',
+      rimStrength: 0.26,
+      shadowTint: '#3A2114',
+      shadowTintStrength: 0.34,
+      vertexColors: true,
     });
     const cuffMat = createBotwToonMaterial({
-      color: '#FFDCBA',
+      color: '#F6CCA0',
       map: leatherTex,
-      rimColor: '#FFE2BA',
+      rimColor: '#FFE4BA',
       rimStrength: 0.28,
+      shadowTint: '#7C4B24',
+      shadowTintStrength: 0.28,
+      vertexColors: true,
     });
-    const gloveMat = createBotwToonMaterial({ color: '#563623', rimColor: '#DFAF82', rimStrength: 0.2 });
+    const darkLeatherMat = createBotwToonMaterial({
+      color: '#342720',
+      rimColor: '#8B7062',
+      rimStrength: 0.16,
+      vertexColors: true,
+    });
+    const gloveMat = createBotwToonMaterial({
+      color: '#2F343A',
+      rimColor: '#8C9AA8',
+      rimStrength: 0.20,
+      vertexColors: true,
+    });
+    const metalMat = createBotwToonMaterial({
+      color: '#A8B6C2',
+      rimColor: '#EFF7FF',
+      rimStrength: 0.50,
+    });
+    const goldMat = createBotwToonMaterial({
+      color: '#DCB04B',
+      rimColor: '#FFF5B8',
+      rimStrength: 0.46,
+    });
 
     this.compassCoreMat = createBotwToonMaterial({
       color: '#5DF7E8',
@@ -460,198 +553,66 @@ export class AelionRig {
       hairDarkMat,
       tunicMat,
       tunicSolidMat,
-      undershirtMat,
+      innerSleeveMat,
+      chainmailMat,
+      whiteTrimMat,
       scarfMat,
       trousersMat,
       leatherMat,
+      embossedLeatherMat,
       cuffMat,
+      darkLeatherMat,
+      gloveMat,
     );
 
-    // Shared smooth-normal camera-distance-scaled BackSide ink outlines (batched directly into SkinnedMeshes!)
+    // Clean, thinner, unbroken camera-distance-scaled BackSide ink outlines
     const outlineDarkMat = createDistanceScaledOutlineMaterial({
-      color: '#2B211E',
-      width: 0.0052,
+      color: '#2B221F',
+      width: 0.0048,
       refDistance: 3.4,
-      minScale: 0.38,
-      maxScale: 2.35,
+      minScale: 0.36,
+      maxScale: 2.30,
       depthBias: 0.0009,
     });
     const outlineFaceMat = createDistanceScaledOutlineMaterial({
       color: '#633B28',
-      width: 0.0036,
+      width: 0.0034,
       refDistance: 3.4,
-      minScale: 0.36,
-      maxScale: 2.15,
+      minScale: 0.34,
+      maxScale: 2.10,
       depthBias: 0.0008,
     });
     const outlineHairMat = createDistanceScaledOutlineMaterial({
       color: '#5B3A18',
-      width: 0.0042,
+      width: 0.0040,
       refDistance: 3.4,
-      minScale: 0.36,
-      maxScale: 2.2,
+      minScale: 0.35,
+      maxScale: 2.18,
       depthBias: 0.0008,
     });
 
-    const addShadowMesh = (
-      parent: THREE.Object3D,
-      geo: THREE.BufferGeometry,
-      mat: THREE.Material,
-      outlineThickness = 0,
-      receiveShadow = true,
-      castShadow = true,
-      outlineMat: THREE.Material = outlineDarkMat,
-    ): THREE.Mesh => {
-      const m = new THREE.Mesh(geo, mat);
-      m.castShadow = castShadow;
-      m.receiveShadow = receiveShadow;
-      if (outlineThickness > 0) {
-        m.userData.outline = { material: outlineMat } satisfies OutlineSpec;
-      }
-      parent.add(m);
-      return m;
-    };
-
-    // ==================== PELVIS (height 0.92m) ====================
+    // ==================== 6.6-HEAD ANATOMICAL BONE HIERARCHY ====================
     const pelvis = new THREE.Group();
     pelvis.name = 'Pelvis';
     pelvis.position.set(0, 0.92, 0);
     bodyScale.add(pelvis);
 
-    const pelvisGeo = new THREE.CylinderGeometry(0.185, 0.195, 0.16, 16);
-    addShadowMesh(pelvis, pelvisGeo, trousersMat, 0.012);
-
-    // Leather Adventurer Belt + Gold Buckle
-    const beltGeo = new THREE.CylinderGeometry(0.205, 0.214, 0.088, 18);
-    const beltMesh = addShadowMesh(pelvis, beltGeo, leatherMat, 0.011);
-    beltMesh.position.y = 0.05;
-
-    const buckleGeo = new THREE.BoxGeometry(0.095, 0.078, 0.044);
-    const buckleMesh = addShadowMesh(pelvis, buckleGeo, goldMat, 0, true, false);
-    buckleMesh.position.set(0, 0.05, 0.206);
-
-    // Secondary leather pouch on right hip
-    const pouchGeo = new THREE.BoxGeometry(0.085, 0.11, 0.07);
-    const pouchMesh = addShadowMesh(pelvis, pouchGeo, leatherMat, 0, true, false);
-    pouchMesh.position.set(-0.215, -0.02, 0.04);
-    pouchMesh.rotation.z = 0.15;
-
-    // 4 Organic Curved Tunic Skirt Flaps (wider & gently wrapped so hips silhouette cleanly!)
-    const makeFlap = (
-      x: number,
-      y: number,
-      z: number,
-      width: number,
-      height: number,
-      rotY: number,
-      isFrontCream = false,
-    ): THREE.Group => {
-      const pivot = new THREE.Group();
-      pivot.position.set(x, y, z);
-      pivot.rotation.y = rotY;
-      pelvis.add(pivot);
-
-      const panelGeo = new THREE.BoxGeometry(width, height, 0.032, 4, 5, 1);
-      const pos = panelGeo.attributes.position;
-      for (let i = 0; i < pos.count; i++) {
-        const py = pos.getY(i);
-        const px = pos.getX(i);
-        const t = (height * 0.5 - py) / height;
-        pos.setX(i, px * (1 + t * 0.28));
-        pos.setZ(i, pos.getZ(i) + t * 0.052 - (px * px) * 0.85);
-      }
-      panelGeo.computeVertexNormals();
-      const mesh = addShadowMesh(pivot, panelGeo, isFrontCream ? undershirtMat : tunicMat, 0.009);
-      mesh.position.set(0, -height * 0.5, 0);
-
-      if (isFrontCream) {
-        const trimGeo = new THREE.BoxGeometry(width * 1.24, 0.032, 0.038);
-        const trim = addShadowMesh(pivot, trimGeo, goldMat, 0, true, false);
-        trim.position.set(0, -height + 0.02, 0.046);
-      }
-      return pivot;
-    };
-
-    const tunicFlapFront = makeFlap(0, 0.02, 0.175, 0.17, 0.31, 0, true);
-    const tunicFlapBack = makeFlap(0, 0.02, -0.175, 0.36, 0.35, Math.PI, false);
-    const tunicFlapL = makeFlap(0.185, 0.02, 0.01, 0.31, 0.34, Math.PI * 0.5, false);
-    const tunicFlapR = makeFlap(-0.185, 0.02, 0.01, 0.31, 0.34, -Math.PI * 0.5, false);
-
-    // Glowing Turquoise Ancient Relic Compass hanging from left hip (+X)
-    const compassPivot = new THREE.Group();
-    compassPivot.name = 'RelicCompass';
-    compassPivot.position.set(0.225, 0.03, 0.08);
-    pelvis.add(compassPivot);
-
-    const strapLoop = addShadowMesh(compassPivot, new THREE.CylinderGeometry(0.012, 0.012, 0.075, 8), leatherMat, 0, true, false);
-    strapLoop.position.y = -0.035;
-
-    const compassRing = addShadowMesh(compassPivot, new THREE.TorusGeometry(0.068, 0.016, 10, 18), goldMat, 0.007, true, false);
-    compassRing.position.set(0, -0.125, 0);
-    compassRing.rotation.y = Math.PI * 0.5;
-
-    const compassDisc = addShadowMesh(compassPivot, new THREE.OctahedronGeometry(0.056, 1), this.compassCoreMat, 0, false, false);
-    compassDisc.position.set(0, -0.125, 0);
-    compassDisc.scale.set(0.45, 1.0, 1.0);
-
-    // ==================== SPINE LOWER & UPPER (SMOOTH SCULPTED LATHE TORSO!) ====================
     const spineLower = new THREE.Group();
     spineLower.name = 'SpineLower';
     spineLower.position.set(0, 0.07, 0);
     pelvis.add(spineLower);
 
-    // Smoothly tapered waist core bridging seamlessly into upper chest
-    const waistGeo = new THREE.CylinderGeometry(0.195, 0.185, 0.21, 16);
-    waistGeo.scale(1.04, 1, 0.84);
-    const waistMesh = addShadowMesh(spineLower, waistGeo, tunicSolidMat, 0.011);
-    waistMesh.position.y = 0.105;
-
     const spineUpper = new THREE.Group();
     spineUpper.name = 'SpineUpper';
-    spineUpper.position.set(0, 0.19, 0);
+    spineUpper.position.set(0, 0.17, 0);
     spineLower.add(spineUpper);
 
-    // Sculpted organic Lathe chest (curved shoulder slope, tapered athletic ribcage — zero blocky step!)
-    const torsoPts = [
-      new THREE.Vector2(0.188, 0.0),
-      new THREE.Vector2(0.205, 0.08),
-      new THREE.Vector2(0.224, 0.18),
-      new THREE.Vector2(0.222, 0.255),
-      new THREE.Vector2(0.175, 0.295),
-      new THREE.Vector2(0.095, 0.31),
-    ];
-    const chestGeo = new THREE.LatheGeometry(torsoPts, 18);
-    chestGeo.scale(1.08, 1.0, 0.82);
-    addShadowMesh(spineUpper, chestGeo, tunicMat, 0.012);
-
-    // Cream undershirt front V-placket with subtle gold edge
-    const placketGeo = new THREE.CylinderGeometry(0.082, 0.058, 0.27, 10);
-    placketGeo.scale(1.0, 1.0, 0.34);
-    const placket = addShadowMesh(spineUpper, placketGeo, undershirtMat, 0, true, false);
-    placket.position.set(0, 0.14, 0.155);
-
-    // Diagonal leather cross-chest baldric strap
-    const baldricGeo = new THREE.BoxGeometry(0.056, 0.46, 0.03);
-    const baldricFront = addShadowMesh(spineUpper, baldricGeo, leatherMat, 0, true, false);
-    baldricFront.position.set(0.0, 0.11, 0.175);
-    baldricFront.rotation.z = -0.56;
-
-    const baldricBack = addShadowMesh(spineUpper, baldricGeo, leatherMat, 0, true, false);
-    baldricBack.position.set(0.0, 0.11, -0.175);
-    baldricBack.rotation.z = 0.56;
-
-    const clasp = addShadowMesh(spineUpper, new THREE.OctahedronGeometry(0.032, 0), goldMat, 0, true, false);
-    clasp.position.set(0.06, 0.185, 0.19);
-    clasp.scale.set(1, 1, 0.4);
-
-    // Back weapon socket (diagonal BotW sword carry)
     const weaponSocketBack = new THREE.Group();
     weaponSocketBack.name = 'WeaponSocketBack';
-    weaponSocketBack.position.set(0.02, 0.16, -0.225);
+    weaponSocketBack.position.set(0.02, 0.15, -0.145);
     weaponSocketBack.rotation.set(0.08, 0, -2.55);
     spineUpper.add(weaponSocketBack);
 
-    // ==================== NECK & SCULPTED BOTW LINK HEAD + FACE (STAGE 1) ====================
     const neck = new THREE.Group();
     neck.name = 'Neck';
     neck.position.set(0, 0.285, 0.005);
@@ -659,9 +620,64 @@ export class AelionRig {
 
     const head = new THREE.Group();
     head.name = 'Head';
-    head.position.set(0, 0.095, 0.008);
+    head.position.set(0, 0.084, 0.008);
     neck.add(head);
 
+    const makeArmBones = (side: -1 | 1) => {
+      const shoulder = new THREE.Group();
+      shoulder.name = side > 0 ? 'ShoulderL' : 'ShoulderR';
+      shoulder.position.set(side * 0.188, 0.225, 0);
+      spineUpper.add(shoulder);
+
+      const upperArm = new THREE.Group();
+      upperArm.name = side > 0 ? 'UpperArmL' : 'UpperArmR';
+      shoulder.add(upperArm);
+
+      const forearm = new THREE.Group();
+      forearm.name = side > 0 ? 'ForearmL' : 'ForearmR';
+      forearm.position.set(0, -0.265, 0);
+      upperArm.add(forearm);
+
+      const hand = new THREE.Group();
+      hand.name = side > 0 ? 'HandL' : 'HandR';
+      hand.position.set(0, -0.235, 0);
+      forearm.add(hand);
+
+      return { shoulder, upperArm, forearm, hand };
+    };
+
+    const leftArm = makeArmBones(1);
+    const rightArm = makeArmBones(-1);
+
+    const weaponSocketHand = new THREE.Group();
+    weaponSocketHand.name = 'WeaponSocketHand';
+    weaponSocketHand.position.set(0, -0.064, 0.030);
+    weaponSocketHand.rotation.set(Math.PI * 0.56, 0, 0);
+    rightArm.hand.add(weaponSocketHand);
+
+    const makeLegBones = (side: -1 | 1) => {
+      const hip = new THREE.Group();
+      hip.name = side > 0 ? 'HipL' : 'HipR';
+      hip.position.set(side * 0.092, -0.04, 0);
+      pelvis.add(hip);
+
+      const shin = new THREE.Group();
+      shin.name = side > 0 ? 'ShinL' : 'ShinR';
+      shin.position.set(0, -0.40, 0);
+      hip.add(shin);
+
+      const foot = new THREE.Group();
+      foot.name = side > 0 ? 'FootL' : 'FootR';
+      foot.position.set(0, -0.40, 0);
+      shin.add(foot);
+
+      return { hip, shin, foot };
+    };
+
+    const leftLeg = makeLegBones(1);
+    const rightLeg = makeLegBones(-1);
+
+    // ==================== STAGE 1: HEAD & EXPRESSIVE 3D FACE ====================
     const { earL, earR, faceController } = buildHeroHeadAndFace(spineUpper, neck, head, {
       skinMat,
       faceSkinMat,
@@ -677,8 +693,7 @@ export class AelionRig {
     });
     this.faceController = faceController;
 
-    // ==================== STAGE 2: VOLUMETRIC CLUMPED BOTW HAIR ====================
-    const hairTieMat = createBotwToonMaterial({ color: '#394652', rimColor: '#98B4CC', rimStrength: 0.25 });
+    // ==================== STAGE 2: VOLUMETRIC CLUMPED HAIR ====================
     const { ahoge, ponytail } = buildHeroHair(head, {
       hairMat,
       hairDarkMat,
@@ -686,229 +701,103 @@ export class AelionRig {
       outlineHairMat,
     });
 
-    // ==================== SLATE COWL SCARF & SILKY CONTINUOUS RIBBON TAILS ====================
-    const scarfCollar = new THREE.Group();
-    scarfCollar.name = 'ScarfCollar';
-    scarfCollar.position.set(0, 0.255, 0.002);
-    spineUpper.add(scarfCollar);
-
-    const collarMain = addShadowMesh(scarfCollar, new THREE.TorusGeometry(0.115, 0.032, 12, 22), scarfMat, 0.008);
-    collarMain.rotation.x = Math.PI * 0.5 + 0.14;
-    collarMain.scale.set(1.06, 1.0, 0.88);
-
-    const collarUpper = addShadowMesh(scarfCollar, new THREE.TorusGeometry(0.095, 0.022, 10, 20), scarfMat, 0, true, false);
-    collarUpper.position.set(0, 0.022, 0.008);
-    collarUpper.rotation.x = Math.PI * 0.5 - 0.08;
-    collarUpper.scale.set(1.02, 0.96, 0.84);
-
-    const knot = addShadowMesh(scarfCollar, new THREE.SphereGeometry(0.045, 10, 8), scarfMat, 0, true, false);
-    knot.position.set(-0.045, -0.005, -0.115);
-    knot.scale.set(1.15, 0.9, 0.85);
-
-    // Invisible bone chains driving two silky continuous Catmull-Rom ribbon meshes!
-    const buildScarfChain = (offsetX: number, offsetY: number, segLength: number): THREE.Group[] => {
-      const chain: THREE.Group[] = [];
-      let parent: THREE.Object3D = scarfCollar;
-      for (let i = 0; i < 6; i++) {
-        const seg = new THREE.Group();
-        if (i === 0) seg.position.set(offsetX, offsetY, -0.165);
-        else seg.position.set(0, 0, -segLength);
-        parent.add(seg);
-        chain.push(seg);
-        parent = seg;
-      }
-      return chain;
+    // ==================== STAGE 3: STYLIZED GLOVED HANDS ====================
+    const handMats = {
+      gloveMat,
+      leatherGuardMat: embossedLeatherMat,
+      skinMat,
+      outlineDarkMat,
     };
+    buildHeroHand(1, leftArm.forearm, leftArm.hand, handMats);
+    buildHeroHand(-1, rightArm.forearm, rightArm.hand, handMats);
 
-    const scarfTailA = buildScarfChain(-0.06, 0.01, 0.165);
-    const scarfTailB = buildScarfChain(-0.115, -0.025, 0.135);
+    // ==================== STAGE 4: CONTINUOUS SMOOTH-SKINNED BODY ====================
+    buildHeroBody(
+      {
+        pelvis,
+        spineLower,
+        spineUpper,
+        neck,
+        shoulderL: leftArm.shoulder,
+        upperArmL: leftArm.upperArm,
+        forearmL: leftArm.forearm,
+        handL: leftArm.hand,
+        shoulderR: rightArm.shoulder,
+        upperArmR: rightArm.upperArm,
+        forearmR: rightArm.forearm,
+        handR: rightArm.hand,
+        hipL: leftLeg.hip,
+        shinL: leftLeg.shin,
+        footL: leftLeg.foot,
+        hipR: rightLeg.hip,
+        shinR: rightLeg.shin,
+        footR: rightLeg.foot,
+      },
+      {
+        tunicMat,
+        tunicSolidMat,
+        innerSleeveMat,
+        chainmailMat,
+        trousersMat,
+        whiteTrimMat,
+        outlineDarkMat,
+      },
+    );
 
-    this.scarfRibbonA = new ContinuousScarfRibbon(scarfMat, 0.125, scarfTailA.length);
-    this.scarfRibbonB = new ContinuousScarfRibbon(scarfMat, 0.098, scarfTailB.length);
-    this.root.add(this.scarfRibbonA.mesh);
-    this.root.add(this.scarfRibbonB.mesh);
+    // ==================== STAGE 5: LAYERED CHAMPION'S LEATHERS CLOTHING ====================
+    const clothing = buildHeroClothing(
+      {
+        pelvis,
+        spineUpper,
+        shoulderL: leftArm.shoulder,
+        upperArmL: leftArm.upperArm,
+        forearmL: leftArm.forearm,
+        forearmR: rightArm.forearm,
+        shinL: leftLeg.shin,
+        footL: leftLeg.foot,
+        shinR: rightLeg.shin,
+        footR: rightLeg.foot,
+      },
+      {
+        tunicMat,
+        chainmailMat,
+        scarfMat,
+        leatherMat,
+        embossedLeatherMat,
+        cuffMat,
+        darkLeatherMat,
+        metalMat,
+        goldMat,
+        compassCoreMat: this.compassCoreMat,
+        bladeMat: this.bladeMat,
+        bladeGlowMat: this.bladeGlowMat,
+        outlineDarkMat,
+      },
+    );
 
-    // ==================== ARMS & HANDS (ROUNDED DELTOID SHOULDERS!) ====================
-    const buildArm = (side: -1 | 1) => {
-      const shoulder = new THREE.Group();
-      shoulder.name = side > 0 ? 'ShoulderL' : 'ShoulderR';
-      shoulder.position.set(side * 0.242, 0.23, 0.0);
-      spineUpper.add(shoulder);
-
-      const upperArm = new THREE.Group();
-      upperArm.name = side > 0 ? 'UpperArmL' : 'UpperArmR';
-      shoulder.add(upperArm);
-
-      // Rounded organic shoulder deltoid cap (eliminates flat blocky cylinder top!)
-      const deltoid = addShadowMesh(upperArm, new THREE.SphereGeometry(0.086, 14, 12), tunicSolidMat, 0.010);
-      deltoid.position.set(0, -0.01, 0);
-      deltoid.scale.set(0.96, 1.05, 0.94);
-
-      // Cerulean short tunic sleeve with gold cuff band
-      const sleeveGeo = new THREE.CylinderGeometry(0.080, 0.086, 0.165, 14);
-      const sleeveMesh = addShadowMesh(upperArm, sleeveGeo, tunicSolidMat, 0.010);
-      sleeveMesh.position.y = -0.095;
-
-      const sleeveTrim = addShadowMesh(upperArm, new THREE.CylinderGeometry(0.088, 0.089, 0.026, 14), goldMat, 0, true, false);
-      sleeveTrim.position.y = -0.175;
-
-      // Cream linen inner sleeve
-      const linenUpper = addShadowMesh(upperArm, new THREE.CylinderGeometry(0.064, 0.060, 0.135, 12), undershirtMat, 0, true, false);
-      linenUpper.position.y = -0.225;
-
-      // Elbow / Forearm pivot
-      const forearm = new THREE.Group();
-      forearm.name = side > 0 ? 'ForearmL' : 'ForearmR';
-      forearm.position.set(0, -0.285, 0);
-      upperArm.add(forearm);
-
-      // Soft rounded elbow joint bridge
-      addShadowMesh(forearm, new THREE.SphereGeometry(0.062, 10, 10), undershirtMat, 0, true, false);
-
-      // Sculpted leather archer bracer
-      const bracerGeo = new THREE.CylinderGeometry(0.065, 0.052, 0.22, 14);
-      const bracer = addShadowMesh(forearm, bracerGeo, leatherMat, 0.009);
-      bracer.position.y = -0.115;
-
-      const bracerBand = addShadowMesh(forearm, new THREE.CylinderGeometry(0.067, 0.066, 0.022, 14), goldMat, 0, true, false);
-      bracerBand.position.y = -0.03;
-
-      // Wrist / Hand
-      const hand = new THREE.Group();
-      hand.name = side > 0 ? 'HandL' : 'HandR';
-      hand.position.set(0, -0.24, 0);
-      forearm.add(hand);
-
-      const palm = addShadowMesh(hand, new THREE.BoxGeometry(0.062, 0.08, 0.072), gloveMat, 0.008, true, false);
-      palm.position.set(0, -0.038, 0.006);
-
-      const fingers = addShadowMesh(hand, new THREE.BoxGeometry(0.056, 0.044, 0.056), skinMat, 0, true, false);
-      fingers.position.set(0, -0.088, 0.014);
-
-      const thumb = addShadowMesh(hand, new THREE.BoxGeometry(0.028, 0.048, 0.03), gloveMat, 0, true, false);
-      thumb.position.set(-side * 0.036, -0.042, 0.032);
-      thumb.rotation.z = side * 0.45;
-
-      return { shoulder, upperArm, forearm, hand };
-    };
-
-    const leftArm = buildArm(1);
-    const rightArm = buildArm(-1);
-
-    // Right hand weapon socket — ergonomic natural blade grip angle!
-    const weaponSocketHand = new THREE.Group();
-    weaponSocketHand.name = 'WeaponSocketHand';
-    weaponSocketHand.position.set(0, -0.072, 0.035);
-    weaponSocketHand.rotation.set(Math.PI * 0.56, 0, 0);
-    rightArm.hand.add(weaponSocketHand);
-
-    // ==================== RUNIC WIND-BLADE ====================
-    const swordGroup = new THREE.Group();
-    swordGroup.name = 'RunicWindBlade';
-
-    const hilt = addShadowMesh(swordGroup, new THREE.CylinderGeometry(0.024, 0.022, 0.24, 10), leatherMat, 0, true, false);
-    hilt.position.y = -0.02;
-
-    const pommel = addShadowMesh(swordGroup, new THREE.OctahedronGeometry(0.042, 0), this.compassCoreMat, 0, false, false);
-    pommel.position.y = -0.155;
-    pommel.scale.set(0.85, 1.2, 0.85);
-
-    const guardCenter = addShadowMesh(swordGroup, new THREE.BoxGeometry(0.24, 0.052, 0.055), goldMat, 0.007, true, false);
-    guardCenter.position.y = 0.115;
-    const guardWingL = addShadowMesh(swordGroup, new THREE.ConeGeometry(0.036, 0.13, 6), goldMat, 0, true, false);
-    guardWingL.position.set(0.145, 0.14, 0);
-    guardWingL.rotation.z = -1.2;
-    const guardWingR = addShadowMesh(swordGroup, new THREE.ConeGeometry(0.036, 0.13, 6), goldMat, 0, true, false);
-    guardWingR.position.set(-0.145, 0.14, 0);
-    guardWingR.rotation.z = 1.2;
-
-    const guardGem = addShadowMesh(swordGroup, new THREE.OctahedronGeometry(0.038, 0), this.compassCoreMat, 0, false, false);
-    guardGem.position.set(0, 0.125, 0);
-    guardGem.scale.set(0.85, 1.15, 0.85);
-
-    const bladeLen = 0.96;
-    const bladeGeo = new THREE.BoxGeometry(0.095, bladeLen, 0.026, 2, 8, 1);
-    const bPos = bladeGeo.attributes.position;
-    for (let i = 0; i < bPos.count; i++) {
-      const y = bPos.getY(i);
-      const t = (y + bladeLen * 0.5) / bladeLen;
-      let x = bPos.getX(i);
-      let z = bPos.getZ(i);
-      const widthScale = t > 0.78 ? Math.max(0.04, 1 - ((t - 0.78) / 0.22) * 0.96) : 1 - t * 0.16;
-      const edgeFactor = Math.abs(x) > 0.01 ? 0.22 : 1.0;
-      x *= widthScale;
-      z *= edgeFactor * (1 - t * 0.35);
-      bPos.setXYZ(i, x, y, z);
-    }
-    bladeGeo.computeVertexNormals();
-    const bladeMesh = addShadowMesh(swordGroup, bladeGeo, this.bladeMat, 0.007);
-    bladeMesh.position.y = 0.14 + bladeLen * 0.5;
-
-    const auraGeo = new THREE.PlaneGeometry(0.22, bladeLen * 1.04);
-    const auraMesh = new THREE.Mesh(auraGeo, this.bladeGlowMat);
-    auraMesh.position.y = 0.14 + bladeLen * 0.52;
-    swordGroup.add(auraMesh);
-
-    const swordBaseMarker = new THREE.Object3D();
-    swordBaseMarker.position.set(0, 0.24, 0);
-    swordGroup.add(swordBaseMarker);
-
-    const swordTipMarker = new THREE.Object3D();
-    swordTipMarker.position.set(0, 0.14 + bladeLen, 0);
-    swordGroup.add(swordTipMarker);
+    const {
+      scarfCollar,
+      scarfTailA,
+      scarfTailB,
+      tunicFlapFront,
+      tunicFlapBack,
+      tunicFlapL,
+      tunicFlapR,
+      compassPivot,
+      swordGroup,
+      swordBaseMarker,
+      swordTipMarker,
+    } = clothing;
 
     weaponSocketHand.add(swordGroup);
 
-    // ==================== LEGS & CUFFED ADVENTURER BOOTS ====================
-    const buildLeg = (side: -1 | 1) => {
-      const hip = new THREE.Group();
-      hip.name = side > 0 ? 'HipL' : 'HipR';
-      hip.position.set(side * 0.115, -0.04, 0);
-      pelvis.add(hip);
+    this.scarfRibbonA = new ContinuousScarfRibbon(scarfMat, 0.082, scarfTailA.length);
+    this.scarfRibbonB = new ContinuousScarfRibbon(scarfMat, 0.062, scarfTailB.length);
+    this.root.add(this.scarfRibbonA.mesh);
+    this.root.add(this.scarfRibbonB.mesh);
 
-      const thighGeo = new THREE.CylinderGeometry(0.092, 0.072, 0.42, 14);
-      const thigh = addShadowMesh(hip, thighGeo, trousersMat, 0.010);
-      thigh.position.y = -0.21;
-
-      const shin = new THREE.Group();
-      shin.name = side > 0 ? 'ShinL' : 'ShinR';
-      shin.position.set(0, -0.41, 0);
-      hip.add(shin);
-
-      // Rounded knee cap bridge
-      addShadowMesh(shin, new THREE.SphereGeometry(0.074, 10, 10), trousersMat, 0, true, false);
-
-      const cuffGeo = new THREE.CylinderGeometry(0.088, 0.076, 0.12, 14);
-      const cuff = addShadowMesh(shin, cuffGeo, cuffMat, 0.009, true, false);
-      cuff.position.y = -0.09;
-
-      const shaftGeo = new THREE.CylinderGeometry(0.068, 0.060, 0.25, 14);
-      const shaft = addShadowMesh(shin, shaftGeo, leatherMat, 0.009);
-      shaft.position.y = -0.255;
-
-      const foot = new THREE.Group();
-      foot.name = side > 0 ? 'FootL' : 'FootR';
-      foot.position.set(0, -0.39, 0);
-      shin.add(foot);
-
-      const bootBody = addShadowMesh(foot, new THREE.BoxGeometry(0.115, 0.078, 0.215), leatherMat, 0.008);
-      bootBody.position.set(0, -0.036, 0.048);
-
-      const toeCap = addShadowMesh(foot, new THREE.SphereGeometry(0.058, 12, 10), leatherMat, 0, true, false);
-      toeCap.position.set(0, -0.042, 0.145);
-      toeCap.scale.set(0.98, 0.66, 1.15);
-
-      const sole = addShadowMesh(foot, new THREE.BoxGeometry(0.122, 0.024, 0.245), gloveMat, 0, true, false);
-      sole.position.set(0, -0.068, 0.062);
-
-      return { hip, shin, foot };
-    };
-
-    const leftLeg = buildLeg(1);
-    const rightLeg = buildLeg(-1);
-
-    // Merge static meshes on swordGroup (kept un-skinned so setSwordDrawn can reparent it)
-    // and attach smooth-normal distance-scaled outline to outlined sword parts.
+    // ==================== BATCHED SMOOTH-SKINNED MESH & DISTANCE-SCALED OUTLINES ====================
+    // Attach smooth-normal distance-scaled outlines to un-skinned swordGroup & merge its static parts.
     swordGroup.updateMatrixWorld(true);
     const swordOutlines: THREE.Mesh[] = [];
     swordGroup.traverse((node) => {
@@ -928,11 +817,9 @@ export class AelionRig {
     for (const h of swordOutlines) swordGroup.add(h);
     mergeBoneStaticMeshes(swordGroup);
 
-    // Batch all articulated body meshes across bones into smooth/rigid SkinnedMeshes
-    // (grouped by material & shadow flags) AND emit smooth-normal distance-scaled outlines
-    // sharing the EXACT same skeleton & skin weights (zero broken corners, zero joint gaps!).
-    // Dynamic face sub-parts (userData.noSkinBatch) stay live on `head`, swordGroup stays un-skinned,
-    // and scarfRibbonA/B stay live Catmull-Rom meshes on root.
+    // Bake all articulated body meshes under bodyScale into batched SkinnedMeshes sharing ONE Skeleton,
+    // preserving smooth multi-bone skin weights across every joint AND generating matching skinned
+    // smooth-normal distance-scaled outlines!
     this.root.updateMatrixWorld(true);
     const bodyMeshes: THREE.Mesh[] = [];
     const shouldSkipBatch = (obj: THREE.Object3D): boolean => {
@@ -1007,7 +894,6 @@ export class AelionRig {
       const hasVCol = Boolean((mat as THREE.MeshToonMaterial).vertexColors);
       const customRefs = mesh.geometry.userData?.skinBoneRefs as THREE.Object3D[] | undefined;
 
-      // Bake world transform + smooth/rigid skin attributes cleanly
       const geo = normalizeForMerge(mesh.geometry, hasMap, hasVCol, Boolean(customRefs));
       geo.applyMatrix4(mesh.matrixWorld);
       const vCount = geo.attributes.position.count;
@@ -1038,7 +924,6 @@ export class AelionRig {
 
       pushToBucket(mat, mesh.castShadow, mesh.receiveShadow, mesh.renderOrder, geo);
 
-      // Emit matching smooth-normal distance-scaled outline sharing the EXACT same skin weights!
       const outlineSpec = mesh.userData?.outline as OutlineSpec | undefined;
       if (outlineSpec) {
         const hullGeo = computeSmoothOutlineNormals(geo);
@@ -1053,7 +938,6 @@ export class AelionRig {
       const skeleton = new THREE.Skeleton(skinBones);
       this.bodySkeleton = skeleton;
       for (const bucket of skinBuckets.values()) {
-        // Ensure all parts in the bucket share identical attribute sets before mergeGeometries
         const normalizedParts = bucket.parts.map((p) => {
           const n = normalizeForMerge(p, bucket.includeUv, bucket.includeColor, true);
           p.dispose();
@@ -1124,7 +1008,7 @@ export class AelionRig {
     this.faceController.update(expression, blinkAmount, gazeX, gazeY);
   }
 
-  /** Updates both continuous Catmull-Rom cloth scarf ribbons from current bone transforms! */
+  /** Updates both continuous Catmull-Rom cloth scarf ribbons from current bone transforms. */
   updateScarfRibbons(): void {
     this.root.updateMatrixWorld(true);
     this.invRootMatrix.copy(this.root.matrixWorld).invert();

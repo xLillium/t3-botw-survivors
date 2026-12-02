@@ -213,7 +213,7 @@ function makeSkirt(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMes
         const folds = (0.0048 * Math.cos(a * 13 + v * 0.7) + 0.0022 * Math.sin(a * 8 - v))
           * (0.22 + 0.78 * v * v);
         const offset = depth + folds - (mail ? 0.011 : 0);
-        const rx = 0.149 + 0.066 * v, rz = 0.113 + 0.056 * v;
+        const rx = 0.151 + 0.068 * v, rz = 0.118 + 0.068 * v;
         p.set(Math.sin(a) * ((side ? rz : rx) + offset),
           -height * v - (1 - across * across) * 0.01 * v - (mail ? 0.026 * down : 0),
           Math.cos(a) * ((side ? rx : rz) + offset) - radius);
@@ -343,15 +343,15 @@ function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddM
   }
   for (const lower of [true, false]) {
     const sections: Section[] = lower ?
-      [[-0.085, 0.073, 0.069], [-0.081, 0.079, 0.076], [-0.070, 0.08, 0.077],
-        [-0.047, 0.074, 0.07], [-0.019, 0.061, 0.057]] :
-      [[-0.052, 0.077, 0.078], [-0.046, 0.085, 0.084], [-0.036, 0.086, 0.085],
-        [0.002, 0.081, 0.08], [0.033, 0.065, 0.067], [0.059, 0.044, 0.047],
-        [0.070, 0.022, 0.024], [0.073, 0.009, 0.01]];
+      [[-0.085, 0.080, 0.076], [-0.081, 0.086, 0.083], [-0.070, 0.087, 0.084],
+        [-0.047, 0.081, 0.077], [-0.019, 0.068, 0.064]] :
+      [[-0.052, 0.084, 0.085], [-0.046, 0.092, 0.091], [-0.036, 0.093, 0.092],
+        [0.002, 0.088, 0.087], [0.033, 0.072, 0.074], [0.059, 0.050, 0.053],
+        [0.072, 0.025, 0.027], [0.076, 0.010, 0.011]];
     const geo = loft(sections, 18, (p, a, row) => {
       const skirt = 1 - row / (sections.length - 1);
       p.y -= (0.023 * Math.sin(a) + 0.008 * Math.cos(2 * a)) * skirt;
-      p.x += 0.009;
+      p.x += 0.012;
     });
     const uv = geo.getAttribute('uv');
     for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) + 0.38);
@@ -359,7 +359,7 @@ function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddM
   }
   for (const sign of [-1, 1]) {
     const rivet = add(b.upperArmL, 'Pauldron rivet', new THREE.SphereGeometry(1, 8, 5), m.metalMat);
-    rivet.position.set(0.056, -0.05, sign * 0.071);
+    rivet.position.set(0.062, -0.05, sign * 0.077);
     rivet.scale.set(0.006, 0.006, 0.003);
   }
 }
@@ -430,16 +430,16 @@ function makeWaist(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddMes
 }
 
 function makeBracer(arm: THREE.Group, side: number, m: HeroClothingMaterials, add: AddMesh) {
-  const shell = loft([[-0.225, 0.041, 0.038], [-0.219, 0.044, 0.041],
-    [-0.200, 0.042, 0.04], [-0.137, 0.047, 0.047], [-0.075, 0.054, 0.051],
-    [-0.048, 0.055, 0.052], [-0.041, 0.058, 0.054], [-0.033, 0.057, 0.053],
-    [-0.030, 0.054, 0.05]], 16, (p, a, row) => {
+  const shell = loft([[-0.225, 0.045, 0.042], [-0.219, 0.049, 0.046],
+    [-0.200, 0.048, 0.046], [-0.137, 0.053, 0.053], [-0.075, 0.059, 0.056],
+    [-0.048, 0.060, 0.057], [-0.041, 0.063, 0.059], [-0.033, 0.062, 0.058],
+    [-0.030, 0.058, 0.054]], 16, (p, a, row) => {
     p.y += 0.008 * side * Math.sin(a) * (row / 8 - 0.5);
   });
   const uv = shell.getAttribute('uv');
   for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) + 0.5 - side * 0.095);
   add(arm, 'Tooled vambrace', shell, m.embossedLeatherMat, true);
-  for (const [y, rx, rz] of [[-0.186, 0.046, 0.044], [-0.083, 0.055, 0.053]]) {
+  for (const [y, rx, rz] of [[-0.186, 0.051, 0.049], [-0.083, 0.060, 0.058]]) {
     add(arm, 'Bracer wrap', band(rx, rz, y, 0.014), m.darkLeatherMat);
     const buckle = add(arm, 'Bracer buckle', frame(0.016, 0.014, 0.0022), m.goldMat);
     buckle.position.set(side * rx * 0.9, y, rz * 0.45);

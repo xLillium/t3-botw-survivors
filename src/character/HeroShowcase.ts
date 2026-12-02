@@ -37,10 +37,10 @@ interface CameraLook {
  * Narrow FOV on close-ups keeps the face free of wide-angle distortion.
  */
 export const HERO_CAMERA_PRESETS: Record<HeroCameraPreset, CameraLook & { label: string }> = {
-  face: { label: 'Face Close-Up', yaw: -0.32, elev: 1.60, dist: 0.88, targetX: 0, targetY: 1.59, fov: 28 },
-  face_front: { label: 'Front', yaw: 0.0, elev: 1.60, dist: 0.88, targetX: 0, targetY: 1.59, fov: 28 },
-  face_side: { label: 'Side', yaw: Math.PI * 0.5, elev: 1.60, dist: 0.94, targetX: 0, targetY: 1.59, fov: 28 },
-  bust: { label: '3/4 Bust', yaw: -0.34, elev: 1.42, dist: 1.62, targetX: 0, targetY: 1.38, fov: 32 },
+  face: { label: 'Face Close-Up', yaw: -0.32, elev: 1.59, dist: 0.88, targetX: 0, targetY: 1.58, fov: 28 },
+  face_front: { label: 'Front', yaw: 0.0, elev: 1.59, dist: 0.88, targetX: 0, targetY: 1.58, fov: 28 },
+  face_side: { label: 'Side', yaw: Math.PI * 0.5, elev: 1.59, dist: 0.94, targetX: 0, targetY: 1.58, fov: 28 },
+  bust: { label: '3/4 Bust', yaw: -0.34, elev: 1.40, dist: 1.62, targetX: 0, targetY: 1.36, fov: 32 },
   full: { label: 'Full Body', yaw: 0.28, elev: 1.08, dist: 3.35, targetX: 0, targetY: 0.90, fov: 34 },
   back: { label: 'Back', yaw: Math.PI - 0.22, elev: 1.12, dist: 3.35, targetX: 0, targetY: 0.92, fov: 34 },
   orbit: { label: 'Auto Orbit', yaw: 0.45, elev: 1.24, dist: 3.65, targetX: 0, targetY: 0.94, fov: 36 },

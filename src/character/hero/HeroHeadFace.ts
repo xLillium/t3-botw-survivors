@@ -609,7 +609,7 @@ function createMouthGroup(
   wince: THREE.Object3D;
 } {
   const root = new THREE.Group();
-  root.position.set(0, -0.002, 0.0825);
+  root.position.set(0, -0.002, 0.0806);
   tagDynamicUnbatched(root);
 
   // 1. Neutral / Determined: crisp subtle closed-lip contour matching Link screenshots

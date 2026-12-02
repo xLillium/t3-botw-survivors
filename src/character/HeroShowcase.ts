@@ -171,6 +171,7 @@ export class HeroShowcase {
       attackKind: 'slash_left',
       forcedClip: this.currentClip,
       forcedClipTime: this.clipTime,
+      portraitPose: this.activePreset === 'bust' ? 1 : 0,
     });
 
     this.easeCamera(dt);
@@ -231,6 +232,8 @@ export class HeroShowcase {
     };
     if (instant) {
       this.snapLook(target);
+      // Deterministic captures: the per-preset stance lands fully on the next step.
+      this.animator.snapPose();
     } else {
       // Take the shortest way round so the camera never spins a full turn between presets.
       target.yaw = this.look.yaw + wrapPi(target.yaw - this.look.yaw);
@@ -336,7 +339,8 @@ export class HeroShowcase {
     // Backlit atmospheric Hyrule studio (ref 10-combat-bow): blue-gold sky dome with layered hazy
     // peaks, god rays, bokeh embers, a mossy Sheikah plinth and a grassy meadow. Showcase only.
     this.scene.background = new THREE.Color('#C9D6CF');
-    this.scene.fog = new THREE.Fog(STUDIO_MIST, 12, 34);
+    // Fully fogged before the meadow's far edge so it melts into the hazy horizon hills.
+    this.scene.fog = new THREE.Fog(STUDIO_MIST, 11, 29);
     this.stage = new HeroStudioStage();
     this.scene.add(this.stage.group);
 
@@ -348,8 +352,10 @@ export class HeroShowcase {
     const hemi = new THREE.HemisphereLight('#CFE4F4', '#8C9A55', 0.62);
     this.scene.add(hemi);
 
+    // Side key: with the face's two-tone ramp the cel terminator lands as one clean warm shadow
+    // plane on the far cheek.
     const sun = new THREE.DirectionalLight('#FFE4B0', 2.45);
-    sun.position.set(-6.0, 4.8, 2.6);
+    sun.position.set(-5.8, 4.8, 3.0);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 1;
@@ -364,7 +370,7 @@ export class HeroShowcase {
     this.studioSun = sun;
     this.scene.add(sun);
 
-    const backRim = new THREE.DirectionalLight('#FFC46A', 2.6);
+    const backRim = new THREE.DirectionalLight('#FFBE5E', 3.4);
     backRim.position.copy(STUDIO_SUN_DIR).multiplyScalar(8).add(new THREE.Vector3(-2.4, 1.2, 0));
     this.scene.add(backRim);
     const skyFill = new THREE.DirectionalLight('#9CC8F2', 0.5);

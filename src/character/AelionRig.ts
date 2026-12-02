@@ -22,6 +22,7 @@ import { buildHeroClothing } from './hero/HeroClothing';
 import { buildHeroHair } from './hero/HeroHair';
 import { buildHeroHand } from './hero/HeroHands';
 import { buildHeroHeadAndFace, type HeroFaceController } from './hero/HeroHeadFace';
+import { applyHairClumpHighlights } from './hero/HeroHairShading';
 import { type OutlineSpec } from './hero/HeroSculptUtils';
 
 function normalizeForMerge(
@@ -423,8 +424,8 @@ export class AelionRig {
     // ==================== SHARED BOTW CEL-SHADED MATERIAL KIT ====================
     const skinMat = createBotwToonMaterial({
       color: '#EDB380',
-      rimColor: '#FFEFC2',
-      rimStrength: 0.38,
+      rimColor: '#FFE2A4',
+      rimStrength: 0.46,
       rimPower: 2.2,
       shadowTint: '#C86432',
       shadowTintStrength: 0.68,
@@ -433,26 +434,43 @@ export class AelionRig {
     });
     // Crisp 3-band cel face (BotW): clean lit plane, warm ochre-red shadow band, golden rim.
     const faceSkinMat = createBotwToonMaterial({
-      color: '#F2BA88',
-      rimColor: '#FFE7B0',
-      rimStrength: 0.42,
-      rimPower: 2.1,
-      shadowTint: '#C2582C',
-      shadowTintStrength: 0.74,
+      color: '#F4BE8C',
+      rimColor: '#FFDDA0',
+      rimStrength: 0.46,
+      rimPower: 2.3,
+      shadowTint: '#C8643A',
+      shadowTintStrength: 0.7,
       vertexColors: true,
       soft: false,
     });
+    // Two-tone anime-cel face ramp: one crisp terminator (lit plane / warm shadow plane) instead
+    // of the body's three bands, so the face never breaks into muddy mid-tone patches.
+    const faceRampValues = [52, 52, 52, 52, 52, 52, 238, 238, 238, 238, 238, 238];
+    const faceRamp = new THREE.DataTexture(
+      new Uint8Array(faceRampValues.flatMap((v) => [v, v, v, 255])),
+      faceRampValues.length,
+      1,
+      THREE.RGBAFormat,
+    );
+    faceRamp.minFilter = THREE.LinearFilter;
+    faceRamp.magFilter = THREE.LinearFilter;
+    faceRamp.generateMipmaps = false;
+    faceRamp.needsUpdate = true;
+    this.ownedTextures.push(faceRamp);
+    faceSkinMat.gradientMap = faceRamp;
+
     // Dedicated un-skinned eyelid skin material (vertexColors: false prevents black lids & avoids program flips!)
     const eyelidSkinMat = createBotwToonMaterial({
-      color: '#F2BA88',
-      rimColor: '#FFE7B0',
-      rimStrength: 0.42,
-      rimPower: 2.1,
-      shadowTint: '#C2582C',
-      shadowTintStrength: 0.74,
+      color: '#F4BE8C',
+      rimColor: '#FFDDA0',
+      rimStrength: 0.46,
+      rimPower: 2.3,
+      shadowTint: '#C8643A',
+      shadowTintStrength: 0.7,
       vertexColors: false,
       soft: false,
     });
+    eyelidSkinMat.gradientMap = faceRamp;
     const irisMat = createBotwToonMaterial({
       color: '#FFFFFF',
       map: irisTex,
@@ -463,15 +481,16 @@ export class AelionRig {
       soft: true,
     });
     const scleraMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.08, soft: true });
-    const lashMat = createBotwToonMaterial({ color: '#291912', rimStrength: 0.05 });
+    // Warm chestnut-umber ink (painterly, never vector-black).
+    const lashMat = createBotwToonMaterial({ color: '#3D2416', rimStrength: 0.05 });
     const browMat = createBotwToonMaterial({
-      color: '#B7843A',
+      color: '#A8732E',
       rimColor: '#FFE7A0',
       rimStrength: 0.3,
       shadowTint: '#7A4A1C',
       shadowTintStrength: 0.4,
     });
-    const lipLineMat = createBotwToonMaterial({ color: '#A35A43', rimStrength: 0.05 });
+    const lipLineMat = createBotwToonMaterial({ color: '#8E4A35', rimStrength: 0.05 });
     const mouthInteriorMat = createBotwToonMaterial({ color: '#7D2C26', rimStrength: 0.0 });
     const teethMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.05 });
     const earringMat = createBotwToonMaterial({
@@ -484,24 +503,27 @@ export class AelionRig {
 
     const hairMat = createBotwToonMaterial({
       color: '#E2AE45',
-      rimColor: '#FFE49A',
-      rimStrength: 0.52,
-      shadowTint: '#8E5420',
-      shadowTintStrength: 0.56,
-      hairSpecColor: '#FFF6D2',
-      hairSpecStrength: 0.88,
+      rimColor: '#FFDA86',
+      rimStrength: 0.6,
+      shadowTint: '#8A4E1A',
+      shadowTintStrength: 0.6,
+      hairSpecColor: '#FFEDC0',
+      hairSpecStrength: 0.62,
       vertexColors: true,
     });
     const hairDarkMat = createBotwToonMaterial({
       color: '#BE8A30',
-      rimColor: '#FFE08A',
-      rimStrength: 0.42,
-      shadowTint: '#76461A',
-      shadowTintStrength: 0.56,
-      hairSpecColor: '#FFEDB4',
-      hairSpecStrength: 0.6,
+      rimColor: '#FFD67E',
+      rimStrength: 0.5,
+      shadowTint: '#704016',
+      shadowTintStrength: 0.6,
+      hairSpecColor: '#FFE6A8',
+      hairSpecStrength: 0.45,
       vertexColors: true,
     });
+    // Fine broken clump highlights + honey-ochre grooves instead of one broad white stripe.
+    applyHairClumpHighlights(hairMat, 'hairclump');
+    applyHairClumpHighlights(hairDarkMat, 'hairclump');
     const hairTieMat = createBotwToonMaterial({
       color: '#1F8C9E',
       rimColor: '#B8FBFF',
@@ -513,20 +535,20 @@ export class AelionRig {
     const tunicMat = createBotwToonMaterial({
       color: '#FFFFFF',
       map: tunicTex,
-      rimColor: '#FFE2A0',
-      rimStrength: 0.42,
+      rimColor: '#FFD88E',
+      rimStrength: 0.5,
       rimPower: 2.3,
-      shadowTint: '#0E3F72',
-      shadowTintStrength: 0.42,
+      shadowTint: '#0C3866',
+      shadowTintStrength: 0.5,
       vertexColors: true,
     });
     const tunicSolidMat = createBotwToonMaterial({
       color: '#1E8CCB',
-      rimColor: '#FFE2A0',
-      rimStrength: 0.4,
+      rimColor: '#FFD88E',
+      rimStrength: 0.48,
       rimPower: 2.3,
-      shadowTint: '#0E3F72',
-      shadowTintStrength: 0.42,
+      shadowTint: '#0C3866',
+      shadowTintStrength: 0.5,
       vertexColors: true,
     });
     const innerSleeveMat = createBotwToonMaterial({
@@ -580,19 +602,19 @@ export class AelionRig {
     const leatherMat = createBotwToonMaterial({
       color: '#E0C6B2',
       map: leatherTex,
-      rimColor: '#FFD592',
-      rimStrength: 0.36,
+      rimColor: '#F2C886',
+      rimStrength: 0.24,
       shadowTint: '#3F2214',
-      shadowTintStrength: 0.36,
+      shadowTintStrength: 0.42,
       vertexColors: true,
     });
     const embossedLeatherMat = createBotwToonMaterial({
       color: '#E6D6C8',
       map: embossedLeatherTex,
-      rimColor: '#FFD592',
-      rimStrength: 0.36,
+      rimColor: '#F2C886',
+      rimStrength: 0.26,
       shadowTint: '#3A2114',
-      shadowTintStrength: 0.34,
+      shadowTintStrength: 0.4,
       vertexColors: true,
     });
     const cuffMat = createBotwToonMaterial({
@@ -665,7 +687,7 @@ export class AelionRig {
       rimStrength: 0.55,
     });
     const swordOutlineMat = createDistanceScaledOutlineMaterial({
-      color: '#2B221F',
+      color: '#3E281B',
       width: 0.0048,
       refDistance: 3.4,
       minScale: 0.36,
@@ -721,8 +743,9 @@ export class AelionRig {
     );
 
     // Clean, thinner, unbroken camera-distance-scaled BackSide ink outlines
+    // Warm painterly chestnut-umber ink everywhere (BotW close-ups never read as vector black).
     const outlineDarkMat = createDistanceScaledOutlineMaterial({
-      color: '#2B221F',
+      color: '#472D1E',
       width: 0.0048,
       refDistance: 3.4,
       minScale: 0.36,
@@ -730,7 +753,7 @@ export class AelionRig {
       depthBias: 0.0009,
     });
     const outlineFaceMat = createDistanceScaledOutlineMaterial({
-      color: '#633B28',
+      color: '#523523',
       width: 0.0034,
       refDistance: 3.4,
       minScale: 0.34,
@@ -738,7 +761,7 @@ export class AelionRig {
       depthBias: 0.0008,
     });
     const outlineHairMat = createDistanceScaledOutlineMaterial({
-      color: '#7A5022',
+      color: '#5E3B1C',
       width: 0.0029,
       refDistance: 3.4,
       minScale: 0.35,

@@ -161,6 +161,12 @@ export class HeroStudioStage {
           col = mix(col, farCol, farM);
           col = mix(col, midCol, midM);
           col = mix(col, forestCol, forestM);
+          // Nearest layer: soft atmospheric golden-green rolling meadow hills, blurred into haze.
+          float meadowH = -0.06 + 0.03 * sFbm(vec2(az * 1.7 + 3.0, 2.0));
+          float meadowM = smoothstep(meadowH + 0.02, meadowH - 0.02, h);
+          vec3 meadowCol = mix(vec3(0.66, 0.68, 0.36), uHorizon, 0.38 + 0.4 * smoothstep(meadowH, meadowH - 0.05, h));
+          meadowCol = mix(meadowCol, uSunTint, backlit * 0.25);
+          col = mix(col, meadowCol, meadowM);
           // Sunlit rim along each ridge line.
           float ridgeRim = smoothstep(0.008, 0.0, abs(h - farH)) * backlit;
           col += uSunTint * ridgeRim * 0.25;
@@ -180,7 +186,9 @@ export class HeroStudioStage {
           col += uSunTint * rays * pow(sunDot, 5.0) * 0.34;
           col += uSunTint * (pow(sunDot, 900.0) * 2.2 + pow(sunDot, 60.0) * 0.55 + pow(sunDot, 9.0) * 0.18);
 
-          gl_FragColor = vec4(col * 0.8, 1.0);
+          // Below the horizon, fade into the exact fog colour so the meadow edge never shows a seam.
+          col = mix(col * 0.8, uHorizon, smoothstep(-0.03, -0.11, h));
+          gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -444,7 +452,7 @@ export class HeroStudioStage {
     };
     grassMat.customProgramCacheKey = () => 'hero_studio_grass_v1';
 
-    const count = 210;
+    const count = 340;
     const grass = new THREE.InstancedMesh(tuft, grassMat, count);
     grass.name = 'StudioGrassTufts';
     const m = new THREE.Matrix4();
@@ -453,9 +461,10 @@ export class HeroStudioStage {
     const p = new THREE.Vector3();
     const up = new THREE.Vector3(0, 1, 0);
     for (let i = 0; i < count; i++) {
-      const ringBand = i < 120;
+      // Dense lush ring hugging the plinth, then a scattered meadow beyond it.
+      const ringBand = i < 220;
       const a = random() * Math.PI * 2;
-      const r = ringBand ? 2.05 + Math.pow(random(), 1.6) * 0.75 : 2.6 + Math.pow(random(), 0.8) * 6.5;
+      const r = ringBand ? 2.02 + Math.pow(random(), 1.8) * 0.85 : 2.6 + Math.pow(random(), 0.8) * 6.5;
       p.set(Math.cos(a) * r, -0.3, Math.sin(a) * r);
       q.setFromAxisAngle(up, random() * Math.PI * 2);
       const sc = (ringBand ? 0.85 : 0.7) + random() * 0.75;
@@ -479,6 +488,15 @@ export class HeroStudioStage {
       [1.36, 0.0, -0.92, 1.45],
       [2.3, -0.3, 0.85, 1.6],
       [-2.4, -0.3, -0.6, 1.4],
+      // Foreground clusters nestled in the grass ring around the plinth.
+      [2.18, -0.3, 0.42, 1.2],
+      [2.26, -0.3, 1.18, 1.0],
+      [-2.2, -0.3, 0.55, 1.3],
+      [-2.12, -0.3, 1.05, 1.05],
+      [0.62, -0.3, 2.16, 1.15],
+      [-0.48, -0.3, 2.2, 1.0],
+      [1.62, -0.3, 1.6, 1.1],
+      [-1.7, -0.3, 1.45, 1.2],
     ];
     for (const [bx, by, bz, sc] of blossoms) {
       const stemH = 0.2 * sc;
@@ -703,20 +721,19 @@ export class HeroStudioStage {
         varying float vSoft;
         void main() {
           vec2 c = gl_PointCoord * 2.0 - 1.0;
-          float r = length(c);
-          if (r > 1.0) discard;
-          // Small embers: white-hot core in an orange halo. Big out-of-focus discs: a flat
-          // glowing body with a faint brighter rim. Painted "over" the haze so the hue survives
-          // against the bright sky, plus a touch of additive glow in the core.
-          vec3 amber = vec3(1.0, 0.5, 0.16);
+          float r2 = dot(c, c);
+          if (r2 > 1.0) discard;
+          // Soft radial Gaussian embers: a hot white-gold core melting into a warm amber halo,
+          // with no hard outer edge at any size (the halo reaches ~0 well before the sprite rim).
+          vec3 amber = vec3(1.0, 0.52, 0.17);
           vec3 gold = vec3(1.0, 0.8, 0.46);
-          vec3 halo = mix(amber, gold, vTint * mix(1.0, 0.5, vSoft));
-          float core = pow(max(0.0, 1.0 - r * 1.9), 2.0);
-          float emberA = pow(1.0 - r, 1.6);
-          float discA = smoothstep(1.0, 0.8, r) * (0.5 + 0.25 * smoothstep(0.55, 0.92, r));
-          float a = mix(emberA, discA * 0.75, vSoft) * vAlpha;
-          vec3 col = mix(halo, vec3(1.0, 0.97, 0.86), core * (1.0 - vSoft));
-          gl_FragColor = vec4(col * (1.0 + core * 0.6), clamp(a, 0.0, 1.0));
+          vec3 halo = mix(amber, gold, vTint * mix(1.0, 0.55, vSoft));
+          float edge = 1.0 - smoothstep(0.55, 1.0, r2);
+          float haloA = exp(-r2 * mix(4.2, 3.0, vSoft)) * edge;
+          float core = exp(-r2 * mix(26.0, 14.0, vSoft));
+          float a = (haloA * mix(1.0, 0.85, vSoft) + core * 0.45) * vAlpha;
+          vec3 col = mix(halo, vec3(1.0, 0.96, 0.82), clamp(core * mix(1.0, 0.7, vSoft), 0.0, 1.0));
+          gl_FragColor = vec4(col * (1.0 + core * 0.7), clamp(a, 0.0, 1.0));
         }
       `,
     }));

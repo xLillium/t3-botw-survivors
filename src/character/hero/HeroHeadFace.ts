@@ -106,12 +106,12 @@ export class HeroFaceController {
       this.lastExpr = expression;
 
       let browY = 0.0815;
-      let browTilt = -0.11; // subtle confident heroic Link brow angle
+      let browTilt = -0.16; // confident heroic brow, angled in toward the bridge
       let browZ = 0;
 
       if (expression === 'determined') {
-        browY = 0.0795;
-        browTilt = -0.18;
+        browY = 0.0792;
+        browTilt = -0.26;
       } else if (expression === 'fierce') {
         browY = 0.0775;
         browTilt = -0.28;
@@ -150,8 +150,9 @@ export class HeroFaceController {
  *   and baked vertex-color BotW cheek blush & subtle warm crease AO.
  */
 function createSculptedHeadGeometry(): THREE.BufferGeometry {
-  const radialSegs = 48;
-  const heightSegs = 34;
+  // Dense enough that painted cel shapes (fringe shadow, nose facet) hold crisp edges in close-ups.
+  const radialSegs = 64;
+  const heightSegs = 52;
 
   // Vertical profile from under-chin jaw junction (y = -0.048) to skull crown (y = +0.190)
   const yMin = -0.048;
@@ -284,20 +285,28 @@ function createSculptedHeadGeometry(): THREE.BufferGeometry {
       // Soft rosy-peach BotW cheek blush (matches ref shot 2 & face sheet!)
       const bL = Math.exp(-Math.pow((x - 0.044) / 0.022, 2) - Math.pow((y - 0.034) / 0.015, 2));
       const bR = Math.exp(-Math.pow((x + 0.044) / 0.022, 2) - Math.pow((y - 0.034) / 0.015, 2));
-      const blush = Math.min(1, bL + bR);
-      out.r = THREE.MathUtils.lerp(out.r, 1.0, blush * 0.28);
-      out.g = THREE.MathUtils.lerp(out.g, 0.80, blush * 0.34);
-      out.b = THREE.MathUtils.lerp(out.b, 0.72, blush * 0.38);
+      // Kept light and clean: a painted flush, never a muddy smudge across the cheek plane.
+      const blush = smoothstep(0.35, 0.85, Math.min(1, bL + bR));
+      out.r = THREE.MathUtils.lerp(out.r, 1.0, blush * 0.16);
+      out.g = THREE.MathUtils.lerp(out.g, 0.86, blush * 0.2);
+      out.b = THREE.MathUtils.lerp(out.b, 0.8, blush * 0.22);
 
       // Delicate warm blush tint on nose tip & bridge
       const noseBlush = Math.exp(-Math.pow(x / 0.012, 2) - Math.pow((y - 0.031) / 0.011, 2));
       out.g = THREE.MathUtils.lerp(out.g, 0.88, noseBlush * 0.25);
       out.b = THREE.MathUtils.lerp(out.b, 0.80, noseBlush * 0.28);
 
-      // Sunlit nose-bridge sheen and a small bright tip highlight.
-      const bridge = Math.exp(-Math.pow(x / 0.004, 2) - Math.pow((y - 0.05) / 0.016, 2));
+      // Crisp anime-cel nose: a bright sunlit bridge stripe on the key side and a tiny warm
+      // shadow facet tucked along the far side of the bridge.
+      const bridgeY = smoothstep(0.03, 0.04, y) * (1 - smoothstep(0.064, 0.072, y));
+      const bridge = bridgeY * (1 - smoothstep(0.0015, 0.0042, Math.abs(x + 0.0035)));
       const tip = Math.exp(-Math.pow((x + 0.0015) / 0.0045, 2) - Math.pow((y - 0.033) / 0.004, 2));
-      out.multiplyScalar(1 + bridge * 0.05 + tip * 0.09);
+      out.multiplyScalar(1 + bridge * 0.12 + tip * 0.1);
+      const facet = smoothstep(0.034, 0.042, y) * (1 - smoothstep(0.058, 0.066, y))
+        * smoothstep(0.0035, 0.0065, x) * (1 - smoothstep(0.0105, 0.0135, x));
+      out.r *= 1 - facet * 0.1;
+      out.g *= 1 - facet * 0.22;
+      out.b *= 1 - facet * 0.28;
 
       // Subtle warm shadow inside eye sockets & nose underside
       const sL = Math.exp(-Math.pow((x - 0.036) / 0.020, 2) - Math.pow((y - 0.062) / 0.013, 2));
@@ -313,14 +322,15 @@ function createSculptedHeadGeometry(): THREE.BufferGeometry {
       out.r *= 1 + cheekLit * 0.05;
       out.g *= 1 + cheekLit * 0.025;
 
-      // Soft cast bang shadow across the forehead: deepest under the fringe, ragged where locks part,
-      // fading just above the brows.
-      const bangY = smoothstep(0.066, 0.098, y);
-      const ragged = 0.78 + 0.22 * Math.sin(x * 210 + 0.6) * Math.sin(x * 97 + 1.3);
-      const bang = bangY * Math.exp(-Math.pow(x / 0.085, 2)) * ragged;
-      out.r *= 1 - bang * 0.17;
-      out.g *= 1 - bang * 0.34;
-      out.b *= 1 - bang * 0.4;
+      // Crisp cel cast shadow of the fringe: a clean diagonal edge that drops toward the far
+      // (shadow) side, scalloped where the locks part, so it falls across that brow and lid.
+      const scallop = 0.0028 * Math.sin(x * 190 + 0.6) + 0.0016 * Math.sin(x * 470 + 2.1);
+      const bangEdge = 0.075 - x * 0.42 + scallop;
+      const bang = smoothstep(bangEdge - 0.0016, bangEdge + 0.0016, y) * (1 - smoothstep(0.07, 0.095, Math.abs(x)));
+      // Strong enough to survive the sunlit plane's exposure ceiling: a warm terracotta band.
+      out.r *= 1 - bang * 0.3;
+      out.g *= 1 - bang * 0.5;
+      out.b *= 1 - bang * 0.54;
 
       // Determined brow: a warm crease just under the brow ridge into the inner eye corners.
       const browCrease = Math.exp(-Math.pow((Math.abs(x) - 0.018) / 0.012, 2) - Math.pow((y - 0.072) / 0.006, 2));
@@ -337,7 +347,34 @@ function createSculptedHeadGeometry(): THREE.BufferGeometry {
     }
   });
 
+  applyAnimeFaceNormals(geo);
   return geo;
+}
+
+/**
+ * Anime-cel face normals: blend the sculpt's normals toward a smooth head ellipsoid so the toon
+ * terminator sweeps across the face as one clean plane (no clay lumps from sockets, cheekbones or
+ * the lip planes, and no seam down the front meridian). The nose keeps most of its own normals
+ * so it still casts a small crisp facet, and the jaw keeps a little for a clean jawline.
+ */
+function applyAnimeFaceNormals(geo: THREE.BufferGeometry): void {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const proxy = new THREE.Vector3();
+  const own = new THREE.Vector3();
+  const cx = 0, cy = 0.068, cz = -0.012;
+  const rx = 0.09, ry = 0.13, rz = 0.1;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    proxy.set((x - cx) / (rx * rx), (y - cy) / (ry * ry), (z - cz) / (rz * rz)).normalize();
+    own.fromBufferAttribute(nrm, i).normalize();
+    const nose = Math.exp(-Math.pow(x / 0.013, 2)) * smoothstep(0.018, 0.026, y) * (1 - smoothstep(0.07, 0.08, y));
+    const jaw = smoothstep(0.012, -0.03, y) * smoothstep(0.03, 0.07, Math.abs(x));
+    const w = 0.85 * (1 - nose * 0.62) * (1 - jaw * 0.35);
+    own.lerp(proxy, w).normalize();
+    nrm.setXYZ(i, own.x, own.y, own.z);
+  }
+  nrm.needsUpdate = true;
 }
 
 /**

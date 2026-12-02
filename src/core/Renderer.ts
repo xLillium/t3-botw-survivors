@@ -3,7 +3,8 @@ import * as THREE from 'three';
 export function createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    // Game uses SMAA and Hero Studio resolves 4x MSAA in its own composer.
+    antialias: false,
     alpha: false,
     powerPreference: 'high-performance',
   });
@@ -30,8 +31,7 @@ export function resizeRenderer(
   const needsResize = renderer.getPixelRatio() !== dpr || canvas.width !== bufferWidth || canvas.height !== bufferHeight;
 
   if (needsResize) {
-    if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
-    renderer.setSize(width, height, false);
+    renderer.setDrawingBufferSize(width, height, dpr);
   }
   if (needsResize || Math.abs(camera.aspect - aspect) > 1e-4) {
     camera.aspect = aspect;

@@ -93,7 +93,7 @@ export class HeroShowcase {
   private readonly ownsRenderer: boolean;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(36, 1, 0.1, 80);
-  private readonly rig = new AelionRig();
+  private readonly rig = new AelionRig({ detail: 'showcase' });
   private readonly animator: AelionAnimator;
   private studioSun: THREE.DirectionalLight | null = null;
   private stage: HeroStudioStage | null = null;

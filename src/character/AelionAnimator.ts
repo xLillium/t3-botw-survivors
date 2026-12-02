@@ -100,6 +100,12 @@ const PORTRAIT = {
   hR: [-0.6, 0.5, -0.6] as const,
 } as const;
 
+function mixPoseRotation(v: Vec3Triple, x: number, y: number, z: number, w: number): void {
+  v.x += (x - v.x) * w;
+  v.y += (y - v.y) * w;
+  v.z += (z - v.z) * w;
+}
+
 function zero3(): Vec3Triple {
   return { x: 0, y: 0, z: 0 };
 }
@@ -676,8 +682,7 @@ export class AelionAnimator {
       this.glanceYaw = this.glanceHold = this.glanceRest = 0;
       this.rig.updateScarfRibbons();
       this.rig.setFaceExpression('cheerful', 0, 0, 0);
-      this.rig.bones.swordTipMarker.getWorldPosition(this.tmpTip);
-      this.rig.bones.swordBaseMarker.getWorldPosition(this.tmpBase);
+      this.sampleBladeMarkers();
       this.bladeTrail.reset(this.tmpTip, this.tmpBase);
       return;
     }
@@ -901,14 +906,22 @@ export class AelionAnimator {
 
     // Update world-space continuous scarf ribbons + blade smear trail
     this.rig.updateScarfRibbons();
-    this.rig.bones.swordTipMarker.getWorldPosition(this.tmpTip);
-    this.rig.bones.swordBaseMarker.getWorldPosition(this.tmpBase);
+    this.sampleBladeMarkers();
     if (!this.trailInitialized) {
       this.bladeTrail.reset(this.tmpTip, this.tmpBase);
       this.trailInitialized = true;
     } else {
       this.bladeTrail.sample(this.tmpTip, this.tmpBase, trailEmitting, safeDt);
     }
+  }
+
+  private sampleBladeMarkers(): void {
+    const { swordGroup, swordTipMarker, swordBaseMarker } = this.rig.bones;
+    swordGroup.updateWorldMatrix(true, false);
+    swordTipMarker.updateWorldMatrix(false, false);
+    swordBaseMarker.updateWorldMatrix(false, false);
+    this.tmpTip.setFromMatrixPosition(swordTipMarker.matrixWorld);
+    this.tmpBase.setFromMatrixPosition(swordBaseMarker.matrixWorld);
   }
 
   private clip(
@@ -1108,21 +1121,16 @@ export class AelionAnimator {
    */
   private layerPortraitStance(p: HeroPose, t: number, w: number): void {
     const breath = Math.sin(t * 2.15);
-    const mix = (v: Vec3Triple, x: number, y: number, z: number): void => {
-      v.x += (x - v.x) * w;
-      v.y += (y - v.y) * w;
-      v.z += (z - v.z) * w;
-    };
-    mix(p.spineLower, 0.06 + breath * 0.012, 0.2, 0.04);
-    mix(p.spineUpper, PORTRAIT.chestLean + breath * 0.02, PORTRAIT.chestYaw, PORTRAIT.chestTilt);
-    mix(p.neck, 0.02, PORTRAIT.neckYaw, 0.02);
-    mix(p.head, PORTRAIT.headPitch + Math.sin(t * 0.72) * 0.012, PORTRAIT.headYaw, PORTRAIT.headTilt);
-    mix(p.upperArmR, PORTRAIT.uaR[0] - breath * 0.015, PORTRAIT.uaR[1], PORTRAIT.uaR[2]);
-    mix(p.forearmR, PORTRAIT.faR[0], PORTRAIT.faR[1], PORTRAIT.faR[2]);
-    mix(p.handR, PORTRAIT.hR[0], PORTRAIT.hR[1], PORTRAIT.hR[2]);
-    mix(p.upperArmL, -0.12 + breath * 0.02, 0.0, 0.34);
-    mix(p.forearmL, -1.25, -0.3, 0.0);
-    mix(p.handL, 0.2, 0.0, -0.1);
+    mixPoseRotation(p.spineLower, 0.06 + breath * 0.012, 0.2, 0.04, w);
+    mixPoseRotation(p.spineUpper, PORTRAIT.chestLean + breath * 0.02, PORTRAIT.chestYaw, PORTRAIT.chestTilt, w);
+    mixPoseRotation(p.neck, 0.02, PORTRAIT.neckYaw, 0.02, w);
+    mixPoseRotation(p.head, PORTRAIT.headPitch + Math.sin(t * 0.72) * 0.012, PORTRAIT.headYaw, PORTRAIT.headTilt, w);
+    mixPoseRotation(p.upperArmR, PORTRAIT.uaR[0] - breath * 0.015, PORTRAIT.uaR[1], PORTRAIT.uaR[2], w);
+    mixPoseRotation(p.forearmR, PORTRAIT.faR[0], PORTRAIT.faR[1], PORTRAIT.faR[2], w);
+    mixPoseRotation(p.handR, PORTRAIT.hR[0], PORTRAIT.hR[1], PORTRAIT.hR[2], w);
+    mixPoseRotation(p.upperArmL, -0.12 + breath * 0.02, 0.0, 0.34, w);
+    mixPoseRotation(p.forearmL, -1.25, -0.3, 0.0, w);
+    mixPoseRotation(p.handL, 0.2, 0.0, -0.1, w);
   }
 
   private evaluateLocomotion(

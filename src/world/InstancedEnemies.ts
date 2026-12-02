@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { EnemySnapshot } from '../types/contracts';
 import { createBotwToonMaterial, type BotwToonOptions } from '../utils/toonMaterial';
-import { createEnemyRig, type EnemyGeometryBank, type EnemyRigInstance } from './EnemyRigs';
+import { createEnemyRig, enemyNoise, type EnemyGeometryBank, type EnemyRigInstance, type HitPose } from './EnemyRigs';
 
 export type SwarmKind = 'chuchu' | 'boko' | 'keese' | 'lizal';
 export const SWARM_CAPACITY = 220;
@@ -55,6 +55,10 @@ class Surface {
       normal = new THREE.Vector3();
     const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
     const start = this.positions.length / 3;
+    // Nonnegative surface.x blends the palette. A negative value encodes a blinkable
+    // eye's center Y in baked coordinates, sharing one attribute on 16-slot GPUs.
+    const paletteWeight = mesh.userData.blinkable ? -2 - mesh.matrixWorld.elements[13]
+      : Number(mat === rig.primaryMat);
     const reversed = mesh.matrixWorld.determinant() < 0;
     // Explicit back faces let the thin bat membranes and inverted hulls share front-sided batches.
     const sides = mat.side === THREE.DoubleSide ? 2 : 1;
@@ -76,7 +80,7 @@ class Surface {
         this.emission.push(emission.r, emission.g, emission.b, palette?.emissiveIntensity ?? 0);
         this.rim.push(rim.r, rim.g, rim.b, palette?.rimStrength ?? 0.32);
         this.surface.push(
-          mat === rig.primaryMat ? 1 : 0,
+          paletteWeight,
           mat === rig.glowMat ? 2 : palette ? 1 : 0,
           palette?.rimPower ?? 2.6,
           palette?.climaxRimBoost ?? 0,
@@ -113,44 +117,59 @@ class Surface {
 
 const poseFunctions = /* glsl */ `
   attribute vec4 joint;
-  // walkPhase, moveFactor, telegraphProgress, id
+  attribute vec4 surface;
+  // varied walk phase, move factor, lunge progress, normalized id hash
   attribute vec4 gait;
-  // hitFlash, impactSquash, critFlag, eliteFlag
+  // hit flash, animation speed, crit flag, elite flag
   attribute vec4 impactState;
   uniform float uTime;
+  uniform float uMotion;
+  // local lean toward X/Z, squash, blink allowed
+  attribute vec4 aFlinch;
+  float eyeClosure;
   mat2 rotate2(float a) { float c=cos(a), s=sin(a); return mat2(c,s,-s,c); }
   void pose(inout vec3 p, inout vec3 n) {
-    float phase=gait.x, move=gait.y, tele=gait.z, id=gait.w;
+    float phase=gait.x, move=gait.y*uMotion, tele=gait.z;
+    float localTime=uTime*impactState.y+gait.w*6.2831853;
+    eyeClosure=0.0;
+    if(surface.x<0.0 && aFlinch.w>0.5){
+      // Jitter one blink within each 4.4 s cell: neighboring blinks are 2.6–6.2 s apart.
+      float clock=uTime+gait.w*4.4, cycle=floor(clock/4.4);
+      float jitter=fract(sin(cycle*12.9898+gait.w*78.233)*4375.8545);
+      float distanceToBlink=abs(mod(clock,4.4)-(1.3+1.8*jitter));
+      eyeClosure=(1.0-smoothstep(0.0,0.065,distanceToBlink))*uMotion;
+      p.y=mix(p.y,-surface.x-2.0,eyeClosure*0.9);
+    }
     float tag=joint.w, height=1.0, bob=0.0, lean=0.0, sway=0.0;
     float rx=0.0, ry=0.0, rz=0.0;
     #if defined(CHUCHU)
-      float wave=sin(phase*1.4), air=max(0.0,wave);
+      float wave=sin(phase*1.4)*uMotion, air=max(0.0,wave);
       height+=air*0.28-max(0.0,-wave)*0.24;
       bob=air*0.38;
-      if(tag==10.0){ ry=uTime*2.2+id; p.y+=air*0.08-0.01; }
+      if(tag==10.0){ ry=localTime*2.2; p.y+=air*0.08-0.01; }
     #elif defined(KEESE)
-      float flap=sin(uTime*14.0+id*1.7)*0.72+0.12;
+      float flap=sin(localTime*14.0)*0.72*uMotion+0.12;
       if(tag==6.0) rz=flap;
       if(tag==7.0) rz=-flap;
-      bob=1.55+sin(uTime*4.2+id)*0.14;
-      lean=0.22*move; sway=sin(uTime*3.1+id)*0.14;
+      bob=1.55+sin(localTime*4.2)*0.14*uMotion;
+      lean=0.22*move; sway=sin(localTime*3.1)*0.14*uMotion;
     #elif defined(BOKO)
       float stride=sin(phase*1.8)*0.68*move;
-      bob=0.42+abs(cos(phase*1.8))*0.09*move; lean=0.18*move; sway=cos(phase*1.8)*0.08;
+      bob=0.42+abs(cos(phase*1.8))*0.09*move; lean=0.18*move; sway=cos(phase*1.8)*0.08*uMotion;
       if(tag==1.0) rx=stride;
       if(tag==2.0) rx=-stride;
       if(tag==3.0) rx=-stride*0.85;
       if(tag==4.0){rx=tele>0.02 ? -1.85*tele : -0.35+stride*0.75; rz=tele>0.02 ? -0.25 : -0.12;}
-      if(tag==5.0) ry=sin(phase*0.9)*0.14;
+      if(tag==5.0) ry=sin(phase*0.9)*0.14*uMotion;
     #else
       float stride=sin(phase*2.1)*0.74*move;
-      bob=tele>0.01 ? 0.34-tele*0.08 : 0.48+abs(cos(phase*2.1))*0.08;
+      bob=tele>0.01 ? 0.34-tele*0.08 : 0.48+abs(cos(phase*2.1))*0.08*uMotion;
       lean=tele>0.01 ? 0.45+tele*0.25 : 0.15*move;
       if(tag==1.0) rx=stride;
       if(tag==2.0) rx=-stride;
       if(tag==3.0) rx=tele>0.01 ? -0.65 : -stride*0.65;
       if(tag==4.0) rx=tele>0.01 ? 0.55+tele*0.55 : -0.18+stride*0.45;
-      if(tag==9.0) ry=sin(uTime*6.5+id-0.8)*0.38;
+      if(tag==9.0) ry=sin(localTime*6.5-0.8)*0.38*uMotion;
     #endif
     p-=joint.xyz;
     p.xy=rotate2(rz)*p.xy; n.xy=rotate2(rz)*n.xy;
@@ -160,17 +179,20 @@ const poseFunctions = /* glsl */ `
     #ifdef LIZAL
       if(tag==8.0 || tag==9.0){
         vec2 base=vec2(0.0,-0.14);
-        mat2 turn=rotate2(-sin(uTime*6.5+id)*0.32);
+        mat2 turn=rotate2(-sin(localTime*6.5)*0.32*uMotion);
         p.xz=base+turn*(p.xz-base); n.xz=turn*n.xz;
       }
     #endif
-    height*=1.0-0.22*impactState.y;
+    height*=1.0-aFlinch.z;
     float width=inversesqrt(max(0.001,height));
     vec3 scale=vec3(width,height,width);
     p*=scale; n/=scale;
     p.xy=rotate2(sway)*p.xy; n.xy=rotate2(sway)*n.xy;
     p.yz=rotate2(lean)*p.yz; n.yz=rotate2(lean)*n.yz;
     p.y+=bob;
+    // Shear the body from its feet; apply the inverse transpose to its normal.
+    p.xz+=p.y*aFlinch.xy;
+    n.y-=dot(n.xz,aFlinch.xy);
     p*=1.0+0.22*impactState.w;
   }
 `;
@@ -202,7 +224,9 @@ export class InstancedEnemies {
   private readonly meshes: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshToonMaterial>[] = [];
   private readonly gait = instanceAttribute();
   private readonly impact = instanceAttribute();
+  private readonly flinch = instanceAttribute();
   private readonly time = new THREE.Uniform(0);
+  private readonly motion = new THREE.Uniform(1);
   private readonly baseColor: THREE.Color;
   private readonly eliteColor: THREE.Color;
   private readonly depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
@@ -232,6 +256,7 @@ export class InstancedEnemies {
     });
     this.depth.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.time;
+      shader.uniforms.uMotion = this.motion;
       shader.vertexShader = animateShader(shader.vertexShader, kind);
     };
     this.depth.customProgramCacheKey = () => 'swarm-depth-' + kind;
@@ -240,6 +265,7 @@ export class InstancedEnemies {
       const geometry = surface.bake();
       geometry.setAttribute('gait', this.gait);
       geometry.setAttribute('impactState', this.impact);
+      geometry.setAttribute('aFlinch', this.flinch);
       const material = createBotwToonMaterial({
         color: 0xffffff,
         soft: surface === dome,
@@ -251,14 +277,17 @@ export class InstancedEnemies {
       material.onBeforeCompile = (shader, renderer) => {
         toon(shader, renderer);
         shader.uniforms.uTime = this.time;
+        shader.uniforms.uMotion = this.motion;
         shader.vertexShader =
           surfaceVaryings +
-          'attribute vec4 emission, rimPalette, surface;\n' +
+          'attribute vec4 emission, rimPalette;\n' +
           animateShader(shader.vertexShader, kind).replace(
             '#include <color_vertex>',
             `
-            vColor = vec4(mix(color, instanceColor, surface.x), 1.0);
-            vEmission=emission; vRim=rimPalette; vSurface=surface; vHit=impactState.xz;`,
+            vColor = vec4(mix(color, instanceColor, max(0.0,surface.x)), 1.0);
+            vColor.rgb=mix(vColor.rgb,vec3(0.11,0.075,0.08),eyeClosure);
+            vEmission=emission; vEmission.rgb*=1.0-eyeClosure;
+            vRim=rimPalette; vSurface=surface; vHit=impactState.xz;`,
           );
         shader.fragmentShader =
           surfaceVaryings +
@@ -313,15 +342,19 @@ export class InstancedEnemies {
     for (const material of rig.ownedMaterials) material.dispose();
   }
 
-  add(e: EnemySnapshot, elapsed: number, y: number, crit: boolean) {
+  add(e: EnemySnapshot, y: number, crit: boolean, flinch?: HitPose) {
     if (this.count === CAPACITY) return;
     const i = this.count++;
     const hit = THREE.MathUtils.clamp(e.hitFlash, 0, 1);
     const speed = Math.sqrt(e.vx * e.vx + e.vz * e.vz);
-    const phase = e.walkPhase || elapsed * 5 + (e.id % 1024) * 1.3;
+    const seed = enemyNoise(e.id);
+    const rate = 0.86 + enemyNoise(~e.id) * 0.30;
+    const phase = e.walkPhase * rate + seed * Math.PI * 2;
     const lungeProg = e.telegraphKind === 'lunge' ? THREE.MathUtils.clamp(e.telegraphProgress, 0, 1) : 0;
-    this.gait.setXYZW(i, phase, THREE.MathUtils.clamp(speed / 3.5, 0.2, 1.2), lungeProg, e.id % 1024);
-    this.impact.setXYZW(i, hit, hit * hit * (2.4 * hit - 1.4), Number(crit), Number(e.isElite));
+    this.gait.setXYZW(i, phase, THREE.MathUtils.clamp(speed / 3.5, 0.2, 1.2), lungeProg, seed);
+    this.impact.setXYZW(i, hit, rate, Number(crit), Number(e.isElite));
+    this.flinch.setXYZW(i, flinch?.leanX ?? 0, flinch?.leanZ ?? 0, flinch?.squash ?? 0,
+      Number(e.telegraphProgress <= 0.05 && hit === 0));
     // InstancedMesh initializes the buffer to identity. Only yaw and translation vary.
     const matrix = this.meshes[0].instanceMatrix.array;
     const offset = i * 16;
@@ -330,20 +363,21 @@ export class InstancedEnemies {
     matrix[offset] = matrix[offset + 10] = cos;
     matrix[offset + 2] = -sin;
     matrix[offset + 8] = sin;
-    matrix[offset + 12] = e.x;
+    matrix[offset + 12] = e.x + (flinch?.offsetX ?? 0);
     matrix[offset + 13] = y;
-    matrix[offset + 14] = e.z;
+    matrix[offset + 14] = e.z + (flinch?.offsetZ ?? 0);
     this.meshes[0].setColorAt(i, e.isElite ? this.eliteColor : this.baseColor);
   }
 
-  submit(time: number) {
+  submit(time: number, motion = 1) {
     this.time.value = time;
+    this.motion.value = motion;
     for (let i = 0; i < this.meshes.length; i++) {
       this.meshes[i].count = this.count;
       this.meshes[i].visible = this.count > 0;
     }
     if (this.count) {
-      this.gait.needsUpdate = this.impact.needsUpdate = true;
+      this.gait.needsUpdate = this.impact.needsUpdate = this.flinch.needsUpdate = true;
       this.meshes[0].instanceMatrix.needsUpdate = true;
       this.meshes[0].instanceColor!.needsUpdate = true;
     }

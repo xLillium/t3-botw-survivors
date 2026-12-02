@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { HeroAnimState } from '../types/contracts';
 import type { AelionRig } from './AelionRig';
 import type { HeroExpression } from './HeroTextures';
+import { createSeededRandom } from '../utils/random';
 
 export interface HeroMotionInput {
   speed: number; // world units/sec (0 = idle, ~3 = walk, ~7+ = run)
@@ -17,6 +18,13 @@ export interface HeroMotionInput {
   forcedClip?: ShowcaseClipId | null;
   forcedClipTime?: number;
   reducedMotion?: boolean;
+  lowQuality?: boolean;
+  windDirX?: number;
+  windDirZ?: number;
+  windStrength?: number;
+  windGust?: number;
+  threatBearing?: number | null;
+  threatUrgency?: number;
 }
 
 export type ShowcaseClipId =
@@ -382,6 +390,27 @@ class BladeTrailRibbon {
   }
 }
 
+class DashSpring {
+  position = 0;
+  velocity = 0;
+
+  reset(): void {
+    this.position = this.velocity = 0;
+  }
+
+  update(dt: number, target: number, frequency: number, released: boolean, calm: boolean): void {
+    if (released && !calm) this.velocity -= frequency * 0.62;
+    // Short substeps keep the damping stable through a 20 fps frame.
+    const steps = Math.ceil(dt * 120);
+    const h = dt / steps;
+    const damping = (calm ? 2.2 : 0.82) * frequency;
+    for (let i = 0; i < steps; i++) {
+      this.velocity += ((target - this.position) * frequency * frequency - damping * this.velocity) * h;
+      this.position += this.velocity * h;
+    }
+  }
+}
+
 export class AelionAnimator {
   readonly bladeTrail = new BladeTrailRibbon();
 
@@ -406,6 +435,27 @@ export class AelionAnimator {
   private doubleBlinkQueued = false;
   private gazeX = 0;
   private gazeY = 0;
+  private seed = 0x41454c;
+  private random = createSeededRandom(this.seed);
+  private earDelay = 2.8 + this.random() * 2.7;
+  private earAge = 1;
+  private earSide = 0;
+  private hitEarAge = 1;
+  private lastHurt = 0;
+  private glanceHold = 0;
+  private glanceRest = 0;
+  private glanceYaw = 0;
+  private glanceBearing = 0;
+  private lastUrgency = 0;
+  private footstep: 'left' | 'right' | null = null;
+  private lastClip?: ShowcaseClipId;
+  private lastClipTime = 0;
+  private wasDashing = false;
+  private windSide = 0;
+  private windForward = 0;
+  private readonly scarfWhip = new DashSpring();
+  private readonly ponyWhip = new DashSpring();
+  private readonly ahogeWhip = new DashSpring();
 
   // Secondary physics springs (6-node chains driving silky continuous ribbons!)
   private scarfAnglesA = [0, 0, 0, 0, 0, 0];
@@ -449,7 +499,43 @@ export class AelionAnimator {
     this.applyPoseToBones(this.currentPose);
   }
 
+  setSeed(seed: number): void {
+    this.seed = seed >>> 0;
+    this.reset();
+  }
+
+  consumeFootstep(): 'left' | 'right' | null {
+    const contact = this.footstep;
+    this.footstep = null;
+    return contact;
+  }
+
   reset(): void {
+    this.random = createSeededRandom(this.seed);
+    this.earDelay = 2.8 + this.random() * 2.7;
+    this.earAge = this.hitEarAge = 1;
+    this.lastHurt = this.glanceHold = this.glanceRest = this.glanceYaw = this.lastUrgency = 0;
+    this.footstep = null;
+    this.wasDashing = false;
+    this.lastClip = undefined;
+    this.windSide = this.windForward = 0;
+    this.scarfWhip.reset();
+    this.ponyWhip.reset();
+    this.ahogeWhip.reset();
+    this.scarfAnglesA.fill(0);
+    this.scarfAnglesB.fill(0);
+    this.scarfPitchA.fill(0);
+    this.scarfPitchB.fill(0);
+    this.ponyPitch.fill(0);
+    this.ponyYaw.fill(0);
+    this.prevFacing = this.compassRoll = this.compassPitch = 0;
+    this.compassRollVel = this.compassPitchVel = 0;
+    this.prevPelvisY = 0.92;
+    this.blinkTimer = 2.4;
+    this.blinkProgress = this.gazeX = this.gazeY = 0;
+    this.doubleBlinkQueued = false;
+    resetPose(this.currentPose);
+    this.evaluateIdle(this.currentPose, 0);
     this.gaitPhase = 0;
     this.idleTime = 0;
     this.smoothSpeed = 0;
@@ -520,11 +606,16 @@ export class AelionAnimator {
 
   update(dt: number, elapsed: number, input: HeroMotionInput): void {
     const safeDt = clamp(dt, 0.0001, 0.05);
+    this.footstep = null;
     if (input.reducedMotion) {
+      this.lastClip = undefined;
       if (this.castFlashIntensity > 0) this.rig.setEmissiveOverlay(0x000000, 0);
       this.clearReactiveCoupling();
+      resetPose(this.targetPose);
       this.evaluateIdle(this.targetPose, 0.4);
       this.applyPoseToBones(this.targetPose);
+      this.updateSecondaryPhysics(safeDt, 0, 0, 0, 0, input);
+      this.glanceYaw = this.glanceHold = this.glanceRest = 0;
       this.rig.updateScarfRibbons();
       this.rig.setFaceExpression('cheerful', 0, 0, 0);
       this.rig.bones.swordTipMarker.getWorldPosition(this.tmpTip);
@@ -551,7 +642,11 @@ export class AelionAnimator {
 
     if (input.forcedClip) {
       const t = input.forcedClipTime ?? elapsed;
-      const res = this.evaluateShowcaseClip(input.forcedClip, t, safeDt);
+      const previousTime = this.lastClip === input.forcedClip && t >= this.lastClipTime
+        && t - this.lastClipTime <= 0.051 ? this.lastClipTime : t;
+      const res = this.evaluateShowcaseClip(input.forcedClip, t, previousTime);
+      this.lastClip = input.forcedClip;
+      this.lastClipTime = t;
       expression = res.expression;
       bladeGlow = res.bladeGlow;
       trailEmitting = res.trailEmitting;
@@ -560,6 +655,7 @@ export class AelionAnimator {
       spinWhip = res.spinWhip;
     } else {
       // Live Gameplay Animation State Machine
+      this.lastClip = undefined;
       const normSpeed = clamp(input.speed / Math.max(1, input.maxSpeed), 0, 1.45);
       this.smoothSpeed += (normSpeed - this.smoothSpeed) * (1 - Math.exp(-12 * safeDt));
 
@@ -620,9 +716,12 @@ export class AelionAnimator {
           blendRate = 10;
         } else {
           const strideRate = 5.4 + this.smoothSpeed * 5.8;
+          const previousPhase = this.gaitPhase;
           this.gaitPhase += safeDt * strideRate;
           const runWeight = clamp((this.smoothSpeed - 0.15) / 0.65, 0, 1);
-          this.evaluateLocomotion(this.targetPose, this.gaitPhase, runWeight, this.smoothTurnRate);
+          this.evaluateLocomotion(this.targetPose, this.gaitPhase, runWeight, this.smoothTurnRate,
+            input.speed > 0.05 && input.animState !== 'idle' && this.activeAction !== 'spin_attack' && this.activeAction !== 'levelup'
+              ? previousPhase : undefined);
           expression = runWeight > 0.5 ? 'determined' : 'cheerful';
           blendRate = 15;
         }
@@ -665,6 +764,7 @@ export class AelionAnimator {
       }
     }
 
+    this.updateThreatGlance(safeDt, input);
     // Smoothly damp current pose toward target pose (zero mechanical snapping!)
     const alpha = 1 - Math.exp(-blendRate * safeDt);
     lerp3(this.currentPose.scale, this.targetPose.scale, alpha);
@@ -705,7 +805,7 @@ export class AelionAnimator {
         ? Math.sin((input.forcedClipTime ?? elapsed) * 2.2) * 3.8
         : this.smoothTurnRate;
 
-    this.updateSecondaryPhysics(safeDt, elapsed, effectiveSpeed, effectiveTurn, spinWhip);
+    this.updateSecondaryPhysics(safeDt, elapsed, effectiveSpeed, effectiveTurn, spinWhip, input);
 
     // Advance the reactive cast rim flash envelope
     let castLevel = 0;
@@ -767,7 +867,7 @@ export class AelionAnimator {
     return out;
   }
 
-  private evaluateShowcaseClip(clip: ShowcaseClipId, t: number, dt: number): ShowcaseClipResult {
+  private evaluateShowcaseClip(clip: ShowcaseClipId, t: number, previousTime: number): ShowcaseClipResult {
     this.rig.setSwordDrawn(clip !== 'idle' || Math.floor(t / 4) % 2 === 1);
     switch (clip) {
       case 'idle':
@@ -776,16 +876,16 @@ export class AelionAnimator {
         return this.clip('cheerful', 0, false, 0.1, 12, 0);
       case 'walk':
         this.rig.setSwordDrawn(true);
-        this.evaluateLocomotion(this.targetPose, t * 6.4, 0.22, 0);
+        this.evaluateLocomotion(this.targetPose, t * 6.4, 0.22, 0, previousTime * 6.4);
         return this.clip('cheerful', 0, false, 0, 14, 0);
       case 'run':
         this.rig.setSwordDrawn(true);
-        this.evaluateLocomotion(this.targetPose, t * 11.2, 1.0, 0);
+        this.evaluateLocomotion(this.targetPose, t * 11.2, 1.0, 0, previousTime * 11.2);
         return this.clip('determined', 0.1, false, 0, 16, 0);
       case 'sprint_turn': {
         this.rig.setSwordDrawn(true);
         const turn = Math.sin(t * 2.4) * 3.8;
-        this.evaluateLocomotion(this.targetPose, t * 11.6, 1.05, turn);
+        this.evaluateLocomotion(this.targetPose, t * 11.6, 1.05, turn, previousTime * 11.6);
         return this.clip('determined', 0.12, false, 0, 16, 0);
       }
       case 'dash': {
@@ -861,7 +961,6 @@ export class AelionAnimator {
         this.evaluateDefeat(this.targetPose, t);
         return this.clip('exhausted', 0, false, -0.5, 8, 0);
     }
-    void dt;
   }
 
   // ==================== HEROIC ORGANIC MOTION EVALUATORS ====================
@@ -933,6 +1032,7 @@ export class AelionAnimator {
     phase: number,
     runWeight: number, // 0 = brisk walk, 1 = athletic BotW hero sprint!
     turnRate: number,
+    previousPhase?: number,
   ): void {
     // Asymmetric warped gait phase: quicker forward leg snap, strong grounded push-back!
     const pL = phase + 0.22 * Math.sin(phase);
@@ -942,6 +1042,12 @@ export class AelionAnimator {
     const cL = Math.cos(pL);
     const sR = Math.sin(pR);
     const cR = Math.cos(pR);
+    // The leg's lift term below reaches zero on its warped cosine's falling crossing.
+    if (previousPhase !== undefined) {
+      const previousWarp = 0.22 * Math.sin(previousPhase);
+      if (cL <= 0 && Math.cos(previousPhase + previousWarp) > 0) this.footstep = 'left';
+      if (cR <= 0 && Math.cos(previousPhase + Math.PI - previousWarp) > 0) this.footstep = 'right';
+    }
 
     // Double-frequency vertical bounce: dips at contact absorption, lifts smoothly on push-off
     const bounceWave = Math.cos(phase * 2 - 0.35);
@@ -1430,14 +1536,65 @@ export class AelionAnimator {
 
   // ==================== LIVING SECONDARY SPRING DYNAMICS ====================
 
+  private updateThreatGlance(dt: number, input: HeroMotionInput): void {
+    const bearing = input.threatBearing;
+    const urgency = clamp(input.threatUrgency ?? 0, 0, 1);
+    const state = input.forcedClip ?? input.animState;
+    const attentive = (state === 'idle' || state === 'walk') && this.activeAction === 'none'
+      && !input.isDashing && input.hurtTimer <= 0 && bearing != null;
+    let yaw = 0;
+    if (attentive) {
+      this.glanceHold -= dt;
+      this.glanceRest -= dt;
+      const newThreat = urgency > this.lastUrgency + 0.18
+        || Math.abs(angleDiff(bearing, this.glanceBearing)) > 0.85;
+      if (this.glanceRest <= 0 || newThreat) {
+        this.glanceBearing = bearing;
+        this.glanceHold = 1.1 + this.random() * 0.5;
+        this.glanceRest = this.glanceHold + 1.2 + this.random() * 1.5;
+      }
+      if (this.glanceHold > 0) {
+        yaw = clamp(angleDiff(bearing, input.facingAngle), -0.48, 0.48) * (0.78 + 0.22 * urgency);
+      }
+    } else {
+      this.glanceRest = this.glanceHold = 0;
+    }
+    this.lastUrgency = urgency;
+    if (input.lowQuality) yaw *= 0.75;
+    this.glanceYaw += (yaw - this.glanceYaw) * (1 - Math.exp(-8 * dt));
+    if (attentive) {
+      this.targetPose.head.y = this.glanceYaw * 0.73;
+      this.targetPose.neck.y = this.glanceYaw * 0.27;
+    }
+  }
+
   private updateSecondaryPhysics(
     dt: number,
     elapsed: number,
     speedNorm: number,
     turnRate: number,
     spinWhip: number,
+    input: HeroMotionInput,
   ): void {
     const b = this.rig.bones;
+    const calm = !!input.reducedMotion;
+    const detail = calm ? 0.12 : input.lowQuality ? 0.65 : 1;
+    const sin = Math.sin(input.facingAngle), cos = Math.cos(input.facingAngle);
+    const wx = input.windDirX ?? 0.8, wz = input.windDirZ ?? 0.6;
+    const gust = clamp(input.windGust ?? 0, 0, 1);
+    const wind = detail * (clamp(input.windStrength ?? 0.3, 0, 2)
+      + gust * (0.35 + 0.15 * Math.sin(elapsed * 6)));
+    const follow = 1 - Math.exp(-8 * dt);
+    this.windSide += ((wx * cos - wz * sin) * wind - this.windSide) * follow;
+    this.windForward += ((wx * sin + wz * cos) * wind - this.windForward) * follow;
+    const dashing = !calm && (input.forcedClip === 'dash'
+      ? ((input.forcedClipTime ?? elapsed) % 1.05) <= 0.72 : input.isDashing);
+    const released = this.wasDashing && !dashing;
+    const sweep = dashing ? detail : 0;
+    this.scarfWhip.update(dt, sweep * 0.36, 16, released, calm);
+    this.ponyWhip.update(dt, sweep * 0.42, 18, released, calm);
+    this.ahogeWhip.update(dt, sweep * 0.47, 21, released, calm);
+    this.wasDashing = dashing;
     const pelvisVelY = (this.currentPose.pelvisPos.y - this.prevPelvisY) / Math.max(0.004, dt);
     this.prevPelvisY = this.currentPose.pelvisPos.y;
 
@@ -1459,14 +1616,14 @@ export class AelionAnimator {
       const flutterB = Math.sin(elapsed * (5.8 + speedNorm * 4.8) - lag + 1.1) * (0.16 + i * 0.046) * inwardHold - gust;
 
       const hangPitchA =
-        -0.30 +
+        -0.30 - this.windForward * 0.085 +
         Math.min(0.45, windBase * 0.34) -
         i * (0.065 - Math.min(0.062, speedNorm * 0.055)) +
         windOut * (0.52 + i * 0.06) -
         windIn * (0.36 + i * 0.05);
       const targetPitchA = hangPitchA + flutter * 0.62 - clamp(pelvisVelY * 0.07, -0.24, 0.24);
       const targetYawA =
-        (-0.10 +
+        (-0.10 - this.windSide * 0.16 +
           Math.cos(elapsed * 3.1 - lag) * (0.12 + i * 0.03) -
           clamp(turnRate * 0.07, -0.35, 0.35) +
           spinWhip * (0.34 + i * 0.05)) *
@@ -1475,7 +1632,7 @@ export class AelionAnimator {
 
       const targetPitchB = hangPitchA - 0.10 + flutterB * 0.68 - clamp(pelvisVelY * 0.08, -0.24, 0.24);
       const targetYawB =
-        (0.16 +
+        (0.16 - this.windSide * 0.16 +
           Math.sin(elapsed * 3.6 - lag + 0.8) * (0.14 + i * 0.032) -
           clamp(turnRate * 0.08, -0.38, 0.38) +
           spinWhip * (0.38 + i * 0.05)) *
@@ -1487,34 +1644,49 @@ export class AelionAnimator {
       this.scarfPitchB[i] += (targetPitchB - this.scarfPitchB[i]) * smoothK;
       this.scarfAnglesB[i] += (targetYawB - this.scarfAnglesB[i]) * smoothK;
 
-      b.scarfTailA[i].rotation.set(this.scarfPitchA[i], this.scarfAnglesA[i], flutter * 0.3);
-      b.scarfTailB[i].rotation.set(this.scarfPitchB[i], this.scarfAnglesB[i], -flutterB * 0.3);
+      const whip = this.scarfWhip.position / (1 + i * 0.65);
+      b.scarfTailA[i].rotation.set(this.scarfPitchA[i] + whip, this.scarfAnglesA[i], flutter * 0.3);
+      b.scarfTailB[i].rotation.set(this.scarfPitchB[i] + whip * 0.85, this.scarfAnglesB[i], -flutterB * 0.3);
     }
 
     // 2. Bouncing Tied Ponytail + Jaunty Ahoge + Expressive Ears!
     const ponyK = 1 - Math.exp(-(13 + impulseMag * 14) * dt);
     for (let i = 0; i < 3; i++) {
       const targetP =
-        0.18 +
+        0.18 - this.windForward * 0.12 +
         speedNorm * 0.32 +
         Math.sin(elapsed * (6 + speedNorm * 5) - i * 0.7) * (0.08 + speedNorm * 0.08) * inwardHold -
         clamp(pelvisVelY * 0.12, -0.35, 0.35) +
         windOut * (0.40 + i * 0.05) -
         windIn * (0.30 + i * 0.04);
       const targetY =
-        (-clamp(turnRate * 0.09, -0.38, 0.38) + spinWhip * 0.45) * inwardHold +
+        (-clamp(turnRate * 0.09, -0.38, 0.38) + spinWhip * 0.45 - this.windSide * 0.18) * inwardHold +
         Math.sin(this.windWhipPhase * 0.8 - i * 0.9) * windOut * 0.26;
       this.ponyPitch[i] += (targetP - this.ponyPitch[i]) * ponyK;
       this.ponyYaw[i] += (targetY - this.ponyYaw[i]) * ponyK;
-      b.ponytail[i].rotation.set(this.ponyPitch[i], this.ponyYaw[i], 0);
+      b.ponytail[i].rotation.set(this.ponyPitch[i] + this.ponyWhip.position / (1 + i * 0.5), this.ponyYaw[i], 0);
     }
 
-    b.ahoge.rotation.z = Math.sin(elapsed * 4.4) * 0.10 - clamp(pelvisVelY * 0.08, -0.22, 0.22);
-    b.ahoge.rotation.x = speedNorm * 0.18;
+    b.ahoge.rotation.z = Math.sin(elapsed * 4.4) * 0.10 - clamp(pelvisVelY * 0.08, -0.22, 0.22) - this.windSide * 0.23;
+    b.ahoge.rotation.x = speedNorm * 0.18 + this.windForward * 0.16 - this.ahogeWhip.position;
 
     const earPerk = Math.sin(elapsed * 2.2) * 0.04 + (speedNorm > 0.5 ? -0.08 : 0.03);
-    b.earL.rotation.z = earPerk;
-    b.earR.rotation.z = -earPerk;
+    this.earAge += dt;
+    this.hitEarAge += dt;
+    if (!calm && input.hurtTimer > this.lastHurt) this.hitEarAge = 0;
+    this.lastHurt = input.hurtTimer;
+    if (!calm && speedNorm < 0.28 && !dashing && input.hurtTimer <= 0) {
+      this.earDelay -= dt;
+      if (this.earDelay <= 0) {
+        this.earSide = Math.floor(this.random() * 3);
+        this.earAge = 0;
+        this.earDelay = 2.8 + this.random() * 2.7;
+      }
+    }
+    const twitch = Math.sin(Math.PI * Math.min(1, this.earAge / 0.22)) ** 2 * 0.16 * detail;
+    const hitPin = (1 - Math.min(1, this.hitEarAge / 0.26)) ** 2 * 0.32 * detail;
+    b.earL.rotation.z = earPerk + (this.earSide === 1 ? 0 : twitch) - hitPin;
+    b.earR.rotation.z = -earPerk - (this.earSide === 0 ? 0 : twitch) + hitPin;
 
     // 3. Tunic Skirt Flaps (lift organically with thigh clearance + flare out during spin & dash!)
     const maxLegForward = Math.max(0, -this.currentPose.hipL.x, -this.currentPose.hipR.x);
@@ -1526,6 +1698,10 @@ export class AelionAnimator {
     b.tunicFlapBack.rotation.x = -(0.08 + maxLegBack * 0.52 + speedNorm * 0.28 + spinFlare + windFlutter);
     b.tunicFlapL.rotation.x = -(0.08 + Math.max(0, -this.currentPose.hipL.x) * 0.32 + spinFlare + windFlutter * 0.6);
     b.tunicFlapR.rotation.x = -(0.08 + Math.max(0, -this.currentPose.hipR.x) * 0.32 + spinFlare - windFlutter * 0.6);
+    b.tunicFlapFront.rotation.x -= this.windForward * 0.09;
+    b.tunicFlapBack.rotation.x -= this.windForward * 0.13;
+    b.tunicFlapL.rotation.z = this.windSide * 0.12;
+    b.tunicFlapR.rotation.z = this.windSide * 0.12;
 
     // 4. Left Hip Glowing Relic Compass (real damped 2-axis pendulum!)
     const targetCompassRoll =
@@ -1575,7 +1751,7 @@ export class AelionAnimator {
     }
 
     // Subtle lively gaze tracking into turns / around meadow
-    const targetGazeX = clamp(turnRate * 0.25 + Math.sin(elapsed * 0.85) * 0.22, -0.75, 0.75);
+    const targetGazeX = clamp(this.glanceYaw * 1.35 + turnRate * 0.25 + Math.sin(elapsed * 0.85) * 0.12, -0.75, 0.75);
     const targetGazeY = Math.sin(elapsed * 0.6) * 0.12;
     this.gazeX += (targetGazeX - this.gazeX) * (1 - Math.exp(-8 * dt));
     this.gazeY += (targetGazeY - this.gazeY) * (1 - Math.exp(-8 * dt));

@@ -10,6 +10,7 @@ import {
   createEnemyRig,
   EnemyGeometryBank,
   type EnemyRigInstance,
+  type HitPose,
 } from './EnemyRigs';
 import { InstancedEnemies, SWARM_CAPACITY, type SwarmKind } from './InstancedEnemies';
 import { getSharedContactShadowTexture } from './WorldTextures';
@@ -97,6 +98,52 @@ const MAX_SHADOW_INSTANCES = 240;
 const MAX_ELITE_RINGS = 40;
 const MAX_HP_BARS = 36;
 
+type HitEvent = Extract<GameplayEvent, { type: 'enemy_hit' }>;
+
+class FlinchState implements HitPose {
+  id = -1;
+  age = 1;
+  stepAge = 1;
+  dirX = 0;
+  dirZ = 0;
+  stepX = 0;
+  stepZ = 0;
+  leanX = 0;
+  leanZ = 0;
+  squash = 0;
+  offsetX = 0;
+  offsetZ = 0;
+  pending?: HitEvent;
+  crit = false;
+
+  pose(e: EnemySnapshot, motion: number): void {
+    const ev = this.pending;
+    const sin = Math.sin(e.facingAngle), cos = Math.cos(e.facingAngle);
+    if (ev && (!e.isBoss || ev.heavy || ev.crit || ev.damage >= 55)) {
+      this.age = 0;
+      const length = Math.hypot(ev.dirX ?? 0, ev.dirZ ?? 0);
+      this.dirX = length > 0.0001 ? (ev.dirX ?? 0) / length : -sin;
+      this.dirZ = length > 0.0001 ? (ev.dirZ ?? 0) / length : -cos;
+      if (ev.heavy || ev.crit) {
+        this.stepAge = 0;
+        const distance = e.isBoss ? 0.28 : 0.38;
+        this.stepX = this.dirX * distance;
+        this.stepZ = this.dirZ * distance;
+      }
+    }
+    const t = Math.min(1, this.age / 0.18);
+    const recoil = (1 - t) ** 2 * (1 - 2.6 * t) * motion;
+    const lean = recoil * (e.isBoss ? 0.075 : 0.16);
+    this.leanX = (this.dirX * cos - this.dirZ * sin) * lean;
+    this.leanZ = (this.dirX * sin + this.dirZ * cos) * lean;
+    this.squash = recoil * (e.isBoss ? 0.085 : 0.17);
+    const s = THREE.MathUtils.smoothstep(this.stepAge, 0.035, 0.26);
+    const step = (0.18 + 0.82 * THREE.MathUtils.smoothstep(this.stepAge, 0, 0.035)) * (1 - s) * motion;
+    this.offsetX = this.stepX * step;
+    this.offsetZ = this.stepZ * step;
+  }
+}
+
 export class EnemyVisualPool {
   public readonly root = new THREE.Group();
   private readonly geomBank = new EnemyGeometryBank();
@@ -104,6 +151,10 @@ export class EnemyVisualPool {
   private readonly swarm: Record<SwarmKind, InstancedEnemies>;
   private readonly pools: Record<'stalker' | 'warden', EnemyRigInstance[]> = { stalker: [], warden: [] };
   private readonly usedCounts = { stalker: 0, warden: 0 };
+  private readonly flinches = new Map<number, FlinchState>();
+  private readonly slots = Array.from({ length: SWARM_CAPACITY * 6 }, () => new FlinchState());
+  private activeSlots = 0;
+  private lowQuality = false;
 
   // Instanced ground shadows, elite golden halos, and minimal floating HP bars
   private readonly shadowMesh: THREE.InstancedMesh;
@@ -271,7 +322,56 @@ export class EnemyVisualPool {
     this.volleys = this.buildVolleyBatch();
   }
 
-  public update(elapsed: number, enemies: EnemySnapshot[], events: GameplayEvent[], climax: number): void {
+  public setLowQuality(enabled: boolean): void {
+    this.lowQuality = enabled;
+  }
+
+  public reset(): void {
+    this.flinches.clear();
+    this.activeSlots = 0;
+    this.update(0, [], []);
+  }
+
+  private updateFlinches(dt: number, events: GameplayEvent[]): void {
+    // Dense active prefix; swap expired slots into the free suffix.
+    for (let i = this.activeSlots - 1; i >= 0; i--) {
+      const slot = this.slots[i];
+      slot.pending = undefined;
+      slot.crit = false;
+      slot.age += dt;
+      slot.stepAge += dt;
+      if (slot.age >= 0.18 && slot.stepAge >= 0.26) {
+        this.flinches.delete(slot.id);
+        this.slots[i] = this.slots[--this.activeSlots];
+        this.slots[this.activeSlots] = slot;
+      }
+    }
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.type !== 'enemy_hit') continue;
+      let slot = this.flinches.get(ev.enemyId);
+      if (!slot) {
+        if (this.activeSlots === this.slots.length) continue;
+        slot = this.slots[this.activeSlots++];
+        slot.id = ev.enemyId;
+        slot.age = slot.stepAge = 1;
+        slot.pending = undefined;
+        slot.crit = false;
+        this.flinches.set(ev.enemyId, slot);
+      }
+      // Simultaneous hits share one pose. Preserve the heaviest recoil and any crit flash.
+      const prior = slot.pending;
+      if (!prior || ev.heavy || ev.crit || (!(prior.heavy || prior.crit) && ev.damage >= prior.damage)) {
+        slot.pending = ev;
+      }
+      slot.crit ||= ev.crit;
+    }
+  }
+
+  public update(elapsed: number, enemies: EnemySnapshot[], events: GameplayEvent[], climax = 0,
+    dt = 1 / 60, reducedMotion = false): void {
+    this.updateFlinches(Math.max(0, dt), events);
+    const motion = reducedMotion ? 0.15 : this.lowQuality ? 0.7 : 1;
     // Reset active pool cursors
     this.usedCounts.stalker = 0;
     this.usedCounts.warden = 0;
@@ -298,16 +398,9 @@ export class EnemyVisualPool {
           : 0;
       const airLift = airRatio > 0 ? Math.sin(airRatio * Math.PI) * (e.isBoss ? 0.55 : 2.35) : 0;
       const bodyY = groundY + airLift;
-      let crit = false;
-      if (e.hitFlash > 0) {
-        for (let j = 0; j < events.length; j++) {
-          const event = events[j];
-          if (event.type === 'enemy_hit' && event.crit && event.enemyId === e.id) {
-            crit = true;
-            break;
-          }
-        }
-      }
+      const flinch = this.flinches.get(e.id);
+      flinch?.pose(e, motion);
+      const crit = flinch?.crit ?? false;
       if (e.kind === 'stalker' || e.kind === 'warden') {
         const idx = this.usedCounts[e.kind];
         let rig = this.pools[e.kind][idx];
@@ -323,10 +416,10 @@ export class EnemyVisualPool {
           this.usedCounts[e.kind]++;
           if (!rig.root.parent) this.root.add(rig.root);
           rig.root.visible = true;
-          animateEnemyRig(rig, e, elapsed, bodyY, climax, crit);
+          animateEnemyRig(rig, e, elapsed, bodyY, climax, crit, flinch, motion);
         }
       } else {
-        this.swarm[e.kind].add(e, elapsed, bodyY, crit);
+        this.swarm[e.kind].add(e, bodyY, crit, flinch);
       }
 
       // 1. Ground contact shadow (shrinks subtly while enemy is launched airborne!)
@@ -477,7 +570,7 @@ export class EnemyVisualPool {
       }
     }
 
-    for (let i = 0; i < SWARM_KINDS.length; i++) this.swarm[SWARM_KINDS[i]].submit(elapsed);
+    for (let i = 0; i < SWARM_KINDS.length; i++) this.swarm[SWARM_KINDS[i]].submit(elapsed, motion);
 
     // Hide unused rigs in each pool
     for (let k = 0; k < BOSSES.length; k++) {

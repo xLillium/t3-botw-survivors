@@ -39,16 +39,16 @@ export interface MeadowGrassOptions {
 const TAU = Math.PI * 2;
 
 export const HIGH_GRASS_COUNT = 26000;
-export const LOW_GRASS_COUNT = 11500;
-const PLAZA_RIM_TARGET = 260;
-const PLAZA_CRACK_TARGET = 390;
+export const LOW_GRASS_COUNT = 13800;
+const PLAZA_RIM_TARGET = 280;
+const PLAZA_CRACK_TARGET = 370;
 const MEADOW_SPARE_FACTOR = 1.12;
 /** Plaza candidates spread over this leading fraction of the candidate order. */
 const PLAZA_ORDER_SPAN = 0.86;
 const GRASS_FOOTPRINT = 0.36;
 const FLOWER_FOOTPRINT = 0.34;
 const LOW_FLOWER_FRACTION = 0.55;
-const LOW_QUALITY_WIDTH_BOOST = 1.22;
+const LOW_QUALITY_WIDTH_BOOST = 1.28;
 
 // Candidate record layout (floats per slot)
 const C_X = 0;
@@ -379,17 +379,18 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   float camDist = length(toCam);
   vec3 V = toCam / max(camDist, 1e-4);
 
-  // Root takes the exact ground colour, green body, golden-chartreuse tips
-  vec3 rootCol = vMgGroundColor * 0.92;
-  vec3 midCol = mix(vec3(0.175, 0.232, 0.044), vec3(0.245, 0.298, 0.056), vMgHueTint);
-  vec3 tipCol = mix(vec3(0.330, 0.392, 0.072), vec3(0.435, 0.468, 0.088), vMgHueTint);
+  // Root takes the exact ground colour, rich emerald-olive body, sunlit golden-chartreuse tips
+  vec3 rootCol = vMgGroundColor * 0.90;
+  vec3 midCol = mix(vec3(0.148, 0.214, 0.036), vec3(0.228, 0.284, 0.048), vMgHueTint);
+  vec3 tipCol = mix(vec3(0.320, 0.376, 0.056), vec3(0.455, 0.462, 0.072), vMgHueTint);
   vec3 albedo = mix(rootCol, midCol, smoothstep(0.0, 0.44, h));
   albedo = mix(albedo, tipCol, smoothstep(0.42, 1.0, h));
 
   // Shared cloud shadows + real directional cast shadows (identical to terrain)
+  // On Low quality (uCloudShadowStrength == 0), hold a balanced 0.86 sun factor so tips stay lush, not pale.
   float cloudSun = uCloudShadowStrength > 0.001
     ? mix(1.0, sampleBotwCloudSun(vMgWorldPos.xz, uWindScroll), uCloudShadowStrength)
-    : 1.0;
+    : 0.86;
   float dirShadow = sampleMeadowShadowMask();
 
   // Soft cel sun: roots use the terrain's ground term so the seam disappears
@@ -398,29 +399,29 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   float groundLit = smoothstep(-0.06, 0.24, L.y);
   float litStep = mix(groundLit, bladeLit, smoothstep(0.0, 0.35, h)) * mix(0.32, 1.0, dirShadow);
 
-  vec3 shadowFloor = mix(vec3(0.13, 0.19, 0.28), vec3(0.16, 0.08, 0.11), uClimax);
-  vec3 shadowTint = mix(vec3(0.48, 0.58, 0.72), max(uShadowColor * 1.28, shadowFloor), 0.65);
+  vec3 shadowFloor = mix(vec3(0.12, 0.18, 0.26), vec3(0.16, 0.08, 0.11), uClimax);
+  vec3 shadowTint = mix(vec3(0.44, 0.55, 0.68), max(uShadowColor * 1.22, shadowFloor), 0.65);
   vec3 shadowTone = albedo * shadowTint;
 
-  float waveHighlight = smoothstep(0.28, 0.92, vMgWindCrest) * smoothstep(0.26, 1.0, h);
-  float sunLightMod = mix(0.84, 1.08, cloudSun) + vMgWindCrest * 0.068 + waveHighlight * 0.16;
-  vec3 litTone = albedo * mix(vec3(1.0), uSunColor, mix(0.42, 0.68, uWarmth)) * sunLightMod;
-  litTone = mix(shadowTone * 1.12, litTone, mix(0.46, 1.0, cloudSun));
+  float waveHighlight = smoothstep(0.26, 0.90, vMgWindCrest) * smoothstep(0.24, 1.0, h);
+  float sunLightMod = mix(0.80, 1.08, cloudSun) + vMgWindCrest * 0.072 + waveHighlight * 0.19;
+  vec3 litTone = albedo * mix(vec3(1.0), uSunColor, mix(0.46, 0.70, uWarmth)) * sunLightMod;
+  litTone = mix(shadowTone * 1.10, litTone, mix(0.44, 1.0, cloudSun));
   vec3 col = mix(shadowTone, litTone, litStep);
 
   // Gentle turf-base occlusion
-  col *= mix(0.86, 1.0, smoothstep(0.0, 0.30, h));
+  col *= mix(0.84, 1.0, smoothstep(0.0, 0.30, h));
 
   // Beer-Lambert chlorophyll transmission when the sun shines through blades
   float bladeThick = mix(0.088, 0.020, h);
   vec3 chloroTrans = exp(-vec3(15.0, 6.5, 42.0) * bladeThick / max(abs(NdotL), 0.36));
   float backBase = max(dot(V, -L), 0.0);
   float backWrap = max(dot(-N, L), 0.0) * 0.65 + 0.35 * (backBase * backBase * backBase);
-  float sssAmt = (0.52 * backWrap + 0.30 * waveHighlight) * cloudSun * dirShadow * smoothstep(0.08, 0.5, h);
+  float sssAmt = (0.62 * backWrap + 0.38 * waveHighlight) * cloudSun * dirShadow * smoothstep(0.08, 0.48, h);
   col += albedo * chloroTrans * uSunColor * sssAmt;
 
   // Gust tip catchlight rolling across the meadow
-  col += uRimColor * pow(max(0.0001, h), 2.5) * (0.020 + 0.075 * waveHighlight)
+  col += uRimColor * pow(max(0.0001, h), 2.5) * (0.024 + 0.095 * waveHighlight)
        * cloudSun * mix(0.45, 1.0, dirShadow);
 
   // Warden sunset grade (matches terrain; no Blood Moon blackout)
@@ -502,13 +503,13 @@ const FLOWER_FRAGMENT_MAIN = /* glsl */ `
 
   float cloudSun = uCloudShadowStrength > 0.001
     ? mix(1.0, sampleBotwCloudSun(vFlWorldPos.xz, uWindScroll), uCloudShadowStrength)
-    : 1.0;
+    : 0.86;
   float dirShadow = sampleMeadowShadowMask();
 
   float NdotL = dot(N, L);
   float litStep = smoothstep(-0.2, 0.4, NdotL) * mix(0.32, 1.0, dirShadow);
-  vec3 shadowFloor = mix(vec3(0.13, 0.19, 0.28), vec3(0.16, 0.08, 0.11), uClimax);
-  vec3 shadowTone = albedo * mix(vec3(0.48, 0.58, 0.72), max(uShadowColor * 1.28, shadowFloor), 0.65);
+  vec3 shadowFloor = mix(vec3(0.12, 0.18, 0.26), vec3(0.16, 0.08, 0.11), uClimax);
+  vec3 shadowTone = albedo * mix(vec3(0.44, 0.55, 0.68), max(uShadowColor * 1.22, shadowFloor), 0.65);
   vec3 litTone = albedo * mix(vec3(1.0), uSunColor, mix(0.38, 0.62, uWarmth))
                * (mix(0.84, 1.08, cloudSun) + vFlCrest * 0.06);
   litTone = mix(shadowTone * 1.12, litTone, mix(0.46, 1.0, cloudSun));
@@ -868,11 +869,11 @@ export class MeadowGrass {
       if (rng() < pathT * 0.45 + wornT * 0.4) continue;
 
       const clump = valueNoise2D(x * 0.55 + 3.3, z * 0.55 - 1.2);
-      let height = 0.52 + 0.26 * (clump * 0.55 + rng() * 0.45);
+      let height = 0.46 + 0.23 * (clump * 0.55 + rng() * 0.45);
       height *= (1 - 0.5 * pathT) * (1 - 0.45 * wornT);
       height *= 0.8 + 0.2 * smoothstep(9.0, 11.5, r);
       // Broad tufts so neighbouring clumps overlap into one continuous carpet
-      const width = (1.18 + rng() * 0.36) * (1 + 0.2 * smoothstep(30, 46, r));
+      const width = (1.22 + rng() * 0.36) * (1 + 0.2 * smoothstep(30, 46, r));
       const y = getTerrainHeight(x, z);
       computeMeadowGroundColor(x, z, y, tmp, path, worn);
       write(meadow, meadowCount++, x, z, width, height, 0, tmp);
@@ -891,15 +892,15 @@ export class MeadowGrass {
       if (plaza >= 0.74) continue;
       if (sampleDirtPathMask(x, z) > 0.44) continue;
       if (rng() > 0.35 + 0.65 * (1 - plaza)) continue;
-      const height = 0.34 + 0.22 * clamp01((1 - plaza) * 0.6 + rng() * 0.4);
-      const width = 1.0 + rng() * 0.3;
+      const height = 0.30 + 0.20 * clamp01((1 - plaza) * 0.6 + rng() * 0.4);
+      const width = 0.96 + rng() * 0.28;
       computeMeadowGroundColor(x, z, getTerrainHeight(x, z), tmp);
       write(rim, rimCount++, x, z, width, height, -0.06, tmp);
     }
 
-    // 2b. Short tufts sprouting along slab joints (concentric courses + radial seams)
-    const courseWeights = [0, 0.35, 0.6, 1.2, 1.7, 2.0]; // PLAZA_COURSES[0..5]
-    const rowWeights = [0, 0.25, 0.45, 0.9, 1.4, 1.8, 1.2]; // rows 0..6
+    // 2b. Short delicate tufts sprouting along slab joints (concentric courses + radial seams)
+    const courseWeights = [0, 0.08, 0.32, 0.95, 1.85, 2.5]; // PLAZA_COURSES[0..5]
+    const rowWeights = [0, 0.06, 0.28, 0.85, 1.55, 2.2, 1.4]; // rows 0..6
     const pickWeighted = (weights: readonly number[]): number => {
       let total = 0;
       for (const w of weights) total += w;
@@ -917,7 +918,7 @@ export class MeadowGrass {
       let r: number;
       let theta: number;
       if (rng() < 0.58) {
-        r = PLAZA_COURSES[pickWeighted(courseWeights)] + (rng() - 0.5) * 0.05;
+        r = PLAZA_COURSES[pickWeighted(courseWeights)] + (rng() - 0.5) * 0.04;
         theta = rng() * TAU;
       } else {
         const row = pickWeighted(rowWeights);
@@ -927,15 +928,16 @@ export class MeadowGrass {
         const rIn = PLAZA_COURSES[row - 1];
         const rOut = PLAZA_COURSES[row];
         r = rIn + 0.08 + rng() * Math.max(0.01, rOut - rIn - 0.16);
-        theta = (n + (row % 2) * 0.48) * step + 0.073 * row + ((rng() - 0.5) * 0.05) / r;
+        theta = (n + (row % 2) * 0.48) * step + 0.073 * row + ((rng() - 0.5) * 0.04) / r;
       }
-      if (r <= PLAZA_INNER_CLEAR_RADIUS + 0.12) continue;
+      if (r <= PLAZA_INNER_CLEAR_RADIUS + 0.25) continue;
       const x = Math.cos(theta) * r;
       const z = Math.sin(theta) * r;
       const moss = valueNoise2D(x * 0.8 + 2.1, z * 0.8 - 3.7);
-      if (rng() > 0.25 + 0.75 * smoothstep(0.3, 0.7, moss)) continue;
-      const height = 0.2 + rng() * 0.18;
-      const width = 0.72 + rng() * 0.22;
+      if (rng() > 0.22 + 0.78 * smoothstep(0.32, 0.72, moss)) continue;
+      const outerBoost = smoothstep(3.5, 9.4, r);
+      const height = (0.16 + rng() * 0.15) * (0.78 + 0.34 * outerBoost);
+      const width = (0.44 + rng() * 0.22) * (0.85 + 0.25 * outerBoost);
       computeMeadowGroundColor(x, z, getTerrainHeight(x, z), tmp).lerp(PLAZA_CRACK_MOSS, 0.65);
       write(crack, crackCount++, x, z, width, height, -0.1, tmp);
     }

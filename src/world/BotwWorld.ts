@@ -1497,7 +1497,7 @@ export class BotwWorld {
         // 7. Shared drifting cumulus cloud shadows + spring-wind shimmer + real cast shadows
         float cloudSun = uCloudShadowStrength > 0.001
           ? mix(1.0, sampleBotwCloudSun(wp, uWindScroll), uCloudShadowStrength)
-          : 1.0;
+          : 0.86;
         vec2 windSample = evalMeadowSpringWind(wp, 0.5);
         float windCrest = windSample.y * (1.0 - trailMask * 0.85) * (1.0 - cliffMask) * (1.0 - plazaMask * 0.92);
         float dirShadow = sampleMeadowShadowMask();
@@ -1505,14 +1505,14 @@ export class BotwWorld {
         // Soft BotW cel terrain shading (mid-low contrast so hero, enemies & telegraphs dominate)
         float NdotL = dot(N, L);
         float litStep = smoothstep(-0.06, 0.24, NdotL) * mix(0.32, 1.0, dirShadow);
-        vec3 shadowFloor = mix(vec3(0.13, 0.19, 0.28), vec3(0.16, 0.08, 0.11), uClimax);
-        vec3 shadowTint = mix(vec3(0.48, 0.58, 0.72), max(uShadowColor * 1.28, shadowFloor), 0.65);
+        vec3 shadowFloor = mix(vec3(0.12, 0.18, 0.26), vec3(0.16, 0.08, 0.11), uClimax);
+        vec3 shadowTint = mix(vec3(0.44, 0.55, 0.68), max(uShadowColor * 1.22, shadowFloor), 0.65);
         vec3 shadowTone = baseCol * shadowTint;
 
-        float sunLightMod = mix(0.84, 1.08, cloudSun) + windCrest * 0.068;
-        vec3 litTone = baseCol * mix(vec3(1.0), uSunColor, mix(0.42, 0.68, uWarmth)) * sunLightMod;
+        float sunLightMod = mix(0.80, 1.08, cloudSun) + windCrest * 0.072;
+        vec3 litTone = baseCol * mix(vec3(1.0), uSunColor, mix(0.46, 0.70, uWarmth)) * sunLightMod;
         // Cool sky-filled pockets inside drifting cloud shadows (matches grass identically!)
-        litTone = mix(shadowTone * 1.12, litTone, mix(0.46, 1.0, cloudSun));
+        litTone = mix(shadowTone * 1.10, litTone, mix(0.44, 1.0, cloudSun));
 
         vec3 col = mix(shadowTone, litTone, litStep);
 

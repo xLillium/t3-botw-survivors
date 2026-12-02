@@ -89,6 +89,20 @@ export class Game {
   };
   private smoothedFps = 60;
   private lastPerfTime = 0;
+  private readonly perfTiming = {
+    simMs: 0,
+    heroMs: 0,
+    worldMs: 0,
+    enemyMs: 0,
+    pickupMs: 0,
+    vfxMs: 0,
+    soundMs: 0,
+    uiMs: 0,
+    resizeMs: 0,
+    renderCpuMs: 0,
+    diagMs: 0,
+    totalCpuMs: 0,
+  };
   private readonly tmpHeroFeet = new THREE.Vector3();
   private readonly tmpHeroHead = new THREE.Vector3();
   private readonly tmpOpticalPos = new THREE.Vector3();
@@ -522,13 +536,16 @@ export class Game {
     }
 
     const prevPhase = this.snapshot.phase;
+    const t0 = performance.now();
     this.snapshot = this.engine.step(delta, this.inputIntent);
+    const t1 = performance.now();
     if (prevPhase === 'playing' && this.snapshot.phase !== 'playing') {
       this.input.clearInputs();
     }
     this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
     this.processMetaProgress(this.snapshot);
     this.syncVisuals(delta, this.snapshot);
+    const t2 = performance.now();
     this.sound.processEvents(this.snapshot.events);
     this.sound.setWind(
       THREE.MathUtils.clamp(this.wind.baseStrength, 0, 1),
@@ -537,7 +554,13 @@ export class Game {
     );
     this.sound.update(delta, this.snapshot);
     this.postPipeline.setLowHealth(this.lowHealthIntensity, this.sound.getHeartbeatPulse());
+    const t3 = performance.now();
     this.ui.update(this.snapshot);
+    const t4 = performance.now();
+    const pt = this.perfTiming;
+    pt.simMs = pt.simMs * 0.85 + (t1 - t0) * 0.15;
+    pt.soundMs = pt.soundMs * 0.85 + (t3 - t2) * 0.15;
+    pt.uiMs = pt.uiMs * 0.85 + (t4 - t3) * 0.15;
   }
 
   private updateThreatGlance(dt: number, snap: WorldSnapshot): void {
@@ -668,8 +691,10 @@ export class Game {
     motion.windStrength = this.wind.strength;
     motion.windGust = this.wind.heroGust;
     motion.lowQuality = this.qualityLevel === 'low';
+    const th0 = performance.now();
     this.heroAnimator.update(animDt || 1 / 60, animElapsed, motion);
     this.heroRig.root.updateMatrixWorld(true);
+    const th1 = performance.now();
 
     // Emit footstep dust & subtle step audio right at the grounded foot bone position
     const foot = this.heroAnimator.consumeFootstep();
@@ -701,10 +726,21 @@ export class Game {
     this.postPipeline.update(dt);
     // Pass real dt to world, enemies, pickups, and VFX so spring-back, wildlife, flinch, and pickup pops resolve cleanly
     const freshEvents = isFreshEvents ? snap.events : Game.EMPTY_EVENTS;
+    const tw0 = performance.now();
     this.world.update(dt, animElapsed, snap, this.reducedMotion, this.wind);
+    const tw1 = performance.now();
     this.enemyPool.update(animElapsed, snap.enemies, freshEvents, this.climax, dt, this.reducedMotion);
+    const tw2 = performance.now();
     this.pickupPool.update(dt, animElapsed, snap.pickups, freshEvents, p.x, p.z, this.reducedMotion);
+    const tw3 = performance.now();
     this.vfx.update(dt, animElapsed, snap, this.reducedMotion, this.camera);
+    const tw4 = performance.now();
+    const pt = this.perfTiming;
+    pt.heroMs = pt.heroMs * 0.85 + (th1 - th0) * 0.15;
+    pt.worldMs = pt.worldMs * 0.85 + (tw1 - tw0) * 0.15;
+    pt.enemyMs = pt.enemyMs * 0.85 + (tw2 - tw1) * 0.15;
+    pt.pickupMs = pt.pickupMs * 0.85 + (tw3 - tw2) * 0.15;
+    pt.vfxMs = pt.vfxMs * 0.85 + (tw4 - tw3) * 0.15;
 
     this.cameraRig.update(
       dt,
@@ -739,15 +775,25 @@ export class Game {
   }
 
   private render(): void {
+    const tr0 = performance.now();
     this.maxDpr = this.computeMaxDpr();
     if (resizeRenderer(this.renderer, this.camera, this.maxDpr)) {
       this.postPipeline.setSize(this.canvas.clientWidth, this.canvas.clientHeight);
       this.world.setQuality(this.effectiveWorldQuality());
       this.engine.setViewAspect(this.camera.aspect);
     }
+    const tr1 = performance.now();
     this.renderer.info.reset();
     this.postPipeline.render();
+    const tr2 = performance.now();
     this.publishDiagnostics();
+    const tr3 = performance.now();
+    const pt = this.perfTiming;
+    pt.resizeMs = pt.resizeMs * 0.85 + (tr1 - tr0) * 0.15;
+    pt.renderCpuMs = pt.renderCpuMs * 0.85 + (tr2 - tr1) * 0.15;
+    pt.diagMs = pt.diagMs * 0.85 + (tr3 - tr2) * 0.15;
+    pt.totalCpuMs =
+      pt.simMs + pt.heroMs + pt.worldMs + pt.enemyMs + pt.pickupMs + pt.vfxMs + pt.soundMs + pt.uiMs + pt.resizeMs + pt.renderCpuMs + pt.diagMs;
   }
 
   private setQuality(quality: GraphicsQuality): void {
@@ -1022,6 +1068,24 @@ export class Game {
     d.renderer.triangles = info.render.triangles;
     d.renderer.geometries = info.memory.geometries;
     d.renderer.textures = info.memory.textures;
+    d.renderer.programs = info.programs ? info.programs.length : 0;
+    const pf = d.perf ??= {
+      simMs: 0, heroMs: 0, worldMs: 0, enemyMs: 0, pickupMs: 0, vfxMs: 0,
+      soundMs: 0, uiMs: 0, resizeMs: 0, renderCpuMs: 0, diagMs: 0, totalCpuMs: 0,
+    };
+    const pt = this.perfTiming;
+    pf.simMs = Math.round(pt.simMs * 1000) / 1000;
+    pf.heroMs = Math.round(pt.heroMs * 1000) / 1000;
+    pf.worldMs = Math.round(pt.worldMs * 1000) / 1000;
+    pf.enemyMs = Math.round(pt.enemyMs * 1000) / 1000;
+    pf.pickupMs = Math.round(pt.pickupMs * 1000) / 1000;
+    pf.vfxMs = Math.round(pt.vfxMs * 1000) / 1000;
+    pf.soundMs = Math.round(pt.soundMs * 1000) / 1000;
+    pf.uiMs = Math.round(pt.uiMs * 1000) / 1000;
+    pf.resizeMs = Math.round(pt.resizeMs * 1000) / 1000;
+    pf.renderCpuMs = Math.round(pt.renderCpuMs * 1000) / 1000;
+    pf.diagMs = Math.round(pt.diagMs * 1000) / 1000;
+    pf.totalCpuMs = Math.round(pt.totalCpuMs * 1000) / 1000;
     d.canvas.clientWidth = this.canvas.clientWidth;
     d.canvas.clientHeight = this.canvas.clientHeight;
     d.canvas.width = this.canvas.width;

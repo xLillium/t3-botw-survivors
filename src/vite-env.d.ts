@@ -19,6 +19,21 @@ interface ThreeGameDiagnostics {
     triangles: number;
     geometries: number;
     textures: number;
+    programs?: number;
+  };
+  perf?: {
+    simMs: number;
+    heroMs: number;
+    worldMs: number;
+    enemyMs: number;
+    pickupMs: number;
+    vfxMs: number;
+    soundMs: number;
+    uiMs: number;
+    resizeMs: number;
+    renderCpuMs: number;
+    diagMs: number;
+    totalCpuMs: number;
   };
   canvas: {
     clientWidth: number;

@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { getTerrainHeight } from '../types/contracts';
 import { createSeededRandom } from '../utils/random';
+import type { InstanceTransformSource } from './AmbientWildlife';
 import {
   MEADOW_CLOUD_SHADOW_GLSL,
   MEADOW_DIR_SHADOW_GLSL,
   MEADOW_NOISE_GLSL,
   MEADOW_PARTING_GLSL,
   MEADOW_SPRING_WIND_GLSL,
+  MEADOW_VERTEX_POINT_LIGHTS_GLSL,
   PLAZA_BLOCKS,
   PLAZA_COURSES,
   PLAZA_INNER_CLEAR_RADIUS,
@@ -20,8 +22,8 @@ import {
 } from './MeadowShaders';
 
 /**
- * Lush BotW-style meadow carpet: one instanced draw call of curved, tapered,
- * wide-based grass tufts that melt into the terrain colour at their roots,
+ * Lush BotW-style meadow carpet: frustum-culled spatial chunks of instanced,
+ * curved, tapered, wide-based grass tufts that melt into the terrain colour at their roots,
  * plus meadow herbs and seed heads swaying in the same rolling spring wind and
  * parting around the hero and enemies through WILDSONG's 16-slot pushers.
  *
@@ -430,6 +432,41 @@ function buildDetailGeometry(form: DetailForm, alternate = false): THREE.BufferG
 // Shaders
 // ============================================================================
 
+/**
+ * World-scale lighting that varies over metres, evaluated once per vertex
+ * instead of per fragment: drifting cloud shadows (3-30m features) and the
+ * VFX/shrine point-light sum (12-14m range). Directional shadow-map lookups,
+ * root-to-tip albedo, SSS and the shrine canopy dapple stay per fragment.
+ * Call after the final world position and world normal are known.
+ */
+const MEADOW_VERTEX_LIGHTING_PARS = /* glsl */ `
+  uniform vec2 uWindScroll;
+  uniform float uCloudShadowStrength;
+  varying float vMeadowCloudSun;
+  #if NUM_POINT_LIGHTS > 0
+    varying vec3 vMeadowPointFront;
+    varying vec3 vMeadowPointBack;
+  #endif
+  ${MEADOW_NOISE_GLSL}
+  ${MEADOW_CLOUD_SHADOW_GLSL}
+  ${MEADOW_VERTEX_POINT_LIGHTS_GLSL}
+
+  void meadowVertexLighting(vec3 worldPos, vec3 worldNormal) {
+    vMeadowCloudSun = uCloudShadowStrength > 0.001
+      ? mix(1.0, sampleBotwCloudSun(worldPos.xz, uWindScroll), uCloudShadowStrength)
+      : 0.86;
+    #if NUM_POINT_LIGHTS > 0
+      // Same front/back normals the fragment shader derives from the varying.
+      vec3 nFront = normalize(worldNormal + vec3(0.0, 1e-5, 0.0));
+      vec3 nBack = normalize(vec3(-nFront.x * 0.5, abs(nFront.y) + 0.35, -nFront.z * 0.5));
+      vec3 viewFront = normalize((viewMatrix * vec4(nFront, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
+      vec3 viewBack = normalize((viewMatrix * vec4(nBack, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
+      evalMeadowPointLightPair((viewMatrix * vec4(worldPos, 1.0)).xyz, viewFront, viewBack,
+        vMeadowPointFront, vMeadowPointBack);
+    #endif
+  }
+`;
+
 const GRASS_VERTEX_PARS = /* glsl */ `
   attribute vec3 aBladeMeta;   // x = hueTint, y = phase, z = bend stiffness
   attribute vec3 aGroundColor; // linear terrain colour under the root
@@ -444,6 +481,7 @@ const GRASS_VERTEX_PARS = /* glsl */ `
   varying vec3 vMgWorldPos;
   ${MEADOW_SPRING_WIND_GLSL}
   ${MEADOW_PARTING_GLSL}
+  ${MEADOW_VERTEX_LIGHTING_PARS}
 `;
 
 // These batches span the whole plateau. Skip wind, wakes and shadow transforms for
@@ -514,6 +552,7 @@ const GRASS_VERTEX_MAIN = /* glsl */ `
   mgN = normalize(mgN + vec3(0.0, 1e-5, 0.0));
   vMgNormal = normalize(mix(mgN, vec3(0.0, 1.0, 0.0), 0.28));
   vMgWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+  meadowVertexLighting(vMgWorldPos, vMgNormal);
 `;
 
 const MEADOW_FRAGMENT_PARS = /* glsl */ `
@@ -525,8 +564,23 @@ const MEADOW_FRAGMENT_PARS = /* glsl */ `
   uniform float uCloudShadowStrength;
   uniform float uWarmth;
   uniform float uClimax;
+  varying float vMeadowCloudSun;
+  #if NUM_POINT_LIGHTS > 0
+    varying vec3 vMeadowPointFront;
+    varying vec3 vMeadowPointBack;
+  #endif
   ${MEADOW_NOISE_GLSL}
   ${MEADOW_CLOUD_SHADOW_GLSL}
+
+  // Same result as evalMeadowPointLights(viewN, albedo) with the light sum
+  // hoisted to the vertex stage; back faces use the flipped blade normal.
+  vec3 meadowPointLight(vec3 albedo) {
+    #if NUM_POINT_LIGHTS > 0
+      return (gl_FrontFacing ? vMeadowPointFront : vMeadowPointBack) * (albedo * 0.65 + vec3(0.06));
+    #else
+      return vec3(0.0);
+    #endif
+  }
 `;
 
 const GRASS_FRAGMENT_PARS = /* glsl */ `
@@ -561,9 +615,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   albedo = mix(rootCol, albedo, bladeDetail);
 
   // Shared cloud shadows + real directional cast shadows (identical to terrain)
-  float cloudSun = uCloudShadowStrength > 0.001
-    ? mix(1.0, sampleBotwCloudSun(vMgWorldPos.xz, uWindScroll), uCloudShadowStrength)
-    : 0.86;
+  float cloudSun = vMeadowCloudSun;
   float dirShadow = sampleMeadowShadowMask();
 
   // Soft cel sun: roots use the terrain's ground term so the seam disappears
@@ -594,7 +646,8 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   col += albedo * chloroTrans * uSunColor * sssAmt * bladeDetail;
 
   // Gust tip catchlight rolling across the meadow
-  col += uRimColor * pow(max(0.0001, h), 2.5) * (.024 + .065 * uWarmth + .095 * waveHighlight)
+  float hTip = max(0.0001, h);
+  col += uRimColor * (hTip * hTip * sqrt(hTip)) * (.024 + .065 * uWarmth + .095 * waveHighlight)
        * cloudSun * dirShadow * bladeDetail;
 
   // Warden sunset grade (matches terrain; no Blood Moon blackout)
@@ -607,8 +660,7 @@ const GRASS_FRAGMENT_MAIN = /* glsl */ `
   // Strictly sub-bloom base clamp, then apply dynamic VFX point lights
   col = clamp(col, vec3(0.0), vec3(0.92));
   col = shadeShrineClearing(col, vMgWorldPos.xz, vClearing, uWindScroll);
-  vec3 viewN = normalize((viewMatrix * vec4(N, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
-  outgoingLight = min(col + evalMeadowPointLights(viewN, albedo), vec3(0.98));
+  outgoingLight = min(col + meadowPointLight(albedo), vec3(0.98));
   #include <opaque_fragment>
 `;
 
@@ -627,6 +679,7 @@ const FLOWER_VERTEX_PARS = /* glsl */ `
   varying vec3 vFlWorldPos;
   ${MEADOW_SPRING_WIND_GLSL}
   ${MEADOW_PARTING_GLSL}
+  ${MEADOW_VERTEX_LIGHTING_PARS}
 `;
 
 const FLOWER_VERTEX_MAIN = /* glsl */ `
@@ -669,6 +722,7 @@ const FLOWER_VERTEX_MAIN = /* glsl */ `
 
   vFlNormal = normalize(mat3(modelMatrix) * (flInst * (plantNormal * flInvSq)) + vec3(0.0, 1e-5, 0.0));
   vFlWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+  meadowVertexLighting(vFlWorldPos, vFlNormal);
 `;
 
 const FLOWER_FRAGMENT_PARS = /* glsl */ `
@@ -700,9 +754,7 @@ const FLOWER_FRAGMENT_MAIN = /* glsl */ `
   albedo = mix(albedo, blade, isPetal);
   albedo *= mix(0.72, 1.06, smoothstep(0.0, 0.82, vFlHeightT));
 
-  float cloudSun = uCloudShadowStrength > 0.001
-    ? mix(1.0, sampleBotwCloudSun(vFlWorldPos.xz, uWindScroll), uCloudShadowStrength)
-    : 0.86;
+  float cloudSun = vMeadowCloudSun;
   float dirShadow = sampleMeadowShadowMask();
 
   float NdotL = dot(N, L);
@@ -725,8 +777,7 @@ const FLOWER_FRAGMENT_MAIN = /* glsl */ `
   }
 
   col = clamp(col, vec3(0.0), vec3(0.92));
-  vec3 viewN = normalize((viewMatrix * vec4(N, 0.0)).xyz + vec3(0.0, 1e-5, 0.0));
-  outgoingLight = min(col + evalMeadowPointLights(viewN, albedo), vec3(0.98));
+  outgoingLight = min(col + meadowPointLight(albedo), vec3(0.98));
   #include <opaque_fragment>
 `;
 
@@ -822,23 +873,192 @@ const FLOWER_SPECIES: readonly FlowerSpecies[] = [
 // MeadowGrass
 // ============================================================================
 
+/**
+ * One spatial bucket of an instanced batch. Instances keep the global seeded
+ * placement order inside each chunk, so the Low tier (a global prefix) is
+ * always a per-chunk prefix of `lowCount` instances: no rebuild on toggle.
+ */
+interface MeadowChunk {
+  readonly mesh: THREE.InstancedMesh;
+  readonly attrs: readonly THREE.InstancedBufferAttribute[];
+  fill: number;
+  lowCount: number;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+/**
+ * Grass: a 4x4 grid over the 95m plateau (~23.8m cells). Measured on the seeded
+ * scenes, the heroic 3/4 view draws ~10 chunks / ~70% of tufts at 1280x720 and
+ * ~6 chunks / ~54% at 390x844; 5x5 and 6x6 add 6-10 draws for no further cut
+ * on desktop. Botanicals stay one tight-bounded chunk per species: even 2x2
+ * quadrants were 100% in view on desktop, so splitting them only adds draws.
+ */
+const GRASS_CHUNK_GRID = 4;
+const FLOWER_CHUNK_GRID = 1;
+/** Bounds padding around instance origins: blade reach x Low width boost plus full gust/parting bend. */
+const GRASS_CHUNK_PAD_XZ = 2.4;
+const GRASS_CHUNK_PAD_UP = 2.0;
+const FLOWER_CHUNK_PAD_XZ = 1.8;
+const FLOWER_CHUNK_PAD_UP = 1.6;
+const CHUNK_PAD_DOWN = 0.3;
+
+function chunkCell(x: number, z: number, grid: number, extent: number): number {
+  const size = (2 * extent) / grid;
+  const cx = Math.min(grid - 1, Math.max(0, Math.floor((x + extent) / size)));
+  const cz = Math.min(grid - 1, Math.max(0, Math.floor((z + extent) / size)));
+  return cz * grid + cx;
+}
+
+/** A chunk geometry that shares the base vertex/index buffers (uploaded once). */
+function createChunkGeometry(base: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setIndex(base.getIndex());
+  for (const name of Object.keys(base.attributes)) {
+    const attr = base.getAttribute(name);
+    if (!(attr instanceof THREE.InstancedBufferAttribute)) geo.setAttribute(name, attr);
+  }
+  return geo;
+}
+
+function createChunk(
+  base: THREE.BufferGeometry,
+  material: THREE.Material,
+  capacity: number,
+  instanced: readonly [name: string, itemSize: number][],
+  name: string,
+): MeadowChunk {
+  const geo = createChunkGeometry(base);
+  const attrs = instanced.map(([attrName, itemSize]) => {
+    const attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity * itemSize), itemSize);
+    geo.setAttribute(attrName, attr);
+    return attr;
+  });
+  const mesh = new THREE.InstancedMesh(geo, material, capacity);
+  mesh.name = name;
+  mesh.frustumCulled = true;
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  mesh.boundingBox = new THREE.Box3();
+  mesh.boundingSphere = new THREE.Sphere();
+  return { mesh, attrs, fill: 0, lowCount: 0, minX: 0, minY: 0, minZ: 0, maxX: 0, maxY: 0, maxZ: 0 };
+}
+
+function beginChunk(chunk: MeadowChunk): void {
+  chunk.fill = 0;
+  chunk.lowCount = 0;
+  chunk.minX = chunk.minY = chunk.minZ = Infinity;
+  chunk.maxX = chunk.maxY = chunk.maxZ = -Infinity;
+}
+
+function growChunk(chunk: MeadowChunk, x: number, y: number, z: number): void {
+  if (x < chunk.minX) chunk.minX = x;
+  if (y < chunk.minY) chunk.minY = y;
+  if (z < chunk.minZ) chunk.minZ = z;
+  if (x > chunk.maxX) chunk.maxX = x;
+  if (y > chunk.maxY) chunk.maxY = y;
+  if (z > chunk.maxZ) chunk.maxZ = z;
+}
+
+/** Tight world bounds: padded AABB of instance origins and a sphere through the farthest origin. */
+function sealChunk(chunk: MeadowChunk, padXZ: number, padUp: number): void {
+  const { mesh } = chunk;
+  const box = mesh.boundingBox!;
+  const sphere = mesh.boundingSphere!;
+  mesh.instanceMatrix.needsUpdate = true;
+  for (const attr of chunk.attrs) attr.needsUpdate = true;
+  if (chunk.fill === 0) {
+    box.makeEmpty();
+    sphere.set(sphere.center.set(0, 0, 0), 0);
+    return;
+  }
+  box.min.set(chunk.minX - padXZ, chunk.minY - CHUNK_PAD_DOWN, chunk.minZ - padXZ);
+  box.max.set(chunk.maxX + padXZ, chunk.maxY + padUp, chunk.maxZ + padXZ);
+  const cx = (chunk.minX + chunk.maxX) * 0.5;
+  const cy = (chunk.minY + chunk.maxY) * 0.5;
+  const cz = (chunk.minZ + chunk.maxZ) * 0.5;
+  const m = mesh.instanceMatrix.array;
+  let maxDistSq = 0;
+  for (let i = 0; i < chunk.fill; i++) {
+    const o = i * 16;
+    const dx = m[o + 12] - cx;
+    const dy = m[o + 13] - cy;
+    const dz = m[o + 14] - cz;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d > maxDistSq) maxDistSq = d;
+  }
+  sphere.center.set(cx, cy, cz);
+  sphere.radius = Math.sqrt(maxDistSq) + Math.hypot(padXZ, padUp);
+}
+
+function setChunkCount(chunk: MeadowChunk, count: number): void {
+  chunk.mesh.count = count;
+  chunk.mesh.visible = count > 0;
+}
+
+/**
+ * Read-only view of the packed grass in global placement order (index i is
+ * the i-th accepted tuft, exactly as the former single InstancedMesh), so
+ * habitat sampling stays deterministic across chunking.
+ */
+class MeadowGrassInstances implements InstanceTransformSource {
+  /** Tufts drawn at the current quality tier. */
+  count = 0;
+
+  private readonly chunks: readonly MeadowChunk[];
+  private readonly placedChunk: Uint16Array;
+  private readonly placedLocal: Uint32Array;
+  private readonly available: () => number;
+
+  constructor(
+    chunks: readonly MeadowChunk[],
+    placedChunk: Uint16Array,
+    placedLocal: Uint32Array,
+    available: () => number,
+  ) {
+    this.chunks = chunks;
+    this.placedChunk = placedChunk;
+    this.placedLocal = placedLocal;
+    this.available = available;
+  }
+
+  getMatrixAt(index: number, matrix: THREE.Matrix4): THREE.Matrix4 {
+    if (index < 0 || index >= this.available()) return matrix.identity();
+    return matrix.fromArray(this.chunks[this.placedChunk[index]].mesh.instanceMatrix.array, this.placedLocal[index] * 16);
+  }
+}
+
 export class MeadowGrass {
   readonly group: THREE.Group;
-  readonly grassMesh: THREE.InstancedMesh;
+  /** Global-order view of every placed tuft (count + getMatrixAt), for habitat sampling. */
+  readonly grassMesh: MeadowGrassInstances;
+  /** Frustum-culled spatial chunks of the grass carpet (shared geometry buffers + material). */
+  readonly grassChunks: readonly THREE.InstancedMesh[];
+  /** Every frustum-culled botanical chunk mesh, all species. */
   readonly flowerMeshes: readonly THREE.InstancedMesh[];
 
   private readonly grassGeometry: THREE.BufferGeometry;
   private readonly grassMaterial: THREE.MeshToonMaterial;
+  private readonly grassChunkList: MeadowChunk[] = [];
+  private readonly flowerGeometries: THREE.BufferGeometry[] = [];
   private readonly flowerMaterials: THREE.MeshToonMaterial[] = [];
+  private readonly flowerChunkLists: MeadowChunk[][] = [];
   private readonly widthBoost = { value: 1.0 };
 
   /** Candidate records in final (interleaved) placement order. */
   private readonly candidates: Float32Array;
   private readonly candidateCount: number;
-  private readonly bladeMeta: Float32Array;
-  private readonly groundColors: Float32Array;
-  private readonly bladeMetaAttr: THREE.InstancedBufferAttribute;
-  private readonly groundColorAttr: THREE.InstancedBufferAttribute;
+  /** Chunk index for each grass candidate / flower slot (fixed by position). */
+  private readonly candidateChunk: Uint16Array;
+  private readonly flowerSlotChunk: Uint16Array[] = [];
+  private readonly placedChunk = new Uint16Array(HIGH_GRASS_COUNT);
+  private readonly placedLocal = new Uint32Array(HIGH_GRASS_COUNT);
 
   private readonly flowerSlots: Float32Array[] = [];
   private readonly flowerAvailable: number[] = [];
@@ -855,6 +1075,8 @@ export class MeadowGrass {
 
     this.group = new THREE.Group();
     this.group.name = 'MeadowGrass';
+    this.group.matrixAutoUpdate = false;
+    this.group.updateMatrix();
 
     // ---------------------------------------------------------------- grass
     const generated = this.generateGrassCandidates(arenaRadius);
@@ -862,19 +1084,12 @@ export class MeadowGrass {
     this.candidateCount = generated.count;
 
     this.grassGeometry = buildStylizedGrassTuftGeometry();
-    this.bladeMeta = new Float32Array(HIGH_GRASS_COUNT * 3);
-    this.groundColors = new Float32Array(HIGH_GRASS_COUNT * 3);
-    this.bladeMetaAttr = new THREE.InstancedBufferAttribute(this.bladeMeta, 3);
-    this.groundColorAttr = new THREE.InstancedBufferAttribute(this.groundColors, 3);
-    this.grassGeometry.setAttribute('aBladeMeta', this.bladeMetaAttr);
-    this.grassGeometry.setAttribute('aGroundColor', this.groundColorAttr);
-
     this.grassMaterial = new THREE.MeshToonMaterial({ color: '#ffffff', side: THREE.DoubleSide, fog: true });
     const grassUniforms: Record<string, THREE.IUniform> = {
       ...(uniforms as unknown as Record<string, THREE.IUniform>),
       uLowQualityWidthBoost: this.widthBoost,
     };
-    this.grassMaterial.customProgramCacheKey = () => 'wildsong_meadow_grass_v3';
+    this.grassMaterial.customProgramCacheKey = () => 'wildsong_meadow_grass_v4';
     this.grassMaterial.onBeforeCompile = (shader) => {
       injectMeadowShader(
         shader,
@@ -886,19 +1101,45 @@ export class MeadowGrass {
       );
     };
 
-    this.grassMesh = new THREE.InstancedMesh(this.grassGeometry, this.grassMaterial, HIGH_GRASS_COUNT);
-    this.grassMesh.name = 'LushMeadowCarpet';
-    this.grassMesh.frustumCulled = false;
-    this.grassMesh.castShadow = false;
-    this.grassMesh.receiveShadow = true;
-    this.group.add(this.grassMesh);
+    // Bucket candidates by cell (placement order is untouched); only non-empty cells get a mesh.
+    const grassExtent = arenaRadius + 1.6;
+    const cellCapacity = new Uint32Array(GRASS_CHUNK_GRID * GRASS_CHUNK_GRID);
+    const candidateCell = new Uint16Array(this.candidateCount);
+    for (let i = 0; i < this.candidateCount; i++) {
+      const o = i * C_STRIDE;
+      const cell = chunkCell(this.candidates[o + C_X], this.candidates[o + C_Z], GRASS_CHUNK_GRID, grassExtent);
+      candidateCell[i] = cell;
+      cellCapacity[cell]++;
+    }
+    const cellChunk = new Int32Array(cellCapacity.length).fill(-1);
+    for (let cell = 0; cell < cellCapacity.length; cell++) {
+      if (cellCapacity[cell] === 0) continue;
+      cellChunk[cell] = this.grassChunkList.length;
+      const chunk = createChunk(
+        this.grassGeometry,
+        this.grassMaterial,
+        cellCapacity[cell],
+        [['aBladeMeta', 3], ['aGroundColor', 3]],
+        `LushMeadowCarpet_${cell % GRASS_CHUNK_GRID}_${Math.floor(cell / GRASS_CHUNK_GRID)}`,
+      );
+      this.grassChunkList.push(chunk);
+      this.group.add(chunk.mesh);
+    }
+    this.candidateChunk = new Uint16Array(this.candidateCount);
+    for (let i = 0; i < this.candidateCount; i++) this.candidateChunk[i] = cellChunk[candidateCell[i]];
+    this.grassChunks = this.grassChunkList.map((chunk) => chunk.mesh);
+    this.grassMesh = new MeadowGrassInstances(
+      this.grassChunkList,
+      this.placedChunk,
+      this.placedLocal,
+      () => this.availableGrass,
+    );
 
     // ------------------------------------------------------------ flowers
     const flowerMeshes: THREE.InstancedMesh[] = [];
     for (const species of FLOWER_SPECIES) {
       const form = species.shape;
       const geo = typeof form === 'string' ? buildDetailGeometry(form) : buildWildflowerGeometry(form);
-      geo.setAttribute('aHabit', new THREE.InstancedBufferAttribute(new Float32Array(species.count), 1));
       const mat = new THREE.MeshToonMaterial({ color: '#ffffff', side: THREE.DoubleSide, fog: true });
       const flowerUniforms: Record<string, THREE.IUniform> = {
         ...(uniforms as unknown as Record<string, THREE.IUniform>),
@@ -909,7 +1150,7 @@ export class MeadowGrass {
         uStemColor: { value: new THREE.Color(species.stem) },
       };
       if (geo.hasAttribute('aHabitOffset')) mat.defines = { ...mat.defines, MEADOW_ALTERNATE_FORM: 1 };
-      mat.customProgramCacheKey = () => 'wildsong_meadow_botanicals_v3';
+      mat.customProgramCacheKey = () => 'wildsong_meadow_botanicals_v4';
       mat.onBeforeCompile = (shader) => {
         injectMeadowShader(
           shader,
@@ -920,16 +1161,43 @@ export class MeadowGrass {
           FLOWER_FRAGMENT_MAIN,
         );
       };
-      const mesh = new THREE.InstancedMesh(geo, mat, species.count);
-      mesh.name = typeof form === 'string' ? species.name : `Wildflower_${species.name}`;
-      mesh.frustumCulled = false;
-      mesh.castShadow = false;
-      mesh.receiveShadow = true;
+
+      const slots = this.generateFlowerSlots(species, arenaRadius);
+      const slotCount = slots.length / F_STRIDE;
+      const grid = FLOWER_CHUNK_GRID;
+      const capacity = new Uint32Array(grid * grid);
+      const slotCell = new Uint16Array(slotCount);
+      for (let i = 0; i < slotCount; i++) {
+        const cell = chunkCell(slots[i * F_STRIDE + F_X], slots[i * F_STRIDE + F_Z], grid, arenaRadius);
+        slotCell[i] = cell;
+        capacity[cell]++;
+      }
+      const speciesCellChunk = new Int32Array(capacity.length).fill(-1);
+      const chunks: MeadowChunk[] = [];
+      const baseName = typeof form === 'string' ? species.name : `Wildflower_${species.name}`;
+      for (let cell = 0; cell < capacity.length; cell++) {
+        if (capacity[cell] === 0) continue;
+        speciesCellChunk[cell] = chunks.length;
+        const chunk = createChunk(
+          geo,
+          mat,
+          Math.min(capacity[cell], species.count),
+          [['aHabit', 1]],
+          grid === 1 ? baseName : `${baseName}_${cell % grid}_${Math.floor(cell / grid)}`,
+        );
+        chunks.push(chunk);
+        flowerMeshes.push(chunk.mesh);
+        this.group.add(chunk.mesh);
+      }
+      const slotChunk = new Uint16Array(slotCount);
+      for (let i = 0; i < slotCount; i++) slotChunk[i] = speciesCellChunk[slotCell[i]];
+
+      this.flowerGeometries.push(geo);
       this.flowerMaterials.push(mat);
-      this.flowerSlots.push(this.generateFlowerSlots(species, arenaRadius));
+      this.flowerSlots.push(slots);
+      this.flowerSlotChunk.push(slotChunk);
+      this.flowerChunkLists.push(chunks);
       this.flowerAvailable.push(0);
-      flowerMeshes.push(mesh);
-      this.group.add(mesh);
     }
     this.flowerMeshes = flowerMeshes;
 
@@ -941,44 +1209,57 @@ export class MeadowGrass {
     this.isClear = isClearForDecor;
     const d = this.candidates;
     const dummy = this.dummy;
+    const grassChunks = this.grassChunkList;
+    for (const chunk of grassChunks) beginChunk(chunk);
     let placed = 0;
     for (let i = 0; i < this.candidateCount && placed < HIGH_GRASS_COUNT; i++) {
       const o = i * C_STRIDE;
       const x = d[o + C_X];
       const z = d[o + C_Z];
       if (!this.isClear(x, z, GRASS_FOOTPRINT)) continue;
-      dummy.position.set(x, d[o + C_Y], z);
+      const y = d[o + C_Y];
+      dummy.position.set(x, y, z);
       dummy.rotation.set(d[o + C_TILT_X], d[o + C_ROT_Y], d[o + C_TILT_Z], 'XYZ');
       dummy.scale.set(d[o + C_SCALE_XZ], d[o + C_SCALE_Y], d[o + C_SCALE_XZ]);
       dummy.updateMatrix();
-      this.grassMesh.setMatrixAt(placed, dummy.matrix);
-      const p3 = placed * 3;
-      this.bladeMeta[p3] = d[o + C_HUE];
-      this.bladeMeta[p3 + 1] = d[o + C_PHASE];
-      this.bladeMeta[p3 + 2] = d[o + C_STIFF];
-      this.groundColors[p3] = d[o + C_GR];
-      this.groundColors[p3 + 1] = d[o + C_GG];
-      this.groundColors[p3 + 2] = d[o + C_GB];
+      const chunkIndex = this.candidateChunk[i];
+      const chunk = grassChunks[chunkIndex];
+      const local = chunk.fill++;
+      chunk.mesh.setMatrixAt(local, dummy.matrix);
+      const meta = chunk.attrs[0].array as Float32Array;
+      const ground = chunk.attrs[1].array as Float32Array;
+      const l3 = local * 3;
+      meta[l3] = d[o + C_HUE];
+      meta[l3 + 1] = d[o + C_PHASE];
+      meta[l3 + 2] = d[o + C_STIFF];
+      ground[l3] = d[o + C_GR];
+      ground[l3 + 1] = d[o + C_GG];
+      ground[l3 + 2] = d[o + C_GB];
+      if (placed < LOW_GRASS_COUNT) chunk.lowCount++;
+      growChunk(chunk, x, y, z);
+      this.placedChunk[placed] = chunkIndex;
+      this.placedLocal[placed] = local;
       placed++;
     }
     this.availableGrass = placed;
-    this.grassMesh.instanceMatrix.needsUpdate = true;
-    this.bladeMetaAttr.needsUpdate = true;
-    this.groundColorAttr.needsUpdate = true;
+    for (const chunk of grassChunks) sealChunk(chunk, GRASS_CHUNK_PAD_XZ, GRASS_CHUNK_PAD_UP);
 
-    for (let s = 0; s < this.flowerMeshes.length; s++) {
-      const mesh = this.flowerMeshes[s];
+    for (let s = 0; s < FLOWER_SPECIES.length; s++) {
+      const chunks = this.flowerChunkLists[s];
       const slots = this.flowerSlots[s];
+      const slotChunk = this.flowerSlotChunk[s];
       const cap = FLOWER_SPECIES[s].count;
-      const habit = mesh.geometry.getAttribute('aHabit') as THREE.InstancedBufferAttribute;
+      const lowLimit = Math.ceil(cap * LOW_FLOWER_FRACTION);
       const form = FLOWER_SPECIES[s].shape;
       const groundDetail = form === 'rosettes' || form === 'pebbles';
+      for (const chunk of chunks) beginChunk(chunk);
       let count = 0;
-      for (let o = 0; o < slots.length && count < cap; o += F_STRIDE) {
+      for (let o = 0, slot = 0; o < slots.length && count < cap; o += F_STRIDE, slot++) {
         const x = slots[o + F_X];
         const z = slots[o + F_Z];
         if (!this.isClear(x, z, FLOWER_FOOTPRINT)) continue;
-        dummy.position.set(x, slots[o + F_Y], z);
+        const y = slots[o + F_Y];
+        dummy.position.set(x, y, z);
         dummy.rotation.set(0, slots[o + F_ROT_Y], 0, 'XYZ');
         if (groundDetail) {
           // Apply local yaw first, then tilt the whole patch to the terrain.
@@ -989,7 +1270,6 @@ export class MeadowGrass {
             'ZXY',
           );
         }
-        habit.setX(count, slots[o + F_HABIT]);
         dummy.scale.setScalar(slots[o + F_SCALE]);
         if (form === 'pebbles') {
           dummy.scale.z *= 0.66 + 0.55 * slots[o + F_HABIT];
@@ -997,11 +1277,16 @@ export class MeadowGrass {
         }
         if (form === 'spikes' && !this.isClear(x, z, 2.2)) dummy.scale.y *= 1.14;
         dummy.updateMatrix();
-        mesh.setMatrixAt(count++, dummy.matrix);
+        const chunk = chunks[slotChunk[slot]];
+        const local = chunk.fill++;
+        (chunk.attrs[0].array as Float32Array)[local] = slots[o + F_HABIT];
+        chunk.mesh.setMatrixAt(local, dummy.matrix);
+        if (count < lowLimit) chunk.lowCount++;
+        growChunk(chunk, x, y, z);
+        count++;
       }
-      habit.needsUpdate = true;
+      for (const chunk of chunks) sealChunk(chunk, FLOWER_CHUNK_PAD_XZ, FLOWER_CHUNK_PAD_UP);
       this.flowerAvailable[s] = count;
-      mesh.instanceMatrix.needsUpdate = true;
     }
 
     this.applyCounts();
@@ -1014,32 +1299,35 @@ export class MeadowGrass {
   }
 
   getDepthPrepassExclusions(): THREE.Object3D[] {
-    return [this.grassMesh, ...this.flowerMeshes];
+    return [...this.grassChunks, ...this.flowerMeshes];
   }
 
   dispose(): void {
     this.group.parent?.remove(this.group);
-    this.grassMesh.dispose();
+    for (const mesh of this.grassChunks) {
+      mesh.dispose();
+      mesh.geometry.dispose();
+    }
     this.grassGeometry.dispose();
     this.grassMaterial.dispose();
     for (const mesh of this.flowerMeshes) {
       mesh.dispose();
       mesh.geometry.dispose();
     }
+    for (const geo of this.flowerGeometries) geo.dispose();
     for (const mat of this.flowerMaterials) mat.dispose();
     this.group.clear();
   }
 
   // --------------------------------------------------------------------------
 
+  /** Quality switches only move each chunk's draw count between its Low prefix and its full fill. */
   private applyCounts(): void {
-    const grassLimit = this.lowQuality ? LOW_GRASS_COUNT : HIGH_GRASS_COUNT;
-    this.grassMesh.count = Math.min(grassLimit, this.availableGrass);
-    for (let s = 0; s < this.flowerMeshes.length; s++) {
-      const available = this.flowerAvailable[s];
-      this.flowerMeshes[s].count = this.lowQuality
-        ? Math.min(available, Math.ceil(FLOWER_SPECIES[s].count * LOW_FLOWER_FRACTION))
-        : available;
+    const low = this.lowQuality;
+    for (const chunk of this.grassChunkList) setChunkCount(chunk, low ? chunk.lowCount : chunk.fill);
+    this.grassMesh.count = Math.min(low ? LOW_GRASS_COUNT : HIGH_GRASS_COUNT, this.availableGrass);
+    for (const chunks of this.flowerChunkLists) {
+      for (const chunk of chunks) setChunkCount(chunk, low ? chunk.lowCount : chunk.fill);
     }
   }
 

@@ -283,6 +283,11 @@ export type GameplayEvent =
       damage: number;
       crit: boolean;
       weaponId: WeaponId;
+      /** Normalized XZ push direction away from hit source (observational only). */
+      dirX?: number;
+      dirZ?: number;
+      /** True for heavy/high-impact hits (staggers regular enemies, flinches bosses). */
+      heavy?: boolean;
     }
   | {
       type: 'enemy_killed';

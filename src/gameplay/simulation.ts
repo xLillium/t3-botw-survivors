@@ -189,6 +189,11 @@ export class Simulation {
     // Gale Pulse Lv3 Updraft: airborne enemies take +30% damage from every weapon
     const airborneMult = (enemy.airborneTimer ?? 0) > 0 ? 1.3 : 1;
     const damage = Math.round(base * power * airborneMult * (crit ? 1.8 : 1));
+    const source = origin.x === enemy.x && origin.z === enemy.z ? w.player : origin;
+    const hitAngle = bearing(source, enemy);
+    const dirX = Math.sin(hitAngle);
+    const dirZ = Math.cos(hitAngle);
+    const heavy = crit || impulse >= 6.5 || damage >= 45 || (!!slot?.evolved && damage >= 30);
     if (slot) {
       slot.totalDamage += Math.min(damage, enemy.hp);
       w.events.push({
@@ -200,6 +205,9 @@ export class Simulation {
         damage,
         crit,
         weaponId: slot.id,
+        dirX,
+        dirZ,
+        heavy,
       });
     }
     const dealt = Math.min(damage, enemy.hp);
@@ -208,11 +216,9 @@ export class Simulation {
     const recoil = this.knockback.get(enemy);
     if (recoil && impulse && enemy.hp > 0) {
       // A centered explosion still pushes the target away from the hero.
-      const source = origin.x === enemy.x && origin.z === enemy.z ? w.player : origin;
-      const angle = bearing(source, enemy);
       const strength = impulse * (enemy.isBoss ? 0.18 : 1);
-      const dx = Math.sin(angle) * strength;
-      const dz = Math.cos(angle) * strength;
+      const dx = dirX * strength;
+      const dz = dirZ * strength;
       recoil.x += dx;
       recoil.z += dz;
       enemy.vx += dx;

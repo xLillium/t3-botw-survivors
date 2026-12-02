@@ -69,18 +69,94 @@ function embroider(ctx: CanvasRenderingContext2D, path: Path2D, width: number): 
   ctx.restore();
 }
 
+/** Fine woven cerulean fibre: crisp twill ticks and slub highlights read in close-ups. */
+function wovenCerulean(ctx: CanvasRenderingContext2D): void {
+  const random = createSeededRandom(4127);
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(4,36,72,0.07)';
+  ctx.beginPath();
+  for (let x = -512; x < 512; x += 3) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + 512, 512);
+  }
+  ctx.stroke();
+  for (let i = 0; i < 1400; i++) {
+    const x = random() * 512, y = random() * 512;
+    ctx.fillStyle = i % 3 ? 'rgba(150,222,255,0.08)' : 'rgba(6,34,70,0.09)';
+    ctx.fillRect(x, y, 1, 2 + random() * 5);
+  }
+  ctx.restore();
+}
+
+/**
+ * Crisp diagonal tension folds where the crossed leather straps pull the tunic taut, plus
+ * cinched pleats gathering into the belt. Canvas x wraps around the bodice (front centre at
+ * x = 0 / 512, the wearer's left toward +x); y runs from the collar (0) to the hem.
+ */
+function paintTensionFolds(ctx: CanvasRenderingContext2D): void {
+  const fold = (x0: number, y0: number, x1: number, y1: number, w: number, depth: number): void => {
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    const nx = -(y1 - y0) / len, ny = (x1 - x0) / len;
+    for (const dx of [-512, 0, 512]) {
+      ctx.save();
+      ctx.translate(dx, 0);
+      ctx.lineCap = 'round';
+      // Shadowed valley with a crisp cel edge on the far side.
+      ctx.filter = 'blur(2.6px)';
+      ctx.strokeStyle = `rgba(6,34,74,${depth.toFixed(3)})`;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo((x0 + x1) / 2 + nx * w * 0.6, (y0 + y1) / 2 + ny * w * 0.6, x1, y1);
+      ctx.stroke();
+      // Sunlit ridge beside it.
+      ctx.filter = 'blur(1.6px)';
+      ctx.strokeStyle = `rgba(170,232,255,${(depth * 0.75).toFixed(3)})`;
+      ctx.lineWidth = w * 0.45;
+      ctx.beginPath();
+      ctx.moveTo(x0 - nx * w * 0.85, y0 - ny * w * 0.85);
+      ctx.quadraticCurveTo((x0 + x1) / 2 - nx * w * 0.3, (y0 + y1) / 2 - ny * w * 0.3, x1 - nx * w * 0.85, y1 - ny * w * 0.85);
+      ctx.stroke();
+      ctx.restore();
+    }
+  };
+  // Baldric pull: wearer's right shoulder toward the left hip.
+  fold(452, 150, 540, 330, 14, 0.24);
+  fold(478, 124, 566, 296, 11, 0.2);
+  fold(430, 196, 506, 352, 12, 0.18);
+  fold(504, 118, 588, 258, 9, 0.16);
+  // Short return strap: wearer's left shoulder toward the right flank.
+  fold(78, 150, 2, 286, 12, 0.2);
+  fold(100, 178, 30, 302, 10, 0.16);
+  fold(58, 126, -14, 236, 8, 0.14);
+  // Side-seam drag lines under the arms.
+  fold(118, 120, 146, 250, 6, 0.14);
+  fold(394, 120, 366, 250, 6, 0.14);
+  // Waist cinch: pleats fanning down into the belt all around the bodice.
+  const random = createSeededRandom(5309);
+  for (let x = 8; x < 512; x += 26 + random() * 10) {
+    const lean = (random() - 0.5) * 10;
+    fold(x + lean * 1.8, 318 + random() * 18, x, 392, 6 + random() * 3, 0.15 + random() * 0.07);
+  }
+}
+
 export function createTunicTexture(): THREE.CanvasTexture {
   const tex = paintedTexture(512, ctx => {
     fabricGround(ctx, '#1F98D6', '#1270A8');
-    // Soft painted fold shading: long vertical cloth valleys, darker toward the hem.
-    for (let x = 0; x < 512; x += 32) {
-      const fold = ctx.createLinearGradient(x, 0, x + 32, 0);
+    wovenCerulean(ctx);
+    // Soft painted fold shading: irregular vertical cloth valleys, darker toward the hem.
+    const foldRandom = createSeededRandom(977);
+    for (let x = 0; x < 512; x += 24 + foldRandom() * 22) {
+      const w = 18 + foldRandom() * 22;
+      const fold = ctx.createLinearGradient(x, 0, x + w, 0);
       fold.addColorStop(0, 'rgba(9,48,88,0)');
-      fold.addColorStop(0.5, 'rgba(9,48,88,0.085)');
+      fold.addColorStop(0.5, `rgba(9,48,88,${(0.05 + foldRandom() * 0.07).toFixed(3)})`);
       fold.addColorStop(1, 'rgba(9,48,88,0)');
       ctx.fillStyle = fold;
-      ctx.fillRect(x, 120, 32, 392);
+      ctx.fillRect(x, 140 + foldRandom() * 60, w, 372);
     }
+    paintTensionFolds(ctx);
     const sheen = ctx.createLinearGradient(0, 0, 0, 512);
     sheen.addColorStop(0, 'rgba(160,226,255,0.10)');
     sheen.addColorStop(0.3, 'rgba(160,226,255,0)');

@@ -431,26 +431,27 @@ export class AelionRig {
       vertexColors: true,
       soft: true,
     });
+    // Crisp 3-band cel face (BotW): clean lit plane, warm ochre-red shadow band, golden rim.
     const faceSkinMat = createBotwToonMaterial({
-      color: '#F0B886',
-      rimColor: '#FFF1C6',
-      rimStrength: 0.40,
+      color: '#F2BA88',
+      rimColor: '#FFE7B0',
+      rimStrength: 0.42,
       rimPower: 2.1,
-      shadowTint: '#C96230',
-      shadowTintStrength: 0.72,
+      shadowTint: '#C2582C',
+      shadowTintStrength: 0.74,
       vertexColors: true,
-      soft: true,
+      soft: false,
     });
     // Dedicated un-skinned eyelid skin material (vertexColors: false prevents black lids & avoids program flips!)
     const eyelidSkinMat = createBotwToonMaterial({
-      color: '#F0B886',
-      rimColor: '#FFF1C6',
-      rimStrength: 0.40,
+      color: '#F2BA88',
+      rimColor: '#FFE7B0',
+      rimStrength: 0.42,
       rimPower: 2.1,
-      shadowTint: '#C96230',
-      shadowTintStrength: 0.72,
+      shadowTint: '#C2582C',
+      shadowTintStrength: 0.74,
       vertexColors: false,
-      soft: true,
+      soft: false,
     });
     const irisMat = createBotwToonMaterial({
       color: '#FFFFFF',
@@ -482,23 +483,23 @@ export class AelionRig {
     });
 
     const hairMat = createBotwToonMaterial({
-      color: '#E0AE45',
-      rimColor: '#FFF2A8',
-      rimStrength: 0.46,
-      shadowTint: '#A0682A',
-      shadowTintStrength: 0.46,
-      hairSpecColor: '#FFF4C4',
-      hairSpecStrength: 0.62,
+      color: '#E2AE45',
+      rimColor: '#FFE49A',
+      rimStrength: 0.52,
+      shadowTint: '#8E5420',
+      shadowTintStrength: 0.56,
+      hairSpecColor: '#FFF6D2',
+      hairSpecStrength: 0.88,
       vertexColors: true,
     });
     const hairDarkMat = createBotwToonMaterial({
-      color: '#C38F33',
-      rimColor: '#FFE896',
-      rimStrength: 0.36,
-      shadowTint: '#85541C',
-      shadowTintStrength: 0.46,
-      hairSpecColor: '#FFEAA8',
-      hairSpecStrength: 0.42,
+      color: '#BE8A30',
+      rimColor: '#FFE08A',
+      rimStrength: 0.42,
+      shadowTint: '#76461A',
+      shadowTintStrength: 0.56,
+      hairSpecColor: '#FFEDB4',
+      hairSpecStrength: 0.6,
       vertexColors: true,
     });
     const hairTieMat = createBotwToonMaterial({
@@ -512,18 +513,20 @@ export class AelionRig {
     const tunicMat = createBotwToonMaterial({
       color: '#FFFFFF',
       map: tunicTex,
-      rimColor: '#B8F0FF',
-      rimStrength: 0.34,
-      shadowTint: '#114D7D',
-      shadowTintStrength: 0.32,
+      rimColor: '#FFE2A0',
+      rimStrength: 0.42,
+      rimPower: 2.3,
+      shadowTint: '#0E3F72',
+      shadowTintStrength: 0.42,
       vertexColors: true,
     });
     const tunicSolidMat = createBotwToonMaterial({
       color: '#1E8CCB',
-      rimColor: '#B8F0FF',
-      rimStrength: 0.32,
-      shadowTint: '#114D7D',
-      shadowTintStrength: 0.32,
+      rimColor: '#FFE2A0',
+      rimStrength: 0.4,
+      rimPower: 2.3,
+      shadowTint: '#0E3F72',
+      shadowTintStrength: 0.42,
       vertexColors: true,
     });
     const innerSleeveMat = createBotwToonMaterial({
@@ -577,17 +580,17 @@ export class AelionRig {
     const leatherMat = createBotwToonMaterial({
       color: '#E0C6B2',
       map: leatherTex,
-      rimColor: '#F5D2A6',
-      rimStrength: 0.26,
-      shadowTint: '#4D2B19',
-      shadowTintStrength: 0.30,
+      rimColor: '#FFD592',
+      rimStrength: 0.36,
+      shadowTint: '#3F2214',
+      shadowTintStrength: 0.36,
       vertexColors: true,
     });
     const embossedLeatherMat = createBotwToonMaterial({
       color: '#E6D6C8',
       map: embossedLeatherTex,
-      rimColor: '#EBC9A2',
-      rimStrength: 0.26,
+      rimColor: '#FFD592',
+      rimStrength: 0.36,
       shadowTint: '#3A2114',
       shadowTintStrength: 0.34,
       vertexColors: true,
@@ -595,8 +598,8 @@ export class AelionRig {
     const cuffMat = createBotwToonMaterial({
       color: '#F6CCA0',
       map: leatherTex,
-      rimColor: '#FFE4BA',
-      rimStrength: 0.28,
+      rimColor: '#FFDCA0',
+      rimStrength: 0.36,
       shadowTint: '#7C4B24',
       shadowTintStrength: 0.28,
       vertexColors: true,
@@ -618,13 +621,16 @@ export class AelionRig {
       rimColor: '#EFF7FF',
       rimStrength: 0.50,
     });
+    // Brass: high-contrast warm sheen (bright lit face, deep umber shadow, hot rim).
     const goldMat = createBotwToonMaterial({
-      color: '#D9A944',
-      rimColor: '#FFF5B8',
-      rimStrength: 0.58,
-      rimPower: 1.8,
-      shadowTint: '#7A4C1A',
-      shadowTintStrength: 0.5,
+      color: '#E2B24A',
+      rimColor: '#FFF2B0',
+      rimStrength: 0.78,
+      rimPower: 1.6,
+      shadowTint: '#5E3510',
+      shadowTintStrength: 0.68,
+      hairSpecColor: '#FFF8D8',
+      hairSpecStrength: 0.55,
     });
 
     // Dedicated un-skinned materials for swordGroup (prevents missing-color black grip & SkinnedMesh program flips!)

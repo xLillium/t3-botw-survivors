@@ -998,41 +998,44 @@ export class AelionAnimator {
         ? Math.sin(((fidgetCycle - 3.2) / 1.8) * Math.PI)
         : 0;
 
-    // Heroic contrapposto: weight settled on the left leg (its hip rides up), right leg relaxed
-    // and turned out with a soft knee; shoulders counter-tilt against the hips (S-curve).
-    p.pelvisPos.x = 0.036 + sway * 0.014;
-    p.pelvisPos.y = 0.912 + breath * 0.008;
-    p.pelvisRot.y = -0.16 + sway * 0.045;
-    p.pelvisRot.z = 0.026 - sway * 0.012;
+    // BotW hero stance: weight settled on the left leg (its hip rides up and out), hips opened
+    // toward the sword side, shoulders counter-twisted and tilted (sword shoulder dropped,
+    // guard shoulder high) so the silhouette carries a clear S-shaped action line.
+    p.pelvisPos.x = 0.05 + sway * 0.012;
+    p.pelvisPos.y = 0.91 + breath * 0.008;
+    p.pelvisRot.y = -0.3 + sway * 0.04;
+    p.pelvisRot.z = 0.05 - sway * 0.012;
 
-    // S-curve spine balance + chest breathing (chest proud, shoulders back)
+    // Counter-twisted spine + chest breathing (chest proud, shoulders back).
     p.spineLower.x = 0.03 + breath * 0.016;
-    p.spineLower.z = -0.045 + sway * 0.012;
-    p.spineUpper.x = -0.06 + breath * 0.024;
-    p.spineUpper.y = 0.14 - sway * 0.04;
-    p.spineUpper.z = -0.035;
+    p.spineLower.y = 0.1;
+    p.spineLower.z = -0.06 + sway * 0.012;
+    p.spineUpper.x = -0.08 + breath * 0.024;
+    p.spineUpper.y = 0.12 - sway * 0.035;
+    p.spineUpper.z = -0.09;
 
-    // Chin level, eyes scanning the horizon; slight counter-tilt of the head.
+    // Determined gaze turned toward the lens, chin level, a slight counter-tilt.
     p.neck.x = -0.03 - breath * 0.012;
-    p.head.y = glance + fidgetWeight * 0.32;
-    p.head.x = 0.02 + Math.sin(t * 0.72) * 0.04 + fidgetWeight * 0.14;
-    p.head.z = 0.045 + Math.sin(t * 0.6) * 0.035 - fidgetWeight * 0.06;
+    p.head.y = -0.14 + glance * 0.35 + fidgetWeight * 0.3;
+    p.head.x = 0.04 + Math.sin(t * 0.72) * 0.03 + fidgetWeight * 0.14;
+    p.head.z = 0.06 + Math.sin(t * 0.6) * 0.025 - fidgetWeight * 0.06;
 
-    // Left fist rests easy at the belt by the relic compass, elbow out.
-    p.upperArmL.x = 0.02 + breath * 0.025 - fidgetWeight * 0.24;
-    p.upperArmL.z = 0.3 + breath * 0.02 - fidgetWeight * 0.1;
-    p.forearmL.x = -0.62 - breath * 0.035 - fidgetWeight * 0.4;
-    p.forearmL.y = 0.32 + fidgetWeight * 0.25;
-    p.handL.z = -0.16;
+    // Guard hand planted on the belt by the relic compass, elbow cocked out.
+    p.upperArmL.x = -0.05 + breath * 0.02 - fidgetWeight * 0.08;
+    p.upperArmL.z = 0.24 + breath * 0.02;
+    p.forearmL.x = -1.2 - breath * 0.03 - fidgetWeight * 0.1;
+    p.forearmL.y = -0.35;
+    p.handL.x = 0.2;
+    p.handL.z = -0.1;
 
-    // Sword arm in a poised low guard: blade angled forward-down and out, ready to rise.
-    p.upperArmR.x = 0.16 - breath * 0.025;
-    p.upperArmR.z = -0.25 - breath * 0.02;
-    p.upperArmR.y = -0.18;
-    p.forearmR.x = -0.4 + breath * 0.025;
-    p.forearmR.y = -0.14;
-    p.handR.x = 0.78;
-    p.handR.z = -0.2;
+    // Sword arm forward at the hip, Relic Blade raised at a crisp heroic diagonal, tip out and up.
+    p.upperArmR.x = -0.15 - breath * 0.02;
+    p.upperArmR.y = -0.1;
+    p.upperArmR.z = -0.3 - breath * 0.015;
+    p.forearmR.x = -0.95 + breath * 0.02;
+    p.forearmR.y = 0;
+    p.handR.x = 0.6 + Math.sin(t * 0.8) * 0.03;
+    p.handR.z = -0.5;
 
     // Weight leg straight and planted under the hips.
     p.hipL.x = -0.02;
@@ -1042,11 +1045,11 @@ export class AelionAnimator {
     p.footL.x = -0.03;
     p.footL.z = -0.05;
 
-    // Free leg: knee eased forward and in, heel lifted a touch, toe turned out.
-    p.hipR.x = -0.12;
-    p.hipR.z = -0.1;
-    p.hipR.y = -0.3;
-    p.shinR.x = 0.38;
+    // Free leg: stepped out with an eased knee, toe turned out.
+    p.hipR.x = -0.18;
+    p.hipR.z = -0.16;
+    p.hipR.y = -0.35;
+    p.shinR.x = 0.3;
     p.footR.x = -0.2;
     p.footR.z = 0.06;
   }

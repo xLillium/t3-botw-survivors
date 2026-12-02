@@ -17,9 +17,9 @@ export const TELEGRAPH_ZONE_COUNT = 8;
 
 // Linear RGB meadow palette shared identically between CPU grass root sampling
 // and GPU terrain shading so blade bases melt invisibly into the ground.
-export const DEEP_MEADOW_LINEAR = new THREE.Color(.070, .155, .069);
-export const MID_MEADOW_LINEAR = new THREE.Color(.211, .238, .061);
-export const SUNLIT_MEADOW_LINEAR = new THREE.Color(.355, .35, .080);
+export const DEEP_MEADOW_LINEAR = new THREE.Color(.071, .142, .076);
+export const MID_MEADOW_LINEAR = new THREE.Color(.200, .217, .076);
+export const SUNLIT_MEADOW_LINEAR = new THREE.Color(.316, .297, .096);
 export const HIGHLAND_SAGE_LINEAR = new THREE.Color(0.168, 0.212, 0.086);
 export const PATH_EDGE_TINT_LINEAR = new THREE.Color(0.258, 0.194, 0.080);
 export const WORN_PATCH_TINT_LINEAR = new THREE.Color(0.228, 0.188, 0.076);
@@ -108,7 +108,7 @@ export function sampleDirtPathMask(x: number, z: number): number {
     const trailTheta = meadowTrailAngle(dir, r);
     const dAngle = Math.atan2(Math.sin(theta - trailTheta), Math.cos(theta - trailTheta));
     const lateralDist = Math.abs(dAngle) * r;
-    const halfWidth = 2.65 + 0.49 * Math.sin(r * 0.39 + dir * 2.1) + shoulder;
+    const halfWidth = 3.05 + 0.49 * Math.sin(r * 0.39 + dir * 2.1) + shoulder;
     const mask = 1 - smoothstep(halfWidth * 0.20, halfWidth, lateralDist);
     if (mask > best) best = mask;
   }
@@ -276,6 +276,16 @@ export const MEADOW_NOISE_GLSL = /* glsl */ `
  * Returns [0..1] (0 = cloud shadow pocket, 1 = full sun).
  */
 export const MEADOW_CLOUD_SHADOW_GLSL = /* glsl */ `
+  vec3 shadeShrineClearing(vec3 color, vec2 worldXZ, float clearing, vec2 windScroll) {
+    if (clearing < .002) return color;
+    vec2 p = worldXZ * vec2(1.2, .88) - windScroll * .034;
+    float leaves = botwVNoise(p) + .36 * botwVNoise(p * 2.72);
+    float opening = smoothstep(.75, .91, leaves);
+    vec3 canopy = mix(vec3(.28,.43,.60), vec3(.91,.97,.90), opening);
+    return color * mix(vec3(1.), canopy, clearing)
+      + vec3(.002,.063,.133) * clearing * clearing * (1.-.58*opening);
+  }
+
   float sampleBotwCloudSun(vec2 worldXZ, vec2 windScroll) {
     vec2 drift = worldXZ * vec2(.058,.034) - windScroll * 0.036;
     float w = botwVNoise(drift * 0.85 + vec2(4.2, -1.7)) - 0.5;
@@ -440,7 +450,7 @@ export const MEADOW_DIR_SHADOW_GLSL = /* glsl */ `
 
   // Skylight scattered into cast shadows, in linear RGB.
   vec3 meadowShadowBounce(float visibility, float climax) {
-    return mix(vec3(.031,.032,.025), vec3(.020,.018,.036), climax) * (1.0 - visibility);
+    return mix(vec3(.017,.030,.049), vec3(.020,.018,.036), climax) * (1.0 - visibility);
   }
 
   vec3 evalMeadowPointLights(vec3 viewN, vec3 albedo) {

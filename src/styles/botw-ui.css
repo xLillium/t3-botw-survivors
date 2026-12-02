@@ -117,6 +117,25 @@
   white-space: nowrap;
 }
 
+/* 1 when on-screen touch controls are present (coarse pointer or host flag), else 0. */
+:root {
+  --ws-touch-on: 0;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --ws-touch-on: 1;
+  }
+}
+
+body[data-ws-touch='true'] {
+  --ws-touch-on: 1;
+}
+
+body[data-ws-touch='false'] {
+  --ws-touch-on: 0;
+}
+
 /* Touch controls only during live play. */
 body[data-ws-phase='title'] #touch-controls,
 body[data-ws-phase='levelup'] #touch-controls,
@@ -3865,7 +3884,7 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px) and (min-height: 501px), (max-width: 760px) and (orientation: portrait) {
   .ws-ui {
     --ws-gutter: 14px;
     font-size: 15px;
@@ -4258,10 +4277,11 @@ body[data-ws-ui-hidden='true'] #touch-controls {
    Phones (390x844 reference): touch-safe HUD dock + meta modals
    --------------------------------------------------------------------- */
 
-@media (max-width: 760px) {
-  /* XP + dock sit fully above the compass stick / Wind-Dash row. */
+@media (max-width: 760px) and (min-height: 501px), (max-width: 760px) and (orientation: portrait) {
+  /* XP + dock sit fully above the compass stick / Wind-Dash row, but only when the
+     touch controls actually exist (a narrow desktop mouse window keeps it low). */
   .ws-hud__bottom {
-    bottom: calc(var(--touch-gap, 18px) + var(--touch-stick-size, 100px) + 12px);
+    bottom: max(var(--sa-b), calc(var(--ws-touch-on, 0) * (var(--touch-gap, 18px) + var(--touch-stick-size, 100px) + 12px)));
     width: calc(100vw - 2 * var(--ws-gutter));
   }
 
@@ -4600,4 +4620,1841 @@ body[data-ws-ui-hidden='true'] #touch-controls {
   .ws-ui .ws-xp__fill.is-xp-gain {
     animation: none !important;
   }
+}
+
+/* =====================================================================
+   Mobile & PWA layer
+   Landscape phones are the primary mobile target; portrait is polished and
+   gently steered to landscape. Desktop (>= 761px wide, mouse) is untouched.
+   Breakpoints:
+   - Landscape phone: (max-height: 500px) and (orientation: landscape)
+     667x375 · 812x375 · 844x390 · 915x412 · 932x430
+   - Portrait phone:  (max-width: 600px) and (orientation: portrait)
+     360x740 · 390x844 · 430x932
+   ===================================================================== */
+
+@supports (height: 100dvh) {
+  .ws-ui {
+    bottom: auto;
+    height: var(--ws-app-height, 100dvh);
+  }
+}
+
+/* Scrollable modal surfaces: vertical pan only, never chain the scroll to the page. */
+.ws-modal,
+.ws-shrine__grid,
+.ws-codex__list,
+.ws-breakdown,
+.ws-reward {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Host-flagged touch devices get the same keyboard-free affordances as coarse pointers. */
+body[data-ws-touch='true'] .ws-ui .ws-foot--keys,
+body[data-ws-touch='true'] .ws-ui .ws-card__key,
+body[data-ws-touch='true'] .ws-ui .ws-title__hints,
+body[data-ws-touch='true'] .ws-ui .ws-legend,
+body[data-ws-touch='true'] .ws-ui .ws-btn kbd {
+  display: none;
+}
+
+body[data-ws-touch='true'] .ws-ui .ws-foot--touch {
+  display: inline-flex;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .ws-ui .ws-btn kbd {
+    display: none;
+  }
+
+  /* Sticky hover lifts look broken on touch: keep only the pressed state. */
+  .ws-ui .ws-btn:hover,
+  .ws-ui .ws-card:hover {
+    transform: none;
+  }
+}
+
+/* Crisp pressed states for every tap target. */
+.ws-ui .ws-card:active {
+  border-color: var(--ws-gold-bright);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.45),
+    0 0 22px rgba(var(--accent-rgb), 0.4),
+    inset 0 0 0 4px rgba(8, 12, 15, 0.4),
+    inset 0 0 26px rgba(var(--accent-rgb), 0.16);
+}
+
+.ws-title__link:active .ws-btn__glyph {
+  filter: drop-shadow(0 0 6px var(--ws-cyan-glow));
+}
+
+/* Animated rotate glyph: the handset turns a quarter and settles back. */
+.ws-ic--rotate .ws-ic-rot {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: ws-rotate-phone 2.8s cubic-bezier(0.55, 0, 0.3, 1) infinite;
+}
+
+@keyframes ws-rotate-phone {
+  0%,
+  22% {
+    transform: rotate(0deg);
+  }
+  46%,
+  78% {
+    transform: rotate(-90deg);
+  }
+  96%,
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+/* ---------------------------------------------------------------------
+   A. Title advisory card (portrait phones)
+   --------------------------------------------------------------------- */
+
+.ws-mobile-advisory {
+  position: relative;
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: min(420px, 100%);
+  margin: 14px auto 0;
+  padding: 10px 10px 10px 12px;
+  border: 1px solid rgba(76, 232, 214, 0.5);
+  border-radius: 6px;
+  background:
+    radial-gradient(120% 90% at 0% 50%, rgba(76, 232, 214, 0.14), transparent 62%),
+    linear-gradient(180deg, rgba(26, 34, 40, 0.94), rgba(12, 17, 21, 0.95));
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.4),
+    0 0 18px rgba(76, 232, 214, 0.14),
+    inset 0 1px 0 rgba(245, 238, 219, 0.08);
+  text-align: left;
+  animation: ws-rise 1s 0.15s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.ws-mobile-advisory::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 1px solid var(--ws-gold-hair);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.ws-mobile-advisory__corners {
+  position: absolute;
+  inset: -5px;
+  pointer-events: none;
+  background:
+    var(--ws-diamond) left top / 9px 9px no-repeat,
+    var(--ws-diamond) right top / 9px 9px no-repeat,
+    var(--ws-diamond) left bottom / 9px 9px no-repeat,
+    var(--ws-diamond) right bottom / 9px 9px no-repeat;
+}
+
+.ws-mobile-advisory__icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  padding: 6px;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 50%;
+  background: var(--ws-obsidian-round);
+  box-shadow:
+    inset 0 0 0 3px rgba(10, 14, 18, 0.55),
+    0 0 14px rgba(76, 232, 214, 0.3);
+}
+
+.ws-mobile-advisory__text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ws-mobile-advisory__title {
+  color: var(--ws-gold-bright);
+  font-family: var(--ws-display);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.15;
+  text-shadow: 0 0 12px rgba(229, 188, 94, 0.3);
+}
+
+.ws-mobile-advisory__sub {
+  color: var(--ws-ivory-dim);
+  font-size: 0.68rem;
+  line-height: 1.3;
+}
+
+.ws-mobile-advisory__action,
+.ws-rotate-gate__install {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 3px;
+  color: var(--ws-ivory);
+  background: linear-gradient(180deg, rgba(40, 52, 60, 0.95), rgba(16, 22, 27, 0.95));
+  box-shadow:
+    inset 0 1px 0 rgba(245, 238, 219, 0.1),
+    0 4px 12px rgba(0, 0, 0, 0.35);
+  font-family: var(--ws-display);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  transition:
+    transform 0.12s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.ws-mobile-advisory__action svg.ws-ic,
+.ws-rotate-gate__install svg.ws-ic {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.ws-mobile-advisory__action:active,
+.ws-rotate-gate__install:active {
+  transform: scale(0.95);
+  border-color: var(--ws-cyan);
+  box-shadow:
+    inset 0 0 12px rgba(76, 232, 214, 0.35),
+    0 0 14px rgba(76, 232, 214, 0.35);
+}
+
+.ws-mobile-advisory__action:focus-visible,
+.ws-rotate-gate__install:focus-visible,
+.ws-rotate-pill__close:focus-visible,
+.ws-install-modal__hide:focus-visible {
+  outline: 2px solid var(--ws-cyan);
+  outline-offset: 3px;
+}
+
+/* Title meta-bar device pill (landscape phones): cyan-tinted, same height as its siblings. */
+.ws-title__link--device {
+  color: #c9fbf5;
+}
+
+.ws-title__link--device .ws-btn__glyph {
+  opacity: 1;
+  filter: drop-shadow(0 0 5px var(--ws-cyan-glow));
+}
+
+/* ---------------------------------------------------------------------
+   B. Gameplay portrait rotate pill (under the top HUD, above the arena)
+   --------------------------------------------------------------------- */
+
+.ws-rotate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 2px 2px 2px 10px;
+  border: 1px solid rgba(76, 232, 214, 0.55);
+  border-radius: 999px;
+  background: var(--ws-obsidian);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.4),
+    0 0 14px rgba(76, 232, 214, 0.22),
+    inset 0 1px 0 rgba(245, 238, 219, 0.08);
+  color: var(--ws-ivory);
+  font-family: var(--ws-display);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: auto;
+  animation: ws-fade 0.5s ease both;
+}
+
+.ws-ui:not([data-phase='playing']) .ws-rotate-pill {
+  display: none;
+}
+
+.ws-rotate-pill__icon {
+  width: 26px;
+  height: 26px;
+  flex: none;
+}
+
+.ws-rotate-pill__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-rotate-pill__close {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 10px;
+  border: 1px solid var(--ws-gold-hair);
+  border-radius: 50%;
+  color: var(--ws-ivory);
+  background: rgba(10, 14, 18, 0.7);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    transform 0.12s ease,
+    border-color 0.2s ease;
+}
+
+/* Invisible halo: 34px disc, 46px tap target. */
+.ws-rotate-pill__close::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+}
+
+.ws-rotate-pill__close:active {
+  transform: scale(0.9);
+  border-color: var(--ws-cyan);
+}
+
+/* ---------------------------------------------------------------------
+   C. Mid-run rotate gate (landscape -> portrait while fighting)
+   --------------------------------------------------------------------- */
+
+.ws-rotate-gate {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);
+  background:
+    radial-gradient(70% 45% at 50% 40%, rgba(76, 232, 214, 0.14), transparent 70%),
+    linear-gradient(180deg, rgba(14, 20, 25, 0.96), rgba(7, 10, 13, 0.98));
+  text-align: center;
+}
+
+.ws-ui[data-rotate-gate='true'] .ws-rotate-gate {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 0.26s ease,
+    visibility 0s linear 0s;
+}
+
+.ws-rotate-gate__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 340px;
+}
+
+.ws-rotate-gate__emblem {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 112px;
+  height: 112px;
+  margin-bottom: 14px;
+  padding: 18px;
+  border: 1px solid var(--ws-gold-line);
+  border-radius: 50%;
+  background: var(--ws-obsidian-round);
+  box-shadow:
+    inset 0 0 0 5px rgba(10, 14, 18, 0.55),
+    inset 0 0 0 6px rgba(229, 188, 94, 0.18),
+    0 0 34px rgba(76, 232, 214, 0.28);
+}
+
+.ws-rotate-gate__halo {
+  position: absolute;
+  inset: -10px;
+  border: 1px dashed rgba(76, 232, 214, 0.5);
+  border-radius: 50%;
+  animation: ws-gate-spin 14s linear infinite;
+}
+
+@keyframes ws-gate-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ws-rotate-gate__title {
+  color: var(--ws-gold);
+  font-family: var(--ws-display);
+  font-size: 1.3rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  text-shadow: 0 0 22px rgba(229, 188, 94, 0.3);
+}
+
+.ws-ui .ws-rotate-gate__sub {
+  margin-top: 8px;
+  color: var(--ws-ivory-dim);
+  font-family: var(--ws-display);
+  font-size: 0.86rem;
+  font-style: italic;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+}
+
+.ws-rotate-gate__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-top: 22px;
+}
+
+.ws-rotate-gate__continue {
+  width: min(280px, 100%);
+  min-width: 0;
+}
+
+.ws-rotate-gate__install {
+  border-color: rgba(76, 232, 214, 0.55);
+  color: #c9fbf5;
+}
+
+/* ---------------------------------------------------------------------
+   D. iOS "Add to Home Screen" guide
+   --------------------------------------------------------------------- */
+
+.ws-install-modal {
+  z-index: 9;
+}
+
+.ws-ui[data-install-open='true'] .ws-install-modal {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 0.26s ease,
+    visibility 0s linear 0s;
+}
+
+.ws-ui[data-install-open='true'] .ws-install-modal .ws-panel {
+  animation: ws-panel-in 0.4s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+.ws-install-modal__panel {
+  width: min(440px, 100%);
+  padding: 22px 20px 18px;
+  outline: none;
+}
+
+.ws-install-modal__emblem {
+  display: block;
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 6px;
+  filter: drop-shadow(0 0 10px rgba(76, 232, 214, 0.45));
+}
+
+.ws-ui .ws-install-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 18px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.ws-install-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-gold-hair);
+  border-radius: 6px;
+  background: rgba(10, 14, 18, 0.55);
+  animation: ws-rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: calc(var(--i, 0) * 90ms + 120ms);
+}
+
+/* Gold diamond numeral (the frame turns, the digit stays upright). */
+.ws-install-step__num {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--ws-gold-bright);
+  font-family: var(--ws-display);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+  isolation: isolate;
+}
+
+.ws-install-step__num::before {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  z-index: -1;
+  border: 1px solid var(--ws-gold);
+  background: #141b20;
+  transform: rotate(45deg);
+}
+
+.ws-install-step__icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 9px;
+  border: 1px solid rgba(76, 232, 214, 0.45);
+  border-radius: 10px;
+  background: var(--ws-obsidian-round);
+  box-shadow: 0 0 12px rgba(76, 232, 214, 0.2);
+}
+
+.ws-install-step__icon--crest {
+  padding: 7px;
+  border-color: var(--ws-gold-line);
+}
+
+.ws-install-step__text {
+  color: var(--ws-ivory-dim);
+  font-size: 0.82rem;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.ws-install-step__text b {
+  color: var(--ws-ivory);
+  font-weight: 700;
+}
+
+.ws-install-modal__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-install-modal__actions .ws-btn {
+  width: min(280px, 100%);
+  min-width: 0;
+}
+
+.ws-install-modal__hide {
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 0;
+  color: var(--ws-ivory-faint);
+  background: transparent;
+  font-family: var(--ws-body);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.ws-install-modal__hide:active {
+  color: var(--ws-cyan);
+}
+
+/* Pause: device rows (Fullscreen / Install App) span the settings grid. */
+.ws-pause__settings .ws-pause__device {
+  grid-column: 1 / -1;
+}
+
+.ws-pause__settings .ws-btn > svg.ws-ic {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+/* ---------------------------------------------------------------------
+   Landscape phones: 667x375 · 812x375 · 844x390 · 915x412 · 932x430
+   --------------------------------------------------------------------- */
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .ws-ui {
+    --ws-gutter: 10px;
+    --sa-t: max(8px, env(safe-area-inset-top));
+    --sa-b: max(8px, env(safe-area-inset-bottom));
+    --ws-side: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
+    font-size: 15px;
+  }
+
+  /* --- Active HUD: one slim top row (<= 46px) --------------------------- */
+  .ws-hud__top {
+    top: max(6px, env(safe-area-inset-top));
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-areas: none;
+    align-items: center;
+    gap: 10px;
+    height: 46px;
+  }
+
+  .ws-hud__tl {
+    gap: 8px;
+  }
+
+  .ws-hud__tc {
+    position: relative;
+    gap: 0;
+    width: auto;
+  }
+
+  .ws-hud__tr {
+    gap: 6px;
+  }
+
+  .ws-stamina {
+    width: 38px;
+    height: 38px;
+  }
+
+  .ws-stamina__icon {
+    inset: 12px;
+  }
+
+  .ws-vitals {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ws-hearts {
+    gap: 1px;
+    max-width: calc(8 * 19px);
+  }
+
+  .ws-heart {
+    width: 18px;
+    height: 18px;
+  }
+
+  .ws-level {
+    min-width: 0;
+    margin-left: 4px;
+    padding: 1px 8px 2px;
+  }
+
+  .ws-level span {
+    font-size: 0.54rem;
+  }
+
+  .ws-level strong {
+    font-size: 0.84rem;
+  }
+
+  .ws-clock {
+    min-width: 0;
+    padding: 0 22px 3px;
+  }
+
+  .ws-clock__time {
+    font-size: 1.08rem;
+  }
+
+  .ws-clock__wave {
+    max-width: 30vw;
+    font-size: 0.52rem;
+    letter-spacing: 0.12em;
+  }
+
+  /* Boss bar + banner float under the clock: they overlay the sky, never push the arena. */
+  .ws-boss {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 50%;
+    width: min(340px, 42vw);
+    padding: 0 10px;
+    translate: -50% 0;
+  }
+
+  .ws-boss__name {
+    margin-bottom: 2px;
+    font-size: 0.6rem;
+    letter-spacing: 0.16em;
+  }
+
+  .ws-boss__bar {
+    height: 7px;
+  }
+
+  .ws-boss__cap {
+    width: 9px;
+    height: 9px;
+  }
+
+  .ws-banner {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 50%;
+    width: max-content;
+    max-width: min(60vw, 460px);
+    translate: -50% 0;
+  }
+
+  .ws-ui.has-boss .ws-banner {
+    top: calc(100% + 34px);
+  }
+
+  .ws-banner__text {
+    padding: 3px 22px 4px;
+    font-size: 0.62rem;
+    letter-spacing: 0.12em;
+  }
+
+  .ws-kills {
+    height: 32px;
+    gap: 5px;
+    padding: 0 10px 0 8px;
+  }
+
+  .ws-kills svg.ws-ic {
+    width: 15px;
+    height: 15px;
+  }
+
+  .ws-kills strong {
+    font-size: 0.86rem;
+  }
+
+  /* 42px discs; the ::after halo keeps a >= 48px tap target. */
+  .ws-icon-btn {
+    width: 42px;
+    height: 42px;
+    padding: 11px;
+  }
+
+  .ws-icon-btn::after {
+    inset: -3px;
+  }
+
+  /* --- Bottom dock: nestled between the stick and the Wind-Dash ------- */
+  .ws-hud__bottom {
+    bottom: max(6px, env(safe-area-inset-bottom));
+    gap: 6px;
+    width: min(540px, calc(100vw - 2 * (var(--ws-side) + var(--touch-stick-size, 100px) + 14px)));
+  }
+
+  .ws-xp {
+    height: 6px;
+  }
+
+  .ws-xp::before,
+  .ws-xp::after {
+    width: 7px;
+    height: 7px;
+  }
+
+  .ws-xp__label {
+    font-size: 0.54rem;
+  }
+
+  .ws-dock {
+    flex-wrap: nowrap;
+    gap: 6px 10px;
+    padding: 4px 10px 5px;
+  }
+
+  .ws-dock__weapons {
+    gap: 4px;
+  }
+
+  .ws-dock__blessings {
+    gap: 3px;
+    padding-left: 10px;
+  }
+
+  .ws-slot--weapon {
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+  }
+
+  .ws-slot--weapon .ws-slot__icon {
+    width: 21px;
+    height: 21px;
+  }
+
+  .ws-pips i {
+    width: 3px;
+    height: 3px;
+  }
+
+  .ws-slot--blessing {
+    width: 24px;
+    height: 24px;
+  }
+
+  .ws-slot--blessing .ws-slot__icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .ws-slot__lv {
+    min-width: 12px;
+    height: 12px;
+    font-size: 0.5rem;
+    line-height: 10px;
+  }
+
+  /* --- Shared modal chrome: slim one-line heads ------------------------ */
+  .ws-modal {
+    padding: var(--sa-t) var(--ws-side) var(--sa-b);
+  }
+
+  .ws-modal__foot {
+    display: none;
+  }
+
+  .ws-levelup .ws-modal__head,
+  .ws-pause .ws-modal__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: center;
+    gap: 2px 14px;
+  }
+
+  .ws-levelup .ws-rule--small,
+  .ws-pause .ws-rule--small {
+    display: none;
+  }
+
+  .ws-levelup .ws-modal__head h2,
+  .ws-pause .ws-modal__head h2 {
+    font-size: 1.02rem;
+    letter-spacing: 0.14em;
+  }
+
+  .ws-levelup .ws-modal__head p,
+  .ws-pause .ws-modal__head p {
+    margin: 0;
+    font-size: 0.72rem;
+  }
+
+  /* --- Title: everything fits 375px tall, zero scroll ------------------ */
+  .ws-title {
+    padding: max(10px, env(safe-area-inset-top)) var(--ws-side) max(8px, env(safe-area-inset-bottom));
+  }
+
+  .ws-title__crest,
+  .ws-title__kicker,
+  .ws-title__hints,
+  .ws-mobile-advisory {
+    display: none;
+  }
+
+  .ws-title__name {
+    margin-top: 0;
+    font-size: clamp(1.9rem, 10vh, 2.7rem);
+  }
+
+  .ws-title__head .ws-rule {
+    width: min(220px, 40vw);
+    margin: 6px auto 4px;
+  }
+
+  .ws-title__subtitle {
+    font-size: 0.8rem;
+  }
+
+  .ws-title__actions {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 10px;
+    margin-bottom: 2px;
+  }
+
+  .ws-btn--crest {
+    min-width: 250px;
+    min-height: 46px;
+    padding: 9px 28px;
+    font-size: 0.88rem;
+  }
+
+  .ws-title__meta {
+    flex-wrap: nowrap;
+    padding: 0 10px;
+  }
+
+  .ws-title__link {
+    gap: 6px;
+    padding: 0 10px;
+    font-size: 0.62rem;
+    letter-spacing: 0.12em;
+  }
+
+  .ws-title__link .ws-btn__glyph {
+    width: 18px;
+    height: 18px;
+  }
+
+  /* Badges ride inline after the label: never collide with a neighbour. */
+  .ws-title__link .ws-pill {
+    position: static;
+    margin-left: 2px;
+    min-height: 18px;
+    box-shadow: none;
+  }
+
+  /* --- Level-up: three cards side by side, zero scroll ----------------- */
+  .ws-levelup__panel {
+    width: min(920px, 100%);
+    padding: 10px 14px 12px;
+  }
+
+  .ws-cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin: 10px 0 0;
+  }
+
+  .ws-card {
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    min-height: 0;
+    padding: 22px 10px 10px;
+    border-radius: 12px 12px 6px 6px;
+    text-align: center;
+  }
+
+  .ws-card::after {
+    border-radius: 8px 8px 3px 3px;
+  }
+
+  .ws-card:hover,
+  .ws-card:focus-visible {
+    transform: none;
+  }
+
+  .ws-card:active {
+    transform: scale(0.97);
+  }
+
+  .ws-card__key {
+    top: 6px;
+    left: 8px;
+    min-width: 18px;
+    height: 18px;
+    font-size: 0.6rem;
+  }
+
+  .ws-card__badge {
+    top: 6px;
+    right: 8px;
+    padding: 1px 6px;
+    font-size: 0.56rem;
+  }
+
+  .ws-card__ribbon {
+    top: -9px;
+    padding: 3px 14px;
+    font-size: 0.56rem;
+  }
+
+  .ws-card__emblem {
+    width: 46px;
+    height: 46px;
+    margin: 0;
+    padding: 8px;
+  }
+
+  .ws-card__body {
+    align-items: center;
+    gap: 3px;
+    padding-top: 0;
+  }
+
+  .ws-card__kind {
+    font-size: 0.54rem;
+  }
+
+  .ws-card__title {
+    font-size: 0.9rem;
+  }
+
+  .ws-card__track {
+    gap: 5px;
+  }
+
+  .ws-card__track small {
+    font-size: 0.52rem;
+  }
+
+  .ws-card__pips i {
+    width: 6px;
+    height: 6px;
+  }
+
+  .ws-card__desc {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 0.7rem;
+    line-height: 1.3;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
+  .ws-card__synergy {
+    margin-top: 2px;
+    padding-top: 4px;
+    font-size: 0.6rem;
+  }
+
+  .ws-card__synergy > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ws-cards.has-choice .ws-card:not(.is-chosen) {
+    transform: none;
+  }
+
+  .ws-card.is-chosen {
+    transform: scale(1.02);
+  }
+
+  /* --- Pause: Actions left, Settings right ----------------------------- */
+  .ws-pause__panel {
+    width: min(620px, 100%);
+    padding: 12px 18px 14px;
+  }
+
+  .ws-pause__actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 8px 16px;
+    margin: 12px 0 0;
+  }
+
+  .ws-pause__actions > .ws-btn {
+    grid-column: 1;
+  }
+
+  .ws-pause__settings {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 8px;
+  }
+
+  .ws-pause__actions .ws-btn,
+  .ws-pause__settings .ws-btn {
+    min-height: 44px;
+    padding: 8px 14px;
+    font-size: 0.74rem;
+    letter-spacing: 0.1em;
+  }
+
+  .ws-pause .ws-legend {
+    display: none;
+  }
+
+  /* --- Victory / Fallen: split panel, actions always in view ----------- */
+  .ws-end__panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'head bd'
+      'stats bd'
+      'reward bd'
+      'actions bd';
+    column-gap: 16px;
+    width: min(880px, 100%);
+    max-height: 100%;
+    padding: 12px 14px;
+  }
+
+  .ws-end__head {
+    grid-area: head;
+  }
+
+  .ws-end__crest,
+  .ws-end__kicker {
+    display: none;
+  }
+
+  .ws-end__title {
+    margin: 0;
+    font-size: clamp(1.5rem, 8vh, 2rem);
+  }
+
+  .ws-end__sub {
+    font-size: 0.7rem;
+  }
+
+  .ws-stats {
+    grid-area: stats;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 2px;
+    margin: 6px 0;
+    padding: 4px 0;
+  }
+
+  .ws-stat {
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px;
+  }
+
+  .ws-stat:nth-child(odd)::before {
+    display: none;
+  }
+
+  .ws-stat svg.ws-ic {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+  }
+
+  .ws-stat dt {
+    font-size: 0.5rem;
+    letter-spacing: 0.08em;
+  }
+
+  .ws-stat dd {
+    font-size: 0.98rem;
+  }
+
+  .ws-reward {
+    grid-area: reward;
+    min-height: 0;
+    overflow-y: auto;
+    margin: 0 0 6px;
+    padding: 8px 10px;
+  }
+
+  .ws-reward__rupee {
+    width: 26px;
+    height: 26px;
+  }
+
+  .ws-reward__sum strong {
+    font-size: 1.2rem;
+  }
+
+  .ws-reward__chips {
+    margin-top: 6px;
+    gap: 4px;
+  }
+
+  .ws-reward__chip {
+    padding: 2px 7px;
+    font-size: 0.6rem;
+  }
+
+  .ws-reward__codex {
+    margin-top: 8px;
+    padding-top: 6px;
+  }
+
+  .ws-breakdown {
+    grid-area: bd;
+    min-height: 0;
+    overflow-y: auto;
+    margin: 0;
+    padding: 2px 4px 2px 14px;
+    border-left: 1px solid var(--ws-gold-hair);
+  }
+
+  .ws-stats + .ws-breakdown {
+    margin-top: 0;
+  }
+
+  .ws-breakdown h3 {
+    margin-bottom: 8px;
+    font-size: 0.64rem;
+  }
+
+  .ws-breakdown ol {
+    gap: 6px;
+  }
+
+  .ws-dmg {
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .ws-dmg__icon {
+    width: 26px;
+    height: 26px;
+    padding: 3px;
+  }
+
+  .ws-dmg__name {
+    font-size: 0.72rem;
+  }
+
+  .ws-dmg__val strong {
+    font-size: 0.82rem;
+  }
+
+  .ws-dmg__val small {
+    font-size: 0.52rem;
+  }
+
+  .ws-end__actions {
+    grid-area: actions;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+    margin: 0;
+    padding: 8px 6px 0;
+  }
+
+  .ws-end[data-variant='victory'] .ws-end__actions .ws-end__wide {
+    grid-column: auto;
+  }
+
+  .ws-end__actions .ws-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: 0.72rem;
+    letter-spacing: 0.1em;
+  }
+
+  .ws-end__actions .ws-btn--meta {
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 10px;
+    font-size: 0.62rem;
+    letter-spacing: 0.05em;
+    line-height: 1.15;
+    text-align: left;
+    white-space: normal;
+  }
+
+  .ws-end__actions .ws-btn--meta .ws-pill {
+    top: -9px;
+    right: -6px;
+    min-height: 18px;
+    font-size: 0.58rem;
+  }
+
+  .ws-btn__glyph {
+    width: 18px;
+    height: 18px;
+  }
+
+  /* No relics to rank: a single centred column. */
+  .ws-end__panel:not(:has(.ws-breakdown)) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'head'
+      'stats'
+      'reward'
+      'actions';
+    width: min(520px, 100%);
+  }
+
+  /* --- iOS install guide: steps side by side --------------------------- */
+  .ws-install-modal__panel {
+    width: min(640px, 100%);
+    padding: 12px 16px 10px;
+  }
+
+  .ws-install-modal__emblem,
+  .ws-install-modal .ws-rule--small {
+    display: none;
+  }
+
+  .ws-install-modal .ws-modal__head h2 {
+    font-size: 1.02rem;
+  }
+
+  .ws-install-modal .ws-modal__head p {
+    font-size: 0.72rem;
+  }
+
+  .ws-ui .ws-install-steps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin: 12px 0 10px;
+  }
+
+  .ws-install-step {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: 6px;
+    padding: 12px 8px 10px;
+  }
+
+  .ws-install-step__num {
+    position: absolute;
+    top: 6px;
+    left: 8px;
+  }
+
+  .ws-install-step__text {
+    font-size: 0.7rem;
+    text-align: center;
+  }
+
+  .ws-install-modal__actions {
+    flex-direction: row;
+    justify-content: center;
+    gap: 12px;
+  }
+
+  .ws-install-modal__actions .ws-btn {
+    width: auto;
+    min-width: 180px;
+    min-height: 44px;
+    padding: 8px 22px;
+  }
+
+  /* --- Rotate gate (rarely shown in landscape, keep it compact) -------- */
+  .ws-rotate-gate__emblem {
+    width: 84px;
+    height: 84px;
+    margin-bottom: 8px;
+    padding: 14px;
+  }
+
+  .ws-rotate-gate__actions {
+    margin-top: 14px;
+  }
+}
+
+/* ---------------------------------------------------------------------
+   Portrait phones: 360x740 · 390x844 · 430x932
+   --------------------------------------------------------------------- */
+
+@media (max-width: 600px) and (orientation: portrait) {
+  .ws-ui {
+    --ws-gutter: 12px;
+  }
+
+  /* --- Active HUD: two tight rows ------------------------------------- */
+  .ws-hud__top {
+    top: max(10px, env(safe-area-inset-top));
+    row-gap: 6px;
+    column-gap: 6px;
+  }
+
+  .ws-hud__tl {
+    gap: 6px;
+  }
+
+  .ws-stamina {
+    width: 40px;
+    height: 40px;
+  }
+
+  .ws-stamina__icon {
+    inset: 12px;
+  }
+
+  .ws-vitals {
+    gap: 4px;
+  }
+
+  .ws-hearts {
+    gap: 1px;
+    max-width: calc(5 * 22px);
+  }
+
+  .ws-heart {
+    width: 21px;
+    height: 21px;
+  }
+
+  .ws-level {
+    margin-left: 4px;
+    padding: 0 8px 1px;
+  }
+
+  .ws-hud__tr {
+    gap: 5px;
+  }
+
+  .ws-kills {
+    height: 34px;
+    gap: 5px;
+    padding: 0 9px 0 8px;
+  }
+
+  .ws-kills svg.ws-ic {
+    width: 15px;
+    height: 15px;
+  }
+
+  .ws-kills strong {
+    min-width: 3.4ch;
+    font-size: 0.86rem;
+  }
+
+  /* Full 44px discs on the top-right corner. */
+  .ws-icon-btn {
+    width: 44px;
+    height: 44px;
+    padding: 11px;
+  }
+
+  .ws-icon-btn::after {
+    inset: -2px;
+  }
+
+  /* Portrait has no room for a fourth disc: fullscreen lives in the pause menu. */
+  .ws-icon-btn--fullscreen {
+    display: none;
+  }
+
+  .ws-clock {
+    padding: 0 26px 4px;
+  }
+
+  .ws-clock__time {
+    font-size: 1.12rem;
+  }
+
+  /* --- Title ------------------------------------------------------------ */
+  .ws-title {
+    padding-top: calc(var(--sa-t) + 2vh);
+  }
+
+  .ws-mobile-advisory {
+    margin-top: 16px;
+  }
+
+  .ws-title__actions {
+    gap: 12px;
+  }
+
+  /* Meta links become roomy Sheikah pills with inline badges: two per row. */
+  .ws-title__meta {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    padding: 0;
+    background: none;
+  }
+
+  .ws-title__meta::before,
+  .ws-title__meta::after,
+  .ws-title__sep {
+    display: none;
+  }
+
+  .ws-title__link {
+    flex: 1 1 calc(50% - 4px);
+    justify-content: center;
+    gap: 7px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--ws-gold-hair);
+    border-radius: 3px;
+    background: linear-gradient(180deg, rgba(26, 34, 40, 0.82), rgba(12, 17, 21, 0.86));
+    box-shadow: inset 0 1px 0 rgba(245, 238, 219, 0.06);
+    font-size: 0.64rem;
+    letter-spacing: 0.1em;
+  }
+
+  .ws-title__link:active {
+    border-color: var(--ws-cyan);
+    background: linear-gradient(180deg, rgba(36, 52, 58, 0.9), rgba(14, 22, 26, 0.92));
+  }
+
+  .ws-title__link .ws-pill {
+    position: static;
+    flex: none;
+    margin-left: 1px;
+    min-height: 18px;
+    box-shadow: none;
+  }
+
+  /* --- Level-up: three crisp row cards --------------------------------- */
+  .ws-levelup__panel {
+    padding: 16px 12px 12px;
+  }
+
+  .ws-cards {
+    gap: 12px;
+    margin: 12px 0 10px;
+  }
+
+  .ws-card {
+    min-height: 88px;
+    padding: 22px 12px 12px 14px;
+  }
+
+  .ws-card:active {
+    transform: scale(0.98);
+  }
+
+  .ws-card__emblem {
+    width: 56px;
+    height: 56px;
+    padding: 10px;
+  }
+
+  .ws-card__desc {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+  }
+
+  /* --- Pause ------------------------------------------------------------ */
+  .ws-pause__actions {
+    gap: 10px;
+    margin: 16px 2px;
+  }
+
+  /* --- Shrine & Codex: one-row header, the list owns the scroll -------- */
+  .ws-meta__panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 44px;
+    column-gap: 10px;
+    max-height: 100%;
+    padding: 10px 10px 10px 12px;
+  }
+
+  .ws-shrine__panel {
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      'head close'
+      'bank bank'
+      'grid grid';
+  }
+
+  .ws-codex__panel {
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-areas:
+      'head close'
+      'prog prog'
+      'tabs tabs'
+      'list list';
+  }
+
+  .ws-shrine__bank {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    margin: 10px 0;
+    padding: 8px 10px;
+  }
+
+  .ws-shrine__purse {
+    justify-content: flex-start;
+  }
+
+  .ws-shrine__rupee {
+    width: 30px;
+    height: 30px;
+  }
+
+  .ws-shrine__amount strong {
+    font-size: 1.4rem;
+  }
+
+  .ws-shrine__ledger {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+  }
+
+  .ws-shrine__reset {
+    flex: 0 1 auto;
+  }
+
+  .ws-codex__progress {
+    margin: 10px 0 8px;
+  }
+
+  .ws-codex__tabs {
+    margin-bottom: 10px;
+  }
+}
+
+/* Shrine & Codex compact chrome shared by both phone orientations. */
+@media (max-height: 500px) and (orientation: landscape), (max-width: 600px) and (orientation: portrait) {
+  .ws-meta__close {
+    position: relative;
+    top: auto;
+    right: auto;
+    grid-area: close;
+    align-self: center;
+    justify-self: end;
+  }
+
+  .ws-meta__head {
+    grid-area: head;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    text-align: left;
+  }
+
+  .ws-meta__emblem {
+    display: block;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    margin: 0;
+  }
+
+  .ws-meta__head .ws-rule,
+  .ws-meta .ws-modal__head p,
+  .ws-meta .ws-modal__foot {
+    display: none;
+  }
+
+  .ws-meta .ws-modal__head h2 {
+    min-width: 0;
+    overflow: hidden;
+    padding: 0;
+    font-size: 1rem;
+    letter-spacing: 0.1em;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ws-meta__empty {
+    grid-column: 1 / -1;
+  }
+
+  .ws-shrine__bank {
+    grid-area: bank;
+  }
+
+  .ws-shrine__grid {
+    grid-area: grid;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px 4px 2px 2px;
+  }
+
+  .ws-codex__progress {
+    grid-area: prog;
+    max-width: none;
+  }
+
+  .ws-codex__tabs {
+    grid-area: tabs;
+  }
+
+  .ws-codex__list {
+    grid-area: list;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px 4px 2px 2px;
+  }
+}
+
+/* Landscape-phone specifics for the Shrine / Codex header row. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .ws-meta__panel {
+    display: grid;
+    column-gap: 12px;
+    width: min(1000px, 100%);
+    max-height: 100%;
+    padding: 10px 12px 12px 14px;
+  }
+
+  .ws-shrine__panel {
+    grid-template-columns: auto minmax(0, 1fr) 44px;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas:
+      'head bank close'
+      'grid grid grid';
+  }
+
+  .ws-codex__panel {
+    grid-template-columns: auto minmax(0, 1fr) 44px;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      'head tabs close'
+      'prog prog prog'
+      'list list list';
+  }
+
+  .ws-shrine__bank {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    margin: 0;
+    padding: 2px 4px 2px 10px;
+  }
+
+  .ws-shrine__purse {
+    gap: 8px;
+  }
+
+  .ws-shrine__rupee {
+    width: 24px;
+    height: 24px;
+  }
+
+  .ws-shrine__amount {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .ws-shrine__amount strong {
+    font-size: 1.2rem;
+  }
+
+  .ws-shrine__amount small {
+    margin-top: 0;
+    font-size: 0.5rem;
+  }
+
+  .ws-shrine__ledger {
+    flex-wrap: nowrap;
+    gap: 10px;
+    font-size: 0.62rem;
+  }
+
+  .ws-shrine__earned {
+    display: none;
+  }
+
+  .ws-shrine__reset {
+    padding: 6px 10px;
+    font-size: 0.62rem;
+    white-space: nowrap;
+  }
+
+  .ws-shrine__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .ws-boon {
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 6px 10px;
+    padding: 10px 10px 8px;
+  }
+
+  .ws-boon__icon {
+    width: 40px;
+    height: 40px;
+    padding: 5px;
+  }
+
+  .ws-boon__head h3 {
+    font-size: 0.88rem;
+  }
+
+  .ws-boon__head p {
+    font-size: 0.66rem;
+  }
+
+  .ws-boon__fx {
+    padding: 5px 8px;
+    font-size: 0.66rem;
+  }
+
+  .ws-codex__tabs {
+    gap: 3px;
+    margin: 0;
+    padding: 2px;
+  }
+
+  .ws-codex__tab {
+    min-height: 44px;
+    padding: 3px 4px;
+    font-size: 0.6rem;
+    letter-spacing: 0.06em;
+  }
+
+  .ws-codex__progress {
+    gap: 10px;
+    margin: 8px 0;
+    font-size: 0.58rem;
+  }
+
+  .ws-codex__progress b {
+    font-size: 0.8rem;
+  }
+
+  .ws-codex__bar {
+    height: 6px;
+  }
+
+  .ws-codex__list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .ws-entry {
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 10px;
+    padding: 9px 10px;
+  }
+
+  .ws-entry__icon {
+    width: 40px;
+    height: 40px;
+    padding: 5px;
+  }
+
+  .ws-entry__body h3 {
+    font-size: 0.86rem;
+  }
+
+  .ws-entry__lore {
+    font-size: 0.68rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-ic--rotate .ws-ic-rot,
+  .ws-rotate-gate__halo {
+    animation: none !important;
+  }
+}
+
+[data-ws-reduced-motion='true'] .ws-ui .ws-ic--rotate .ws-ic-rot {
+  transform: rotate(-90deg);
 }

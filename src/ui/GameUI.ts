@@ -41,7 +41,84 @@ export interface GameUICallbacks {
   onBuyMetaUpgrade?: (id: MetaUpgradeId) => boolean;
   /** Refunds every Rupee offered at the Shrine of Blessings. */
   onResetMetaUpgrades?: () => void;
+  /** Fires the deferred `beforeinstallprompt` (Android / desktop Chromium). iOS Safari opens the local guide instead. */
+  onRequestInstall?: () => void;
+  /** Enters / leaves document fullscreen (host owns the Fullscreen API call). */
+  onToggleFullscreen?: () => void;
+  /** Player asked to stop seeing install nudges (persist `installDismissed`). */
+  onDismissInstall?: () => void;
+  /** Player dismissed the portrait rotate pill / mid-run rotate gate ("Continue in Portrait"). */
+  onDismissRotatePrompt?: () => void;
 }
+
+/** Device / display environment pushed by the host (Game.ts) whenever it changes. */
+export interface MobileEnvState {
+  isMobile: boolean;
+  isTouch: boolean;
+  isPortrait: boolean;
+  isLandscape: boolean;
+  isStandalone: boolean;
+  isFullscreen: boolean;
+  canInstallPrompt: boolean;
+  isIosSafari: boolean;
+  canFullscreen: boolean;
+  installDismissed: boolean;
+  rotatePromptDismissed: boolean;
+  rotatedMidRun: boolean;
+}
+
+const DEFAULT_MOBILE_STATE: MobileEnvState = {
+  isMobile: false,
+  isTouch: false,
+  isPortrait: false,
+  isLandscape: true,
+  isStandalone: false,
+  isFullscreen: false,
+  canInstallPrompt: false,
+  isIosSafari: false,
+  canFullscreen: false,
+  installDismissed: false,
+  rotatePromptDismissed: false,
+  rotatedMidRun: false,
+};
+
+/**
+ * Best-effort snapshot of the device environment. GameUI seeds itself with this so
+ * touch controls / orientation styling are right before the host's first
+ * `setMobileState`; the host may reuse it and layer on what only it knows
+ * (`canInstallPrompt` from `beforeinstallprompt`, persisted dismissals, `rotatedMidRun`).
+ */
+export function detectMobileEnvState(): MobileEnvState {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return { ...DEFAULT_MOBILE_STATE };
+  const mm = (query: string): boolean => typeof window.matchMedia === 'function' && window.matchMedia(query).matches;
+  const nav = navigator as Navigator & { standalone?: boolean };
+  const ua = nav.userAgent || '';
+  const touchPoints = nav.maxTouchPoints || 0;
+  const isTouch = mm('(pointer: coarse)') || (touchPoints > 0 && mm('(hover: none)'));
+  const isIos = /iPad|iPhone|iPod/.test(ua) || (ua.includes('Macintosh') && touchPoints > 1);
+  const shortSide = Math.min(window.innerWidth, window.innerHeight);
+  const isMobile = isTouch && (shortSide <= 600 || /Android.+Mobile|iPhone|iPod/i.test(ua));
+  const isPortrait = window.innerHeight > window.innerWidth;
+  const isStandalone = mm('(display-mode: standalone)') || mm('(display-mode: fullscreen)') || nav.standalone === true;
+  const doc = document as Document & { webkitFullscreenEnabled?: boolean; webkitFullscreenElement?: Element | null };
+  return {
+    isMobile,
+    isTouch,
+    isPortrait,
+    isLandscape: !isPortrait,
+    isStandalone,
+    isFullscreen: !!(document.fullscreenElement || doc.webkitFullscreenElement),
+    canInstallPrompt: false,
+    isIosSafari: isIos && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua),
+    canFullscreen: !!(document.fullscreenEnabled || doc.webkitFullscreenEnabled),
+    installDismissed: false,
+    rotatePromptDismissed: false,
+    rotatedMidRun: false,
+  };
+}
+
+/** Actions that stay live while the install guide or the rotate gate covers the screen. */
+const DEVICE_ACTIONS: ReadonlySet<string> = new Set(['install-app', 'fullscreen', 'dismiss-install', 'dismiss-rotate']);
 
 const HP_PER_HEART = 20;
 const END_SCREEN_ARM_MS = 750;
@@ -248,6 +325,22 @@ export class GameUI {
   private dashReady = '';
   private dashFill = '';
 
+  // Mobile / PWA environment
+  private mobile: MobileEnvState = { ...DEFAULT_MOBILE_STATE };
+  private mobileSig = '';
+  private installOpen = false;
+  private readonly advisoryEl: HTMLElement;
+  private readonly advisoryActionEl: HTMLButtonElement;
+  private readonly titleInstallEl: HTMLButtonElement;
+  private readonly titleInstallSepEl: HTMLElement;
+  private readonly hudFullscreenBtn: HTMLButtonElement;
+  private readonly rotatePillEl: HTMLElement;
+  private readonly gateEl: HTMLElement;
+  private readonly gateInstallEl: HTMLButtonElement;
+  private readonly installEl: HTMLElement;
+  private readonly pauseFullscreenBtn: HTMLButtonElement;
+  private readonly pauseInstallBtn: HTMLButtonElement;
+
   constructor(container: HTMLElement, callbacks: GameUICallbacks) {
     this.callbacks = callbacks;
     this.root = el('div', 'ws-ui');
@@ -284,6 +377,19 @@ export class GameUI {
     this.titleRupeeEl = q(this.root, '.ws-title__meta [data-badge="rupees"]');
     this.titleCodexEl = q(this.root, '.ws-title__meta [data-badge="codex"]');
     this.dashButtonEl = document.getElementById('dash-button');
+    this.advisoryEl = q(this.root, '.ws-mobile-advisory');
+    this.advisoryActionEl = q<HTMLButtonElement>(this.root, '.ws-mobile-advisory__action');
+    this.titleInstallEl = q<HTMLButtonElement>(this.root, '.ws-title__link--device');
+    this.titleInstallSepEl = q(this.root, '.ws-title__sep--device');
+    this.hudFullscreenBtn = q<HTMLButtonElement>(this.root, '.ws-hud__tr [data-action="fullscreen"]');
+    this.rotatePillEl = q(this.root, '.ws-rotate-pill');
+    this.gateEl = q(this.root, '.ws-rotate-gate');
+    this.gateInstallEl = q<HTMLButtonElement>(this.root, '.ws-rotate-gate__install');
+    this.installEl = q(this.root, '.ws-install-modal');
+    this.pauseFullscreenBtn = q<HTMLButtonElement>(this.root, '.ws-pause__settings [data-action="fullscreen"]');
+    this.pauseInstallBtn = q<HTMLButtonElement>(this.root, '.ws-pause__settings [data-action="install-app"]');
+
+    this.mobile = detectMobileEnvState();
 
     this.root.addEventListener('click', this.onClick);
     this.root.addEventListener('pointerover', this.onPointerOver);
@@ -293,6 +399,7 @@ export class GameUI {
     this.applyPhase('title');
     this.setMuted(false);
     this.renderTitleMeta();
+    this.renderMobile();
   }
 
   /* ---------------------------------------------------------------- */
@@ -367,24 +474,55 @@ export class GameUI {
       return;
     }
     this.disarmReset();
+    if (modal && this.installOpen) this.closeInstallGuide();
     this.modal = modal;
+    this.syncModalAttrs();
     if (modal) {
-      this.root.dataset.modal = modal;
-      document.body.dataset.wsModal = modal;
       if (modal === 'shrine') this.renderShrine();
       else this.renderCodex();
       this.focusModal();
     } else {
-      delete this.root.dataset.modal;
-      delete document.body.dataset.wsModal;
       this.purchaseFlash = null;
       const active = document.activeElement;
       if (active instanceof HTMLElement && this.root.contains(active)) active.blur();
     }
   }
 
+  /** True while any overlay owns input: Shrine/Codex, the iOS install guide or the mid-run rotate gate. */
   isModalOpen(): boolean {
-    return this.modal !== null;
+    return this.modal !== null || this.installOpen || this.isRotateGateOpen();
+  }
+
+  /**
+   * Pushes the device environment (orientation, standalone/fullscreen, install
+   * capability, dismissals). Cheap to call every resize: diffed by signature.
+   */
+  setMobileState(state: MobileEnvState): void {
+    if (this.disposed) return;
+    this.mobile = { ...state };
+    this.renderMobile();
+  }
+
+  /** Opens the "Add to Home Screen" visual guide (iOS Safari has no install prompt). */
+  openInstallGuide(): void {
+    if (this.disposed || this.installOpen) return;
+    if (this.modal) this.openModal(null);
+    this.installOpen = true;
+    this.syncModalAttrs();
+    const panel = this.installEl.querySelector<HTMLElement>('.ws-install-modal__panel');
+    try {
+      panel?.focus({ preventScroll: true });
+    } catch {
+      panel?.focus();
+    }
+  }
+
+  closeInstallGuide(): void {
+    if (!this.installOpen) return;
+    this.installOpen = false;
+    this.syncModalAttrs();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && this.installEl.contains(active)) active.blur();
   }
 
   setHidden(hidden: boolean): void {
@@ -392,6 +530,7 @@ export class GameUI {
     this.root.classList.toggle('is-hidden', hidden);
     if (hidden) document.body.dataset.wsUiHidden = 'true';
     else delete document.body.dataset.wsUiHidden;
+    this.syncModalAttrs();
   }
 
   dispose(): void {
@@ -411,6 +550,8 @@ export class GameUI {
     delete document.body.dataset.wsPhase;
     delete document.body.dataset.wsUiHidden;
     delete document.body.dataset.wsModal;
+    // Device attributes (data-ws-mobile/touch/orientation/standalone/fullscreen) describe the
+    // device, not this UI instance, so they stay for the next mount (Hero Studio round-trips).
   }
 
   /* ---------------------------------------------------------------- */
@@ -429,6 +570,15 @@ export class GameUI {
     <div class="ws-rule" aria-hidden="true"><span></span><i></i><span></span></div>
     <p class="ws-title__subtitle">Echoes of the Ruins</p>
   </header>
+  <aside class="ws-mobile-advisory" aria-label="Best played in landscape" hidden>
+    <span class="ws-mobile-advisory__corners" aria-hidden="true"></span>
+    <span class="ws-mobile-advisory__icon" aria-hidden="true">${ICONS.rotatePhone}</span>
+    <span class="ws-mobile-advisory__text">
+      <strong class="ws-mobile-advisory__title">Rotate for Full Wilds</strong>
+      <span class="ws-mobile-advisory__sub">Landscape gives wider arena sightlines &amp; dual-thumb control</span>
+    </span>
+    <button type="button" class="ws-mobile-advisory__action" data-action="install-app" hidden></button>
+  </aside>
   <div class="ws-title__actions">
     <button type="button" class="ws-btn ws-btn--primary ws-btn--crest" data-action="start">
       <span>Begin Journey</span><kbd>Enter</kbd>
@@ -447,6 +597,8 @@ export class GameUI {
       <button type="button" class="ws-title__link" data-action="showcase" aria-label="Hero Animation Studio" title="Hero Animation Studio">
         <span class="ws-btn__glyph">${ICONS.studio}</span><span class="ws-title__link-label">Hero Studio</span>
       </button>
+      <i class="ws-title__sep ws-title__sep--device" aria-hidden="true" hidden></i>
+      <button type="button" class="ws-title__link ws-title__link--device" data-action="install-app" hidden></button>
     </nav>
   </div>
   <footer class="ws-title__hints">
@@ -488,9 +640,15 @@ export class GameUI {
         </div>
       </div>
       <div class="ws-banner" aria-live="polite"><span class="ws-banner__text"></span></div>
+      <div class="ws-rotate-pill" role="status" hidden>
+        <span class="ws-rotate-pill__icon" aria-hidden="true">${ICONS.rotatePhone}</span>
+        <span class="ws-rotate-pill__text">Rotate phone to landscape</span>
+        <button type="button" class="ws-rotate-pill__close" data-action="dismiss-rotate" aria-label="Dismiss rotate hint" title="Dismiss">${ICONS.close}</button>
+      </div>
     </div>
     <div class="ws-hud__tr">
       <div class="ws-kills" title="Foes vanquished">${ICONS.swords}<strong>0</strong></div>
+      <button type="button" class="ws-icon-btn ws-icon-btn--fullscreen" data-action="fullscreen" aria-label="Enter fullscreen" title="Fullscreen" hidden>${ICONS.fullscreenEnter}</button>
       <button type="button" class="ws-icon-btn" data-action="mute" aria-label="Mute audio"></button>
       <button type="button" class="ws-icon-btn" data-action="pause" aria-label="Pause" title="Pause (Esc / P)">${ICONS.pause}</button>
     </div>
@@ -537,6 +695,8 @@ export class GameUI {
       <div class="ws-pause__settings">
         <button type="button" class="ws-btn ws-btn--ghost" data-action="pause-mute"></button>
         <button type="button" class="ws-btn ws-btn--ghost" data-action="quality">Graphics: High</button>
+        <button type="button" class="ws-btn ws-btn--ghost ws-pause__device" data-action="fullscreen" hidden></button>
+        <button type="button" class="ws-btn ws-btn--ghost ws-pause__device" data-action="install-app" hidden></button>
       </div>
     </div>
     <div class="ws-legend">
@@ -556,6 +716,51 @@ export class GameUI {
 
 <section class="ws-screen ws-modal ws-meta ws-shrine" role="dialog" aria-modal="true" aria-labelledby="ws-shrine-title"></section>
 <section class="ws-screen ws-modal ws-meta ws-codex" role="dialog" aria-modal="true" aria-labelledby="ws-codex-title"></section>
+
+<section class="ws-screen ws-rotate-gate" role="dialog" aria-modal="true" aria-labelledby="ws-rotate-gate-title" data-ws-modal="rotate">
+  <div class="ws-rotate-gate__inner">
+    <span class="ws-rotate-gate__emblem" aria-hidden="true"><i class="ws-rotate-gate__halo"></i>${ICONS.rotatePhone}</span>
+    <div class="ws-rule ws-rule--small" aria-hidden="true"><span></span><i></i><span></span></div>
+    <h2 id="ws-rotate-gate-title" class="ws-rotate-gate__title">Rotate Back to Landscape</h2>
+    <p class="ws-rotate-gate__sub">Run paused so you stay safe while turning your phone</p>
+    <div class="ws-rotate-gate__actions">
+      <button type="button" class="ws-btn ws-btn--ghost ws-rotate-gate__continue" data-action="dismiss-rotate"><span>Continue in Portrait</span></button>
+      <button type="button" class="ws-rotate-gate__install" data-action="install-app" hidden></button>
+    </div>
+  </div>
+</section>
+
+<section class="ws-screen ws-modal ws-install-modal" data-modal="install" data-ws-modal="install" role="dialog" aria-modal="true" aria-labelledby="ws-install-title">
+  <div class="ws-panel ws-install-modal__panel" tabindex="-1">
+    <header class="ws-modal__head">
+      <span class="ws-install-modal__emblem" aria-hidden="true">${ICONS.installApp}</span>
+      <div class="ws-rule ws-rule--small" aria-hidden="true"><span></span><i></i><span></span></div>
+      <h2 id="ws-install-title">Install WILDSONG</h2>
+      <p>Play fullscreen from your Home Screen</p>
+    </header>
+    <ol class="ws-install-steps">
+      <li class="ws-install-step" style="--i:0">
+        <span class="ws-install-step__num" aria-hidden="true">1</span>
+        <span class="ws-install-step__icon" aria-hidden="true">${ICONS.iosShare}</span>
+        <span class="ws-install-step__text">Tap <b>Share</b> in Safari's toolbar</span>
+      </li>
+      <li class="ws-install-step" style="--i:1">
+        <span class="ws-install-step__num" aria-hidden="true">2</span>
+        <span class="ws-install-step__icon" aria-hidden="true">${ICONS.iosAddHome}</span>
+        <span class="ws-install-step__text">Choose <b>Add to Home Screen</b></span>
+      </li>
+      <li class="ws-install-step" style="--i:2">
+        <span class="ws-install-step__num" aria-hidden="true">3</span>
+        <span class="ws-install-step__icon ws-install-step__icon--crest" aria-hidden="true">${ICONS.crest}</span>
+        <span class="ws-install-step__text">Open <b>WILDSONG</b> from your Home Screen for true fullscreen play</span>
+      </li>
+    </ol>
+    <div class="ws-install-modal__actions">
+      <button type="button" class="ws-btn ws-btn--primary" data-action="close-modal"><span>Got It</span></button>
+      <button type="button" class="ws-install-modal__hide" data-action="dismiss-install">Don't show install tips again</button>
+    </div>
+  </div>
+</section>
 `;
   }
 
@@ -580,6 +785,9 @@ export class GameUI {
       this.runReward = null;
     }
     if (this.modal && !MODAL_PHASES[this.modal].has(phase)) this.openModal(null);
+    if (this.installOpen && prev !== null && prev !== phase) this.installOpen = false;
+    // The rotate gate only exists mid-run, so its visibility follows the phase too.
+    this.syncModalAttrs();
     // Drop any keyboard focus left on a now-hidden control so Space/Enter never re-triggers it.
     const active = document.activeElement;
     if (active instanceof HTMLElement && this.root.contains(active)) active.blur();
@@ -1046,6 +1254,11 @@ export class GameUI {
     if (this.hidden) return;
     const target = event.target as HTMLElement | null;
     if (!target) return;
+    if (this.installOpen && target === this.installEl) {
+      this.callbacks.onUiSound?.('click');
+      this.closeInstallGuide();
+      return;
+    }
     // Tapping the dimmed backdrop around a Shrine/Codex panel closes it.
     if (this.modal && (target === this.shrineEl || target === this.codexEl)) {
       this.callbacks.onUiSound?.('click');
@@ -1082,6 +1295,21 @@ export class GameUI {
 
   private runAction(action: string, btn?: HTMLElement): void {
     const phase = this.phase;
+    if (DEVICE_ACTIONS.has(action)) {
+      this.runDeviceAction(action);
+      return;
+    }
+    if (this.installOpen) {
+      if (action === 'close-modal') {
+        this.callbacks.onUiSound?.('click');
+        this.closeInstallGuide();
+      } else if (action.startsWith('mute')) {
+        this.toggleMute();
+      }
+      return;
+    }
+    // The rotate gate covers the run: only device actions (handled above) and audio stay live.
+    if (this.isRotateGateOpen() && !action.startsWith('mute')) return;
     if (this.modal && !action.startsWith('mute') && !MODAL_ACTIONS.has(action)) return;
     switch (action) {
       case 'open-shrine':
@@ -1158,6 +1386,128 @@ export class GameUI {
     }
   }
 
+  private runDeviceAction(action: string): void {
+    const m = this.mobile;
+    switch (action) {
+      case 'install-app':
+        this.callbacks.onUiSound?.('click');
+        if (m.canInstallPrompt && this.callbacks.onRequestInstall) {
+          this.callbacks.onRequestInstall();
+        } else if (m.isIosSafari && !m.isStandalone) {
+          this.openInstallGuide();
+        } else if (m.canFullscreen && !m.isStandalone) {
+          this.callbacks.onToggleFullscreen?.();
+        }
+        return;
+      case 'fullscreen':
+        if (!this.callbacks.onToggleFullscreen) return;
+        this.callbacks.onUiSound?.('click');
+        this.callbacks.onToggleFullscreen();
+        return;
+      case 'dismiss-install':
+        this.callbacks.onUiSound?.('click');
+        this.closeInstallGuide();
+        // Optimistic: hide the nudges now; the host persists and pushes the confirmed state.
+        this.mobile = { ...m, installDismissed: true };
+        this.renderMobile();
+        this.callbacks.onDismissInstall?.();
+        return;
+      case 'dismiss-rotate':
+        this.callbacks.onUiSound?.('click');
+        this.mobile = { ...m, rotatePromptDismissed: true, rotatedMidRun: false };
+        this.renderMobile();
+        this.callbacks.onDismissRotatePrompt?.();
+        return;
+      default:
+        return;
+    }
+  }
+
+  private isRotateGateOpen(): boolean {
+    const m = this.mobile;
+    return m.rotatedMidRun && m.isPortrait && !this.hidden && this.phase !== null && HUD_PHASES.has(this.phase);
+  }
+
+  /** Mirrors the topmost overlay onto `.ws-ui[data-modal]` / `body[data-ws-modal]` (hides touch controls). */
+  private syncModalAttrs(): void {
+    const gate = this.isRotateGateOpen();
+    const key: string | null = this.modal ?? (this.installOpen ? 'install' : gate ? 'rotate' : null);
+    if (key) {
+      this.root.dataset.modal = key;
+      document.body.dataset.wsModal = key;
+    } else {
+      delete this.root.dataset.modal;
+      delete document.body.dataset.wsModal;
+    }
+    this.root.dataset.installOpen = this.installOpen ? 'true' : 'false';
+    this.root.dataset.rotateGate = gate ? 'true' : 'false';
+    this.gateEl.setAttribute('aria-hidden', String(!gate));
+    this.installEl.setAttribute('aria-hidden', String(!this.installOpen));
+  }
+
+  private renderMobile(): void {
+    const m = this.mobile;
+    const body = document.body.dataset;
+    body.wsMobile = String(m.isMobile);
+    body.wsTouch = String(m.isTouch);
+    body.wsOrientation = m.isPortrait ? 'portrait' : 'landscape';
+    body.wsStandalone = String(m.isStandalone);
+    body.wsFullscreen = String(m.isFullscreen);
+
+    const sig = [
+      m.isMobile, m.isTouch, m.isPortrait, m.isStandalone, m.isFullscreen, m.canInstallPrompt,
+      m.isIosSafari, m.canFullscreen, m.installDismissed, m.rotatePromptDismissed, m.rotatedMidRun,
+    ]
+      .map((v) => (v ? 1 : 0))
+      .join('');
+    if (sig !== this.mobileSig) {
+      this.mobileSig = sig;
+      // Offer only what can actually run: the native prompt and fullscreen need host
+      // callbacks; the iOS "Add to Home Screen" guide is local and always works.
+      const canInstall = !m.isStandalone && ((m.canInstallPrompt && !!this.callbacks.onRequestInstall) || m.isIosSafari);
+      const canFs = !m.isStandalone && m.canFullscreen && !!this.callbacks.onToggleFullscreen;
+      const deviceLabel = canInstall ? 'Install App' : canFs ? 'Fullscreen' : '';
+      const deviceIcon = canInstall ? ICONS.installApp : ICONS.fullscreenEnter;
+
+      // A. Title advisory (portrait phones) with an inline Install / Fullscreen button.
+      this.advisoryEl.hidden = !(m.isMobile && m.isPortrait);
+      const advisoryAction = deviceLabel;
+      this.advisoryActionEl.hidden = !advisoryAction;
+      this.advisoryActionEl.innerHTML = advisoryAction ? `${deviceIcon}<span>${advisoryAction}</span>` : '';
+
+      // Title meta-bar pill (landscape phones), never on desktop.
+      const pill = m.isMobile && m.isLandscape && !m.installDismissed && !!deviceLabel;
+      this.titleInstallEl.hidden = !pill;
+      this.titleInstallSepEl.hidden = !pill;
+      this.titleInstallEl.setAttribute('aria-label', canInstall ? 'Install WILDSONG as an app' : 'Play fullscreen');
+      this.titleInstallEl.innerHTML = pill
+        ? `<span class="ws-btn__glyph">${deviceIcon}</span><span class="ws-title__link-label">${canInstall ? 'Install' : 'Fullscreen'}</span>`
+        : '';
+
+      // HUD + pause fullscreen toggles (mobile only: desktop keeps F11 and its clean corner).
+      const fsToggle = m.isMobile && canFs;
+      const fsLabel = m.isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen';
+      this.hudFullscreenBtn.hidden = !fsToggle;
+      this.hudFullscreenBtn.innerHTML = m.isFullscreen ? ICONS.fullscreenExit : ICONS.fullscreenEnter;
+      this.hudFullscreenBtn.setAttribute('aria-label', fsLabel);
+      this.hudFullscreenBtn.setAttribute('aria-pressed', String(m.isFullscreen));
+      this.hudFullscreenBtn.title = m.isFullscreen ? 'Exit fullscreen' : 'Fullscreen';
+      this.pauseFullscreenBtn.hidden = !fsToggle;
+      this.pauseFullscreenBtn.innerHTML = `${m.isFullscreen ? ICONS.fullscreenExit : ICONS.fullscreenEnter}<span>${m.isFullscreen ? 'Windowed' : 'Fullscreen'}</span>`;
+      this.pauseInstallBtn.hidden = !(m.isMobile && canInstall && !m.installDismissed);
+      this.pauseInstallBtn.innerHTML = `${ICONS.installApp}<span>Install App</span>`;
+
+      // B. Gameplay portrait pill.
+      this.rotatePillEl.hidden = !(m.isMobile && m.isPortrait && !m.rotatePromptDismissed && !m.rotatedMidRun);
+
+      // C. Mid-run gate: optional install / fullscreen link.
+      const gateLink = canInstall ? 'Install for Fullscreen' : canFs ? 'Go Fullscreen' : '';
+      this.gateInstallEl.hidden = !gateLink;
+      this.gateInstallEl.innerHTML = gateLink ? `${deviceIcon}<span>${gateLink}</span>` : '';
+    }
+    this.syncModalAttrs();
+  }
+
   private toggleMute(): void {
     const muted = this.callbacks.onToggleMute();
     this.setMuted(muted);
@@ -1180,6 +1530,20 @@ export class GameUI {
 
     if (code === 'KeyM' && !event.repeat) {
       this.toggleMute();
+      return;
+    }
+
+    // The install guide and the rotate gate swallow navigation keys; Esc closes the guide.
+    if (this.installOpen || this.isRotateGateOpen()) {
+      if (key === 'Escape' && this.installOpen) {
+        event.preventDefault();
+        if (!event.repeat) {
+          this.callbacks.onUiSound?.('click');
+          this.closeInstallGuide();
+        }
+      } else if (key === 'Enter' || key === 'Escape' || code === 'KeyP' || code === 'KeyE') {
+        event.preventDefault();
+      }
       return;
     }
 

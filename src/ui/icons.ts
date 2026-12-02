@@ -372,7 +372,87 @@ export const ICONS = {
       line('M42.5 26 C43.6 20.6 42 15.6 38.6 12.2', CYAN, 2) +
       `<path d="M38.6 12.2 L39.6 16.6 L35 15.6 Z" fill="${CYAN}"/>`,
   ),
+  rotatePhone: rotatePhoneSvg(),
+  installApp: installAppSvg(),
+  fullscreenEnter: fullscreenSvg(false),
+  fullscreenExit: fullscreenSvg(true),
+  iosShare: iosShareSvg(),
+  iosAddHome: iosAddHomeSvg(),
 } as const;
+
+/* ------------------------------------------------------------------ */
+/* Mobile / PWA glyphs                                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Portrait phone turning to landscape inside a dashed landscape ghost frame,
+ * circled by two Sheikah-cyan arc arrows. The handset sits in `.ws-ic-rot`
+ * so CSS can animate the quarter turn (transform-box: fill-box).
+ */
+function rotatePhoneSvg(): string {
+  return svg(
+    `<rect x="5" y="15.5" width="38" height="17" rx="3.4" fill="none" stroke="${GOLD}" stroke-width="1.4" stroke-dasharray="2.4 2.6" opacity=".6"/>` +
+      `<g class="ws-ic-rot">` +
+      `<rect x="15.5" y="6.5" width="17" height="31" rx="3.6" fill="${SLATE}" stroke="${IVORY}" stroke-width="2.2"/>` +
+      `<rect x="18.4" y="10.4" width="11.2" height="21.6" rx="1.2" fill="${CYAN}" opacity=".3"/>` +
+      `<path d="M24 17.6 L26.6 21.2 L24 24.8 L21.4 21.2 Z" fill="${CYAN}"/>` +
+      `<circle cx="24" cy="34.6" r="1.2" fill="${IVORY}"/>` +
+      `</g>` +
+      line('M35.6 6.4 C40.6 8.6 43.6 12.8 44.2 18.2', CYAN, 2.3) +
+      `<path d="M41.4 17.4 L44.4 21.8 L47 17 Z" fill="${CYAN}"/>` +
+      line('M12.4 41.6 C7.4 39.4 4.4 35.2 3.8 29.8', CYAN, 2.3) +
+      `<path d="M6.6 30.6 L3.6 26.2 L1 31 Z" fill="${CYAN}"/>`,
+    'ws-ic ws-ic--rotate',
+  );
+}
+
+/** Install emblem: ivory arrow landing in a gilded tray with a Sheikah diamond. */
+function installAppSvg(): string {
+  return svg(
+    line('M24 5.5 V28', IVORY, 3) +
+      line('M15.5 20 L24 28.8 L32.5 20', IVORY, 3) +
+      line('M7.5 29.5 V37.8 C7.5 40 9 41.5 11.2 41.5 H36.8 C39 41.5 40.5 40 40.5 37.8 V29.5', GOLD, 2.8) +
+      `<path d="M24 33.2 L26.4 35.6 L24 38 L21.6 35.6 Z" fill="${CYAN}"/>`,
+    'ws-ic ws-ic--install',
+  );
+}
+
+/** Four gold corner brackets pointing out (enter) or in (exit), cyan core. */
+function fullscreenSvg(exit: boolean): string {
+  const corners = exit
+    ? 'M17 6 V17 H6 M31 6 V17 H42 M17 42 V31 H6 M31 42 V31 H42'
+    : 'M6 16 V6 H16 M32 6 H42 V16 M6 32 V42 H16 M42 32 V42 H32';
+  return svg(
+    line(corners, IVORY, 3) + `<path d="M24 19.5 L28.5 24 L24 28.5 L19.5 24 Z" fill="${CYAN}"/>`,
+    `ws-ic ws-ic--fullscreen-${exit ? 'exit' : 'enter'}`,
+  );
+}
+
+/** Safari's share glyph: open box with an upward arrow. */
+function iosShareSvg(): string {
+  return svg(
+    line('M17.5 19 H13.6 C11.6 19 10.5 20.1 10.5 22.1 V39.4 C10.5 41.4 11.6 42.5 13.6 42.5 H34.4 C36.4 42.5 37.5 41.4 37.5 39.4 V22.1 C37.5 20.1 36.4 19 34.4 19 H30.5', IVORY, 2.6) +
+      line('M24 29.5 V5', CYAN, 2.8) +
+      line('M16.8 12.2 L24 5 L31.2 12.2', CYAN, 2.8),
+    'ws-ic ws-ic--ios-share',
+  );
+}
+
+/** "Add to Home Screen": rounded square with a plus. */
+function iosAddHomeSvg(): string {
+  return svg(
+    `<rect x="7.5" y="7.5" width="33" height="33" rx="8" fill="none" stroke="${IVORY}" stroke-width="2.6"/>` +
+      line('M24 15.5 V32.5 M15.5 24 H32.5', CYAN, 3),
+    'ws-ic ws-ic--ios-add',
+  );
+}
+
+export const rotatePhoneIcon = ICONS.rotatePhone;
+export const installAppIcon = ICONS.installApp;
+export const fullscreenEnterIcon = ICONS.fullscreenEnter;
+export const fullscreenExitIcon = ICONS.fullscreenExit;
+export const iosShareIcon = ICONS.iosShare;
+export const iosAddHomeIcon = ICONS.iosAddHome;
 
 export function weaponIcon(id: WeaponId): string {
   return svg(WEAPON_ICONS[id] ?? WEAPON_ICONS.gale_blade, `ws-ic ws-ic--${id}`);

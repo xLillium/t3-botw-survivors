@@ -37,3 +37,26 @@ export const DEPTH_FADE_GLSL = /* glsl */ `
     return max(0.0, linearizeSceneDepth(texture2D(tDepth, suv).r) - linearizeSceneDepth(gl_FragCoord.z));
   }
 `;
+
+/** Fade translucent geometry at the lens, including long triangles that straddle the near plane.
+ * For a perspective projection, reciprocal fragment W is distance along the camera's view axis.
+ * This works for billboards and GPU-deformed instances without a vertex varying or a depth texture.
+ */
+export function fadeNearLens(material: THREE.Material): void {
+  if (!material.transparent) return;
+  const compile = material.onBeforeCompile.bind(material);
+  const cacheKey = material.customProgramCacheKey() + '/lens-fade';
+  material.customProgramCacheKey = () => cacheKey;
+  material.onBeforeCompile = (shader, renderer) => {
+    compile(shader, renderer);
+    shader.fragmentShader = `#define main shadeEffect
+` + shader.fragmentShader + `
+      #undef main
+      void main() {
+        float depth = 1.0 / max(gl_FragCoord.w, 0.00001);
+        if (depth <= 2.0) discard;
+        shadeEffect();
+        gl_FragColor.a *= smoothstep(2.0, 4.0, depth);
+      }`;
+  };
+}

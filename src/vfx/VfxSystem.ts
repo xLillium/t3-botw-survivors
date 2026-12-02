@@ -13,7 +13,7 @@ import {
 import { createSeededRandom } from '../utils/random';
 import { createBotwToonMaterial } from '../utils/toonMaterial';
 import { acquireVfxTextures, releaseVfxTextures, type ProceduralVfxTextures } from './ProceduralVfxTextures';
-import { makeDepthUniforms, type DepthSharedUniforms } from './DepthShared';
+import { fadeNearLens, makeDepthUniforms, type DepthSharedUniforms } from './DepthShared';
 import { DamageNumbers } from './DamageNumbers';
 import {
   addInstanceAttributes,
@@ -615,8 +615,8 @@ class SmokeBatch {
     p.vy = vy;
     p.vz = vz;
     p.drag = 2.8;
-    p.s0 = s0;
-    p.s1 = s1;
+    p.s0 = Math.min(1.7, s0);
+    p.s1 = Math.min(1.7, s1);
     p.rx = rng() * Math.PI;
     p.ry = rng() * Math.PI;
     p.seed = rng() * 50;
@@ -719,6 +719,7 @@ interface Ring {
 
 /** Instanced additive rings: shockwaves, chime sparkle rings, suction rings, spirit halos. */
 class RingBatch {
+  quietPlayerRings = false;
   public readonly mesh: THREE.InstancedMesh;
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.ShaderMaterial;
@@ -812,7 +813,8 @@ class RingBatch {
       rp[i4] = t;
       rp[i4 + 1] = r.intensity;
       rp[i4 + 2] = r.style;
-      rp[i4 + 3] = r.alpha;
+      const nearPlayer = r.follow || (r.x - px) ** 2 + (r.z - pz) ** 2 < 9;
+      rp[i4 + 3] = this.quietPlayerRings && nearPlayer ? r.alpha * (1 - smoothstep(0.08, 0.55, t)) * 0.70 : r.alpha;
       rc[i3] = r.color.r;
       rc[i3 + 1] = r.color.g;
       rc[i3 + 2] = r.color.b;
@@ -1222,13 +1224,13 @@ class WeaponStrips {
       slot.count = Math.min(STRIP_POINTS, slot.count + 1);
     }
     slot.age = pr.age;
-    const n = Math.min(slot.count, reduced ? 5 : Math.ceil(STRIP_POINTS * 0.70));
+    const n = Math.min(slot.count, reduced ? 5 : Math.ceil(STRIP_POINTS * 0.53));
     if (n < 2) return;
     for (let i = 0; i < n; i++) {
       const k = ((slot.head + STRIP_POINTS - n + i) % STRIP_POINTS) * 3;
       this.spine[i].fromArray(points, k);
     }
-    this.write(n, evolved ? 0.14 : 0.10, evolved ? 1 : 0, 0.94);
+    this.write(n, evolved ? 0.14 : 0.10, evolved ? 1 : 0, 0.73);
     this.activeTrails++;
   }
 
@@ -1300,7 +1302,7 @@ class WeaponStrips {
       const v = base + j * 2;
       this.pos.setXYZ(v, p.x - this.side.x, p.y - this.side.y, p.z - this.side.z);
       this.pos.setXYZ(v + 1, p.x + this.side.x, p.y + this.side.y, p.z + this.side.z);
-      const alpha = opacity * (style < 2 ? t : 1);
+      const alpha = opacity * (style < 2 ? t * t : 1);
       this.ink.setXYZ(v, alpha, -1, style);
       this.ink.setXYZ(v + 1, alpha, 1, style);
     }
@@ -1362,6 +1364,7 @@ export class VfxSystem {
   private reducedMotion = false;
   private quality: 'high' | 'low' = 'high';
   private dustWindX = 0;
+  private nextPackDust = 0;
   private dustWindZ = 0;
 
   // Player anchor (refreshed before events are handled)
@@ -1396,6 +1399,7 @@ export class VfxSystem {
   private readonly slashGeo: THREE.BufferGeometry;
   private readonly cycloneOuterGeo: THREE.BufferGeometry;
   private readonly cycloneInnerGeo: THREE.BufferGeometry;
+  private readonly heroContact: THREE.Mesh;
   private readonly decalDiscGeo: THREE.BufferGeometry;
   private readonly domeGeo: THREE.BufferGeometry;
   private readonly pillarCylGeo: THREE.BufferGeometry;
@@ -1622,6 +1626,13 @@ export class VfxSystem {
       this.decalPool.push({ active: false, age: 0, duration: 2.0, mesh, mat });
     }
 
+    const contactMat = this.trackMat(createGroundDecalMaterial());
+    contactMat.uniforms.uIsRune.value = -1;
+    this.heroContact = new THREE.Mesh(this.decalDiscGeo, contactMat);
+    this.heroContact.scale.set(0.44, 0.05, 0.32);
+    this.heroContact.renderOrder = 2;
+    this.shapes.add(this.heroContact);
+
     for (let i = 0; i < MAX_PILLARS; i++) {
       const mat = this.trackMat(createLightPillarMaterial(this.depth));
       const mesh = new THREE.Mesh(this.pillarCylGeo, mat);
@@ -1698,6 +1709,13 @@ export class VfxSystem {
         this.optionalLayers.push(batch.mesh);
     }
     this.optionalLayers.push(this.smoke.mesh, this.rings.mesh, this.glints.mesh);
+
+    const treated = new Set<THREE.Material>();
+    this.root.traverse(node => {
+      if (!(node instanceof THREE.Mesh) || treated.has(node.material)) return;
+      treated.add(node.material);
+      fadeNearLens(node.material);
+    });
 
     // 7. Pooled dynamic PointLights (kept visible at intensity 0 outside depth-excluded root
     //    so WebGLLights never thrashes program variants between depth pre-pass and main pass)
@@ -1872,11 +1890,15 @@ export class VfxSystem {
     // 4. Transient pools + batches
     this.strips.finish(stepDt, this.seed, animTime, reducedMotion, this.bossFight);
     this.updateTransientPools(stepDt, animTime);
+    this.heroContact.visible = snapshot.phase === 'playing';
+    this.heroContact.position.set(this.px, this.py + 0.055, this.pz);
+    this.heroContact.rotation.y = snapshot.player.facingAngle;
     this.updateShapeBatches();
     // The draft freezes simulation elapsed time. The ring and motes use clamped presentation time.
     const burstDt = snapshot.phase === 'levelup' ? Math.min(0.05, Math.max(0, dt)) : stepDt;
     this.glints.update(burstDt, this.px, this.py, this.pz);
     this.smoke.update(stepDt);
+    this.rings.quietPlayerRings = snapshot.elapsed > 200 || this.bossFight;
     this.rings.update(burstDt, this.px, this.py, this.pz);
     this.jelly.update(stepDt);
     this.splats.update(stepDt);
@@ -1889,6 +1911,7 @@ export class VfxSystem {
     this.rng = createSeededRandom(this.seed);
     this.strips.reset();
     this.beamLife = 0;
+    this.nextPackDust = 0;
     this.guardianBeam.visible = false;
     this.lockedLaserId = -1;
     this.volleyChargeId = -1;
@@ -2000,7 +2023,7 @@ export class VfxSystem {
       const node = this.root.children[i];
       if (node.visible && node instanceof THREE.Mesh) draws++;
     }
-    for (let i = 0; draws > 20 && i < this.optionalLayers.length; i++) {
+    for (let i = 0; draws > 13 && i < this.optionalLayers.length; i++) {
       const mesh = this.optionalLayers[i];
       if (mesh.visible) {
         mesh.visible = false;
@@ -2469,13 +2492,13 @@ export class VfxSystem {
       this.dummyObj.rotation.set(0, 0, 0);
       this.dummyObj.scale.setScalar(s * (0.78 + 0.24 * lv));
       this.dummyObj.updateMatrix();
-      this.pushGlow(C_ORB_HALO, (0.55 + 0.95 * lv + (evo ? 0.35 : 0)) * fadeOut);
+      this.pushGlow(C_ORB_HALO, (0.55 + 0.95 * lv + (evo ? 0.35 : 0)) * fadeOut * (this.bossFight ? 0.48 : 1));
 
       // Angled inner Sheikah rune ring
       this.dummyObj.rotation.set(0.95 + Math.sin(animTime * 2.0 + pr.id) * 0.25, animTime * 2.5 + pr.id, 0.3);
       this.dummyObj.scale.setScalar(s * 0.66);
       this.dummyObj.updateMatrix();
-      this.pushRune(R_RING, 0, animTime * 0.2, fadeOut * (this.bossFight ? 0.55 : 1), C_ORB_RUNE, 1.15 + 0.9 * lv);
+      this.pushRune(R_RING, 0, animTime * 0.2, fadeOut * (this.bossFight ? 0.26 : 1), C_ORB_RUNE, 1.15 + 0.9 * lv);
 
       // Lv5 Seeker comet wake when darting fast at an elite/boss
       const speedSq = pr.vx * pr.vx + pr.vz * pr.vz;
@@ -2494,7 +2517,7 @@ export class VfxSystem {
           this.dummyObj.rotation.set(0, animTime * 0.55, 0);
           this.dummyObj.scale.setScalar(Math.max(1.8, ringR));
           this.dummyObj.updateMatrix();
-          this.pushRune(R_RING, 0.6, animTime * 0.3, this.bossFight ? 0.25 : 0.46, C_ORB_GOLD, 1.05);
+          this.pushRune(R_RING, 0.6, animTime * 0.3, this.bossFight ? 0.12 : 0.46, C_ORB_GOLD, 1.05);
           this.dummyObj.scale.setScalar(Math.max(1.8, ringR * 0.96));
           this.dummyObj.updateMatrix();
           if (!this.bossFight) this.pushRune(R_RING, 0.5, -animTime * 0.35, 0.34, C_ORB_HALO, 0.98);
@@ -2757,12 +2780,15 @@ export class VfxSystem {
           this.tmpDir.set(tx, y + 0.16, tz).sub(beam.position);
           const length = Math.max(0.001, this.tmpDir.length());
           beam.quaternion.setFromUnitVectors(this.upAxis, this.tmpDir.divideScalar(length));
-          beam.scale.set(0.34, length, 0.34);
+          beam.scale.set(0.40, length, 0.40);
           beam.material.uniforms.uEnergy.value = 1;
           this.beamLife = this.reducedMotion ? 0.20 : 0.32;
           beam.visible = true;
           this.spawnFlashLight(tx, y + 0.78, tz, '#ff8838', 7.6, 0.34);
-          this.spawnFlashLight(boss.x, getTerrainHeight(boss.x, boss.z) + 1.45, boss.z, '#4ddeff', 4.5, 0.25);
+          this.spawnFlashLight(beam.position.x, beam.position.y + 0.15, beam.position.z, '#8ef8ff', 7.5, 0.30);
+          this.glints.spawn(G_STAR, beam.position.x, beam.position.y, beam.position.z,
+            1.25, 0.32, 0.24, C_LANCE_CYAN, 4.6);
+          this.spawnLightPillar(tx, y, tz, 0.60, 2.15, 0.48, '#ff6b17', '#ffe8aa', false, 3.8);
           this.glints.spawn(G_STAR, tx, y + 0.48, tz, 1.8, 0.45, 0.17, C_BOMB_HOT, 2.1);
           this.spawnExplosionDome(tx, y, tz, 2.35, 0.49, '#fff7dc', '#ff661c', '#512937', 2.1);
           this.spawnGroundDecal(tx, tz, 2.15, 3.0, false, '#251d25', '#ff8132', 1.25);
@@ -2783,6 +2809,15 @@ export class VfxSystem {
   }
 
   private renderEnemyStatusAuras(enemies: EnemySnapshot[], animTime: number, emit: boolean): void {
+    // One cadence for the entire pack keeps dust emission independent of crowd size.
+    if (emit && animTime >= this.nextPackDust && enemies.length) {
+      this.nextPackDust = animTime + 0.17;
+      const runner = enemies[Math.floor(animTime * 11) % enemies.length];
+      if ((runner.kind === 'boko' || runner.kind === 'lizal') && runner.vx ** 2 + runner.vz ** 2 > 4) {
+        this.spawnDust(runner.x, getTerrainHeight(runner.x, runner.z) + 0.11, runner.z,
+          -0.22 * runner.vx, -0.22 * runner.vz, 0.46, 0.36);
+      }
+    }
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
@@ -2874,7 +2909,8 @@ export class VfxSystem {
       const lv = this.weaponLv[W_SKYFALL];
       const evo = pr.evolved;
       const t = lifeRatio;
-      const ay = Math.max(groundY + 0.6, pr.y || groundY + 6.0);
+      // Project the ten-metre simulation descent into a low, readable strike above the target.
+      const ay = groundY + 0.62 + 0.40 * Math.max(0, pr.y - groundY);
       this.tmpDir.set(pr.vx, pr.vy || -22, pr.vz);
       if (this.tmpDir.lengthSq() < 0.001) this.tmpDir.set(0, -1, 0);
       else this.tmpDir.normalize();
@@ -2884,21 +2920,21 @@ export class VfxSystem {
       this.tmpQuat.setFromUnitVectors(this.upAxis, this.tmpNegDir);
       this.dummyObj.quaternion.copy(this.tmpQuat);
       const s = evo ? 1.17 : 1.0;
-      const w = s * (1 + 0.28 * lv);
-      this.dummyObj.scale.set(w, s * 1.25, w);
+      const w = s * (0.50 + 0.12 * lv);
+      this.dummyObj.scale.set(w, s * 0.57, w);
       this.dummyObj.updateMatrix();
       this.skyfallLanceMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
       this.tmpColor.copy(evo && (pr.id & 1) === 1 ? C_LANCE_CYAN : C_LANCE_GOLD).multiplyScalar(1.35 + 0.34 * lv);
       this.skyfallLanceMesh.setColorAt(this.arrowIdx, this.tmpColor);
 
-      this.dummyObj.scale.set(w * 1.1, s * (1.0 + 0.3 * lv), w * 1.1);
+      this.dummyObj.scale.set(w * 0.9, s * (0.44 + 0.10 * lv), w * 0.9);
       this.dummyObj.updateMatrix();
       this.skyfallStreakMesh.setMatrixAt(this.arrowIdx, this.dummyObj.matrix);
       this.tmpColor.copy(evo && (pr.id & 1) === 1 ? C_STREAK_GOLD : C_STREAK_CYAN).multiplyScalar(0.7 + 0.7 * lv);
       this.skyfallStreakMesh.setColorAt(this.arrowIdx, this.tmpColor);
       this.arrowIdx++;
 
-      this.dummyObj.position.set(pr.x, 10.1, pr.z);
+      this.dummyObj.position.set(pr.x, groundY + 5.3, pr.z);
       this.dummyObj.rotation.set(0.24, pr.id + animTime, 0);
       this.dummyObj.scale.setScalar(s * (0.8 + 0.26 * (1 - t)));
       this.dummyObj.updateMatrix();
@@ -2916,7 +2952,7 @@ export class VfxSystem {
       );
 
       if (emit) {
-        const tipY = ay - 1.3 * 1.25 * s;
+        const tipY = ay - 1.3 * 0.57 * s;
         const g = this.glints.spawn(G_STAR, pr.x, tipY, pr.z, 0.8 + 0.3 * lv, 0.4, 0.07, C_LANCE_GOLD, 2.4 + lv);
         g.rot = animTime * 3;
       }
@@ -3076,7 +3112,7 @@ export class VfxSystem {
 
     // Anticipation (0-14%) -> impact climax (~32%) -> aftermath fade
     const appear = smoothstep(0, 0.14, t);
-    const fade = 1 - smoothstep(0.44, 0.76, t);
+    const fade = 1 - smoothstep(0.36, 0.64, t);
     const dk = t - 0.32;
     const impact = Math.exp(-(dk * dk) / 0.02);
     const opacity = appear * fade;
@@ -3106,8 +3142,8 @@ export class VfxSystem {
     bm.uFill.value = fill;
 
     // Level 3+: trailing echo arc; level 5: outer whisper arc
-    const showEcho = !isTempest && level >= 3;
-    const showWhisper = !isTempest && level >= 5;
+    const showEcho = !this.bossFight && !isTempest && level >= 3;
+    const showWhisper = !this.bossFight && !isTempest && level >= 5;
     slot.echoMesh.visible = showEcho;
     slot.whisperMesh.visible = showWhisper;
     if (showEcho) {
@@ -3115,7 +3151,7 @@ export class VfxSystem {
       slot.whisperMesh.rotation.y = 0.14 * sign;
       const em = slot.echoMat.uniforms;
       em.uTime.value = animTime * 1.1 + pr.id;
-      em.uOpacity.value = opacity * 0.55;
+      em.uOpacity.value = opacity * 0.33;
       em.uIntensity.value = intensity * 0.72;
       em.uFill.value = fill * 0.8;
       em.uHead.value = -1;
@@ -3189,7 +3225,7 @@ export class VfxSystem {
 
     const pm = slot.primaryMat.uniforms;
     pm.uTime.value = animTime * 1.6 + pr.id * 0.5;
-    pm.uOpacity.value = opacity * (this.bossFight ? 0.64 : 1);
+    pm.uOpacity.value = opacity * (this.bossFight ? 0.42 : 1);
     pm.uIntensity.value = evo ? 2.15 : 1.9;
     pm.uFill.value = evo ? 0.9 : 0.78;
     pm.uHead.value = 0.5;
@@ -3266,7 +3302,7 @@ export class VfxSystem {
 
     const pm = slot.primaryMat.uniforms;
     pm.uTime.value = animTime * 2.2 + pr.id;
-    pm.uOpacity.value = opacity * (this.bossFight ? 0.64 : 1);
+    pm.uOpacity.value = opacity * (this.bossFight ? 0.42 : 1);
     pm.uIntensity.value = evo ? 2.1 : 1.85;
     pm.uFill.value = 0.92;
     pm.uHead.value = 0.5;
@@ -3337,7 +3373,7 @@ export class VfxSystem {
     wm.uProgress.value = t * 0.65;
     wm.uTime.value = animTime * 2.2 + pr.id;
     wm.uIntensity.value = 1.35 * env;
-    wm.uOpacity.value = this.bossFight ? 0.47 : 1;
+    wm.uOpacity.value = this.bossFight ? 0.24 * (1 - smoothstep(0.35, 0.79, t)) : 1;
     wm.uDensity.value = 14;
     (wm.uColor.value as THREE.Color).copy(C_TEMPEST_BODY);
     (wm.uCoreColor.value as THREE.Color).copy(C_TEMPEST_RIM);
@@ -3391,7 +3427,7 @@ export class VfxSystem {
     const rad = Math.max(1.2, pr.radius);
 
     slot.outerRibbon.visible = true;
-    slot.wallMat.uniforms.uOpacity.value = this.bossFight ? 0.65 : 1;
+    slot.wallMat.uniforms.uOpacity.value = this.bossFight ? 0.44 * (1 - smoothstep(0.34, 0.84, t)) : 1;
     slot.group.visible = true;
     slot.group.position.set(pr.x, groundY + 0.04, pr.z);
     slot.group.scale.set(rad, 1, rad);
@@ -3495,7 +3531,7 @@ export class VfxSystem {
   ): void {
     const rad = Math.max(2.4, pr.radius);
     slot.outerRibbon.visible = true;
-    slot.wallMat.uniforms.uOpacity.value = this.bossFight ? 0.65 : 1;
+    slot.wallMat.uniforms.uOpacity.value = this.bossFight ? 0.44 * (1 - smoothstep(0.34, 0.84, this.curLife)) : 1;
     slot.group.visible = true;
     slot.group.position.set(pr.x, groundY + 0.04, pr.z);
     slot.group.scale.set(rad, 1, rad);
@@ -3653,7 +3689,7 @@ export class VfxSystem {
         const hitCol = this.getWeaponSparkColor(ev.weaponId, ev.crit);
         const hitAngle = Math.atan2(ev.x - this.px, ev.z - this.pz);
         const count = reducedMotion ? 3 : ev.crit ? 10 : 5;
-        this.spawnSparkBurst(ev.x, y, ev.z, count, ev.crit ? 6.5 : 4.5, 3.2, -12.0, ev.crit ? 0.36 : 0.25, hitCol, ev.crit ? 2.4 : 1.7, 0, Math.PI * 0.5 - hitAngle);
+        this.spawnSparkBurst(ev.x, y, ev.z, count, ev.crit ? 6.5 : 4.5, 3.2, -12.0, ev.crit ? 0.36 : 0.25, hitCol, ev.crit ? 3.8 : 2.8, 0, Math.PI * 0.5 - hitAngle);
         if (ev.crit) {
           if (ev.damage >= 20) this.opticalCallback?.('crit', ev.x, ev.z, Math.min(0.72, ev.damage / 90));
           setHexColor(this.tmpColor2, '#ffe985');
@@ -4868,12 +4904,13 @@ export class VfxSystem {
     slot.active = true;
     slot.age = 0;
     slot.duration = duration;
-    slot.baseRadius = baseRadius;
-    slot.height = height;
+    // Arrival and victory helices stay within the playable space even on portrait cameras.
+    slot.baseRadius = Math.min(1.30, baseRadius);
+    slot.height = Math.min(5.2, height);
     slot.followPlayer = followPlayer;
     slot.mesh.visible = true;
     slot.mesh.position.set(x, y, z);
-    slot.mesh.scale.set(baseRadius * 0.25, height, baseRadius * 0.25);
+    slot.mesh.scale.set(slot.baseRadius * 0.25, slot.height, slot.baseRadius * 0.25);
     const u = slot.mat.uniforms;
     setHexColor(u.uColor.value as THREE.Color, colorHex);
     setHexColor(u.uCoreColor.value as THREE.Color, coreHex);

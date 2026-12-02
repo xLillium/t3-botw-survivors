@@ -625,7 +625,7 @@ export function createGuardianBeamMaterial(depth: DepthSharedUniforms): THREE.Sh
         float radiusSq = 1.0 - chord * chord;
         float core = exp(-30.0 * radiusSq);
         float halo = exp(-4.2 * radiusSq) * chord;
-        vec3 radiance = vec3(0.018, 1.45, 2.85) * halo + vec3(3.2, 3.6, 3.8) * core;
+        vec3 radiance = vec3(0.04, 2.8, 4.4) * halo + vec3(5.4, 5.8, 6.1) * core;
         gl_FragColor = vec4(radiance, uEnergy * smoothstep(0.0, 0.22, getSceneDepthDiff()));
       }`,
   });
@@ -1008,7 +1008,10 @@ export function createGroundDecalMaterial(): THREE.ShaderMaterial {
         float prog = clamp(uProgress, 0.0, 1.0);
         float ang = atan(vXZ.x, vXZ.y + 1e-5);
 
-        if (uIsRune > 0.5) {
+        if (uIsRune < -0.5) {
+          float contact = 0.45 * (1.0 - smoothstep(0.35, 0.70, r));
+          gl_FragColor = vec4(0.024, 0.030, 0.026, contact + 0.14 * (1.0 - r));
+        } else if (uIsRune > 0.5) {
           // Glowing Sheikah impact rune circle (skyfall, shrine, level_up)
           float outer = (1.0 - smoothstep(0.012, 0.055, abs(r - 0.92)));
           float inner = (1.0 - smoothstep(0.012, 0.045, abs(r - 0.56)));

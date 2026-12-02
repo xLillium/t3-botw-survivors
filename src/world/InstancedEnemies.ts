@@ -153,7 +153,7 @@ const poseFunctions = /* glsl */ `
     float tag=joint.w, height=1.0, bob=0.0, lean=0.0, sway=0.0;
     float rx=0.0, ry=0.0, rz=0.0;
     #if defined(CHUCHU)
-      float wave=sin(phase*1.4)*uMotion, air=max(0.0,wave);
+      float wave=sin(phase*(1.30 + 0.18*gait.w))*uMotion, air=max(0.0,wave);
       sway=0.075*cos(phase*1.4)*air;
       height+=air*0.28-max(0.0,-wave)*0.24;
       bob=air*0.38;
@@ -217,6 +217,10 @@ const poseFunctions = /* glsl */ `
     // Shear the body from its feet; apply the inverse transpose to its normal.
     p.xz+=p.y*aFlinch.xy;
     n.y-=dot(n.xz,aFlinch.xy);
+    // Preserve floor contact while varying the height/width ratio across a clan.
+    float build = 0.94 + 0.12 * gait.w;
+    p.y *= build;
+    n.y /= build;
     p*=1.0+0.22*impactState.w;
   }
 `;
@@ -237,7 +241,7 @@ function animateShader(source: string, kind: SwarmKind) {
   );
 }
 
-const surfaceVaryings = 'varying vec4 vEmission, vRim, vSurface; varying vec2 vHit;';
+const surfaceVaryings = 'varying vec4 vEmission, vRim, vSurface; varying vec3 vHit;';
 function instanceAttribute() {
   return new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY * 4), 4).setUsage(
     THREE.DynamicDrawUsage,
@@ -267,7 +271,7 @@ export class InstancedEnemies {
     rig.bodyPivot.position.y = 0;
     rig.root.updateMatrixWorld(true);
     const nodes = joints(rig);
-    const opaque = new Surface(), hull = new Surface(), dome = new Surface();
+    const opaque = new Surface(), dome = new Surface();
     // Put the silhouette triangles first. The shadow pass needs the same pose,
     // ears, weapons and wings, but its texels cannot resolve trim and pupils.
     const casters = new Set([
@@ -279,8 +283,10 @@ export class InstancedEnemies {
     ]);
     rig.root.traverse((node) => {
       if (!(node instanceof THREE.Mesh)) return;
-      const target = node.userData.hullWidth ? hull : node.material.transparent ? dome : opaque;
-      target.append(node, rig, nodes, target !== hull && casters.has(node.geometry));
+      // Winding, extrusion and ink pigments are baked by Surface. Hull triangles can
+      // share the opaque draw while staying outside the shadow silhouette range.
+      const target = node.material.transparent ? dome : opaque;
+      target.append(node, rig, nodes, !node.userData.hullWidth && casters.has(node.geometry));
     });
     this.depth.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.time;
@@ -288,7 +294,7 @@ export class InstancedEnemies {
       shader.vertexShader = animateShader(shader.vertexShader, kind);
     };
     this.depth.customProgramCacheKey = () => 'swarm-depth-' + kind;
-    for (const surface of [opaque, hull, dome]) {
+    for (const surface of [opaque, dome]) {
       if (!surface.indices.length && !surface.shadowIndices.length) continue;
       const geometry = surface.bake();
       geometry.setAttribute('gait', this.gait);
@@ -301,7 +307,6 @@ export class InstancedEnemies {
         transparent: surface === dome,
         opacity: surface === dome ? rig.primaryMat.opacity : 1,
       });
-      material.userData.inkOutline = surface === hull;
       material.vertexColors = true;
       const toon = material.onBeforeCompile.bind(material);
       material.onBeforeCompile = (shader, renderer) => {
@@ -320,7 +325,7 @@ export class InstancedEnemies {
             if (surface.y==1.0 && surface.x==0.0) vColor.rgb=mix(color,instanceColor,0.40);
             #endif
             vEmission=emission; vEmission.rgb*=1.0-eyeClosure;
-            vRim=rimPalette; vSurface=surface; vHit=impactState.xz;`,
+            vRim=rimPalette; vSurface=surface; vHit=vec3(impactState.xz, position.y);`,
           );
         shader.fragmentShader =
           '#define ' + kind.toUpperCase() + '\n' + surfaceVaryings +
@@ -341,15 +346,28 @@ export class InstancedEnemies {
             if(vSurface.y<0.5) outgoingLight=diffuseColor.rgb;
             else {
               vec3 radiance = vEmission.rgb;
-              if (vSurface.y>1.5) radiance=mix(radiance,vec3(1.0,0.105,0.093)*max(radiance.r,max(radiance.g,radiance.b)),uClimax);
+              float malice = smoothstep(0.35, 0.66, uClimax);
+              if (vSurface.y > 1.5) radiance = mix(radiance, vec3(1.0, 0.018, 0.13) * max(radiance.r,max(radiance.g,radiance.b)), malice);
               // Keep three distinct value planes on skin and scales at swarm distance.
-              #if defined(BOKO) || defined(LIZAL)
+              #if !defined(CHUCHU)
                 float sunPlane = dot(normal, normalize(mat3(viewMatrix) * vec3(-0.49, 0.80, 0.34)));
-                float band = 0.88 + 0.12 * smoothstep(0.05, 0.11, sunPlane)
-                                 + 0.10 * smoothstep(0.61, 0.67, sunPlane);
-                outgoingLight *= mix(1.0, band, max(0.0, vSurface.x));
+                vec3 band = mix(vec3(0.72, 0.81, 0.93), vec3(1.10, 1.02, 0.90),
+                                smoothstep(0.20, 0.30, sunPlane));
+                outgoingLight *= band;
               #endif
-              outgoingLight+=radiance*(vEmission.w+(vSurface.y>1.5 ? 4.4*uClimax : 0.0));
+              #ifdef JELLY_GLAZE
+                float belly = 1.0 - smoothstep(0.09, 0.53, vHit.z);
+                outgoingLight *= mix(vec3(1.0), vec3(0.16, 0.33, 0.57), belly);
+                float meniscus = pow(1.0 - ndv, 2.2);
+                outgoingLight += vec3(0.02, 0.29, 0.34) * meniscus * (1.0 - malice);
+                vec3 lightDir = normalize(mat3(viewMatrix) * vec3(-0.49, 0.80, 0.34));
+                float glint = smoothstep(0.969, 0.991, dot(normal, normalize(lightDir + botwViewDir + vec3(1e-5))));
+                outgoingLight += vec3(0.47, 0.77, 0.81) * glint;
+                diffuseColor.a = clamp(diffuseColor.a - 0.04 + 0.20 * meniscus + 0.08 * belly, 0.25, 0.94);
+              #endif
+              float contour = (1.0 - smoothstep(0.13, 0.38, ndv)) * malice;
+              outgoingLight += vec3(1.75, 0.10, 0.095) * contour;
+              outgoingLight += radiance * (vEmission.w + (vSurface.y > 1.5 ? 7.2 * malice : 0.0));
             }
             float flash=vHit.x*vHit.x*vHit.x;
             outgoingLight+=mix(vec3(3.2),vec3(4.0,2.95,1.35),vHit.y)*flash;
@@ -358,7 +376,7 @@ export class InstancedEnemies {
       };
       material.customProgramCacheKey = () => 'swarm-toon-' + kind + (surface === dome ? '-glaze' : '');
       const mesh = new THREE.InstancedMesh(geometry, material, CAPACITY);
-      mesh.name = kind + (surface === hull ? ' outline' : surface === dome ? ' jelly' : ' body');
+      mesh.name = kind + (surface === dome ? ' jelly' : ' body');
       mesh.count = 0;
       mesh.frustumCulled = false;
       mesh.castShadow = surface === (kind === 'chuchu' ? dome : opaque);
@@ -368,7 +386,6 @@ export class InstancedEnemies {
         mesh.onAfterShadow = () => geometry.setDrawRange(0, Infinity);
       }
       mesh.customDepthMaterial = this.depth;
-      mesh.renderOrder = surface === hull ? -1 : 0;
       if (this.meshes.length) {
         mesh.instanceMatrix = this.meshes[0].instanceMatrix;
         mesh.instanceColor = this.meshes[0].instanceColor;

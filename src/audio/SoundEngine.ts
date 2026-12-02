@@ -7,6 +7,12 @@
  *    phrygian tension that cross-fades in while `activeBoss` is present.
  *  - Event-driven SFX for every `GameplayEvent`, with per-key throttles,
  *    per-frame caps and a global voice budget so dense swarms never clip.
+ *  - Soft pink-noise wind bed that swells with world gusts (`setWind`), ducked
+ *    together with the music during hit-stop so impacts read sharply.
+ *  - Low-health heartbeat clock + smoothed pulse (`getHeartbeatPulse`) that the
+ *    renderer reads so the red vignette beats in lockstep with the audio.
+ *  - Every repeated sound (hits, kills, pickups, dash, casts, footsteps) varies a
+ *    little in pitch and volume via the seeded RNG with anti-repeat sign memory.
  *  - Master chain: bus compressor → brick-wall-ish limiter → destination.
  */
 import type { GamePhase, GameplayEvent, WeaponId, WorldSnapshot } from '../types/contracts';
@@ -24,6 +30,11 @@ interface AudioGraph {
   ambient: GainNode;
   ambientIn: GainNode;
   boss: GainNode;
+  hitstopDuck: GainNode;
+  windSource: AudioBufferSourceNode;
+  windBand: BiquadFilterNode;
+  windLow: BiquadFilterNode;
+  windGain: GainNode;
   reverbIn: GainNode;
   delayIn: GainNode;
   noise: AudioBuffer;
@@ -62,6 +73,8 @@ const MUSIC_VOLUME = 0.5;
 const SFX_VOLUME = 0.85;
 const MASTER_VOLUME = 0.9;
 const LOOKAHEAD = 0.28;
+const WIND_MAX = 0.3;
+const HITSTOP_DUCK = 0.48;
 
 const AMBIENT_STEP = 60 / 72 / 2; // eighth notes @ 72 BPM
 const BOSS_STEP = 60 / 104 / 2; // eighth notes @ 104 BPM
@@ -128,6 +141,18 @@ export class SoundEngine {
   private nextMotifAt = 0;
   private lastPhase: GamePhase | null = null;
   private heartbeatTimer = 0;
+  private heartbeatAge = 10;
+  private heartbeatDubDelay = 0.21;
+  private heartbeatPulse = 0;
+  private hitstopDucked = false;
+  private windStrength = 0.3;
+  private windGust = 0;
+  private windReduced = false;
+  private lowQuality = false;
+  private windPhaseScale = 0.35;
+  private lastWindLevel = -1;
+  private lastWindFreq = -1;
+  private readonly jitterMemory = new Map<string, { p: number; v: number }>();
   private duckKey = '';
   private combatIntensity = 0;
   private lastCutoff = 0;
@@ -170,6 +195,8 @@ export class SoundEngine {
       } finally {
         this.rng = scoreRng;
       }
+      this.lastWindLevel = -1;
+      this.applyWind();
     }
     const { ctx } = this.graph;
     // iOS: a silent buffer started inside the gesture fully unlocks output.
@@ -215,13 +242,19 @@ export class SoundEngine {
 
   /** Per-frame: drives adaptive music, ducking and low-health heartbeat. */
   update(dt: number, snapshot: WorldSnapshot): void {
+    if (this.disposed) return;
+    // The heartbeat clock runs even when muted or before Web Audio unlocks so the visual pulse never stalls.
+    this.updateHeartbeat(dt, snapshot);
     const g = this.graph;
-    if (!g || this.disposed) return;
+    if (!g) return;
 
     const phase = snapshot.phase;
     if (phase !== this.lastPhase) {
       this.onPhaseChange(this.lastPhase, phase);
       this.lastPhase = phase;
+      this.windPhaseScale = this.windScaleFor(phase);
+      this.lastWindLevel = -1;
+      this.applyWind();
     }
 
     const mode = this.modeFor(snapshot);
@@ -233,19 +266,54 @@ export class SoundEngine {
     this.combatIntensity += (target - this.combatIntensity) * (1 - Math.exp(-1.6 * dt));
     this.applyDuck(phase);
 
-    // Low-health heartbeat during live play
-    if (phase === 'playing' && snapshot.player.hp > 0 && snapshot.player.hp <= snapshot.player.maxHp * 0.25) {
-      const urgency = 1 - snapshot.player.hp / (snapshot.player.maxHp * 0.25);
-      this.heartbeatTimer -= dt / (0.98 - 0.30 * urgency);
-      if (this.heartbeatTimer <= 0) {
-        this.heartbeatTimer = 1;
-        this.playHeartbeat(urgency);
-      }
-    } else {
-      this.heartbeatTimer = 0;
+    // Hit-stop ducking: music + wind dip fast so the impact reads, then release gently.
+    const stopped = snapshot.hitstopTimer > 0;
+    if (stopped !== this.hitstopDucked) {
+      this.hitstopDucked = stopped;
+      const now = g.ctx.currentTime;
+      g.hitstopDuck.gain.cancelScheduledValues(now);
+      g.hitstopDuck.gain.setTargetAtTime(stopped ? HITSTOP_DUCK : 1, now, stopped ? 0.018 : 0.14);
     }
 
     this.scheduleMusic();
+  }
+
+  /**
+   * World wind feed: `strength` 0..1 is the steady breeze, `gust` 0..1 the current gust envelope.
+   * The meadow bed swells softly with each gust; reduced motion / low quality keep it calm and steady.
+   */
+  setWind(strength: number, gust: number, reducedMotion = false): void {
+    this.windStrength = Number.isFinite(strength) ? clamp(strength, 0, 1) : 0;
+    this.windGust = Number.isFinite(gust) ? clamp(gust, 0, 1) : 0;
+    this.windReduced = reducedMotion;
+    this.applyWind();
+  }
+
+  /** Quality hint: low quality keeps the wind bed steady (no gust modulation). */
+  setLowQuality(low: boolean): void {
+    if (this.lowQuality === low) return;
+    this.lowQuality = low;
+    this.lastWindLevel = -1;
+    this.applyWind();
+  }
+
+  /** Smoothed 0..1 lub-dub pulse locked to the audio heartbeat; 0 when healthy or outside play. */
+  getHeartbeatPulse(): number {
+    return this.heartbeatPulse;
+  }
+
+  /** Soft grass/earth step: brush + muted thump, nudged by foot and varied every call. */
+  playFootstep(foot: 'left' | 'right', running: boolean): void {
+    const g = this.claim(foot === 'left' ? 'step_l' : 'step_r', 0.07, 0.2);
+    if (!g) return;
+    const j = this.vary('step', 0.09, 0.15);
+    const side = foot === 'left' ? -1 : 1;
+    const t = g.ctx.currentTime + 0.003;
+    const bus = this.varyBus(g, j.vol * (running ? 1.15 : 0.9), 400);
+    const f = j.pitch * (1 + 0.05 * side);
+    this.noise(g, { t, attack: 0.004, release: running ? 0.075 : 0.105, peak: 0.034, out: bus, filter: 'bandpass', freq: (running ? 2300 : 1750) * f, q: 0.9 });
+    this.noise(g, { t, attack: 0.003, release: 0.06, peak: 0.035, out: bus, filter: 'lowpass', freq: 460 * f, q: 0.7 });
+    this.tone(g, { freq: (running ? 84 : 72) * j.pitch * (1 - 0.05 * side), freqEnd: 44, t, attack: 0.004, release: running ? 0.07 : 0.09, peak: 0.05, out: bus });
   }
 
   processEvents(events: readonly GameplayEvent[]): void {
@@ -347,6 +415,16 @@ export class SoundEngine {
     this.graph = null;
     if (g) {
       try {
+        g.windSource.stop();
+        g.windSource.disconnect();
+        g.windBand.disconnect();
+        g.windLow.disconnect();
+        g.windGain.disconnect();
+        g.hitstopDuck.disconnect();
+      } catch {
+        /* ignore */
+      }
+      try {
         g.master.disconnect();
       } catch {
         /* ignore */
@@ -413,11 +491,35 @@ export class SoundEngine {
     musicTone.frequency.value = 16000;
     musicTone.Q.value = 0.5;
     music.connect(musicTone);
-    musicTone.connect(master);
+    // Hit-stop duck: music, boss layer and wind share this node; combat SFX bypass it.
+    const hitstopDuck = ctx.createGain();
+    hitstopDuck.gain.value = 1;
+    musicTone.connect(hitstopDuck);
+    hitstopDuck.connect(master);
     const musicSend = ctx.createGain();
     musicSend.gain.value = 0.55;
-    musicTone.connect(musicSend);
+    hitstopDuck.connect(musicSend);
     musicSend.connect(reverbIn);
+
+    // Wind bed: looping pink noise → bandpass → soft lowpass → gain → hit-stop duck.
+    const windSource = ctx.createBufferSource();
+    windSource.buffer = this.makeWindBed(ctx, 6);
+    windSource.loop = true;
+    const windBand = ctx.createBiquadFilter();
+    windBand.type = 'bandpass';
+    windBand.frequency.value = 420;
+    windBand.Q.value = 0.55;
+    const windLow = ctx.createBiquadFilter();
+    windLow.type = 'lowpass';
+    windLow.frequency.value = 1500;
+    windLow.Q.value = 0.4;
+    const windGain = ctx.createGain();
+    windGain.gain.value = 0;
+    windSource.connect(windBand);
+    windBand.connect(windLow);
+    windLow.connect(windGain);
+    windGain.connect(hitstopDuck);
+    windSource.start();
 
     // Ambient layer with a soft filtered echo
     const ambientIn = ctx.createGain();
@@ -456,10 +558,139 @@ export class SoundEngine {
       ambient,
       ambientIn,
       boss,
+      hitstopDuck,
+      windSource,
+      windBand,
+      windLow,
+      windGain,
       reverbIn,
       delayIn,
       noise: this.makeNoise(ctx, 2),
     };
+  }
+
+  /** Seamless-looping pink-ish noise (Kellet filter) with an equal-power-free linear seam crossfade. */
+  private makeWindBed(ctx: AudioContext, seconds: number): AudioBuffer {
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const seam = Math.floor(ctx.sampleRate * 0.25);
+    const raw = new Float32Array(len + seam);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let b3 = 0;
+    let b4 = 0;
+    let b5 = 0;
+    let b6 = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const w = this.rng() * 2 - 1;
+      b0 = 0.99886 * b0 + w * 0.0555179;
+      b1 = 0.99332 * b1 + w * 0.0750759;
+      b2 = 0.969 * b2 + w * 0.153852;
+      b3 = 0.8665 * b3 + w * 0.3104856;
+      b4 = 0.55 * b4 + w * 0.5329522;
+      b5 = -0.7616 * b5 - w * 0.016898;
+      raw[i] = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362;
+      b6 = w * 0.115926;
+    }
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let peak = 0.0001;
+    for (let i = 0; i < len; i++) {
+      const v = i < seam ? raw[i] * (i / seam) + raw[len + i] * (1 - i / seam) : raw[i];
+      data[i] = v;
+      peak = Math.max(peak, Math.abs(v));
+    }
+    const norm = 0.85 / peak;
+    for (let i = 0; i < len; i++) data[i] *= norm;
+    return buffer;
+  }
+
+  private windScaleFor(phase: GamePhase): number {
+    switch (phase) {
+      case 'playing':
+        return 1;
+      case 'levelup':
+        return 0.6;
+      case 'paused':
+        return 0.22;
+      case 'title':
+        return 0.35;
+      default:
+        return 0.3;
+    }
+  }
+
+  private applyWind(): void {
+    const g = this.graph;
+    if (!g || this.disposed) return;
+    const calm = this.windReduced || this.lowQuality;
+    const strength = this.windStrength;
+    const gust = this.windGust;
+    const bed = 0.3 + 0.3 * strength;
+    const swell = calm ? 0.08 * gust : gust * (0.35 + 0.25 * strength);
+    const level = (bed + swell) * this.windPhaseScale * WIND_MAX;
+    const freq = calm ? 360 + 100 * strength : 320 + 160 * strength + 520 * gust;
+    if (Math.abs(level - this.lastWindLevel) < 0.0015 && Math.abs(freq - this.lastWindFreq) < 6) return;
+    this.lastWindLevel = level;
+    this.lastWindFreq = freq;
+    const now = g.ctx.currentTime;
+    const tc = calm ? 0.7 : 0.28;
+    g.windGain.gain.setTargetAtTime(level, now, tc);
+    g.windBand.frequency.setTargetAtTime(freq, now, tc * 1.4);
+  }
+
+  /** Beat clock + smoothed lub-dub pulse; fires the audio doublet on the very same trigger. */
+  private updateHeartbeat(dt: number, snapshot: WorldSnapshot): void {
+    const p = snapshot.player;
+    const step = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.1);
+    const lowZone = p.maxHp * 0.25;
+    const active = snapshot.phase === 'playing' && p.hp > 0 && p.hp <= lowZone;
+    let raw = 0;
+    if (active) {
+      const urgency = 1 - p.hp / lowZone;
+      this.heartbeatTimer -= step / (0.98 - 0.3 * urgency);
+      this.heartbeatAge = Math.min(10, this.heartbeatAge + step);
+      if (this.heartbeatTimer <= 0) {
+        this.heartbeatTimer = 1;
+        this.heartbeatAge = 0;
+        this.heartbeatDubDelay = 0.21 - 0.045 * urgency;
+        this.playHeartbeat(urgency);
+      }
+      const beat = (x: number): number => (x < 0 ? 0 : x < 0.035 ? x / 0.035 : Math.exp(-(x - 0.035) / 0.11));
+      raw = Math.max(beat(this.heartbeatAge), 0.8 * beat(this.heartbeatAge - this.heartbeatDubDelay)) * (0.75 + 0.25 * urgency);
+    } else {
+      this.heartbeatTimer = 0;
+      this.heartbeatAge = 10;
+    }
+    const rate = raw > this.heartbeatPulse ? 38 : 9;
+    this.heartbeatPulse += (raw - this.heartbeatPulse) * (1 - Math.exp(-rate * step));
+    if (this.heartbeatPulse < 0.001) this.heartbeatPulse = 0;
+  }
+
+  /**
+   * Pitch / volume jitter with anti-repeat sign memory: consecutive calls with the same key tend
+   * to land on opposite sides of center, so repeated sounds never feel machine-gunned.
+   */
+  private vary(key: string, pitchSpan: number, volSpan: number): { pitch: number; vol: number } {
+    const mem = this.jitterMemory.get(key) ?? { p: 0, v: 0 };
+    const draw = (last: number): number => {
+      let sign = this.rng() < 0.5 ? -1 : 1;
+      if (sign === last && this.rng() < 0.7) sign = -sign;
+      return sign * (0.35 + 0.65 * this.rng());
+    };
+    const p = draw(Math.sign(mem.p));
+    const v = draw(Math.sign(mem.v));
+    this.jitterMemory.set(key, { p, v });
+    return { pitch: 1 + p * pitchSpan, vol: 1 + v * volSpan };
+  }
+
+  /** Short-lived volume bus feeding the SFX bus, so a whole voice can be scaled in one place. */
+  private varyBus(g: AudioGraph, vol: number, lifeMs: number): GainNode {
+    const bus = g.ctx.createGain();
+    bus.gain.value = vol;
+    bus.connect(g.sfx);
+    window.setTimeout(() => bus.disconnect(), lifeMs);
+    return bus;
   }
 
   private makeNoise(ctx: AudioContext, seconds: number): AudioBuffer {
@@ -934,13 +1165,16 @@ export class SoundEngine {
     const g = this.claim(`cast_${id}`, id === 'spirit_orbs' ? 0.12 : 0.07, 0.4);
     if (!g) return;
     const t = g.ctx.currentTime + 0.004;
-    const out = g.sfx;
+    const j = this.vary(`cast_${id}`, 0.05, 0.12);
+    const p = j.pitch;
+    const st = 12 * Math.log2(p);
+    const out = this.varyBus(g, j.vol, 900);
     const boost = (evolved ? 1.25 : 1) * (1 + (level - 1) * 0.04);
     switch (id) {
       case 'gale_blade': {
-        this.noise(g, { t, attack: 0.02, release: 0.17, peak: 0.2 * boost, out, filter: 'bandpass', freq: this.rand(800, 1000), freqEnd: 4200, q: 1.3 });
+        this.noise(g, { t, attack: 0.02, release: 0.17, peak: 0.2 * boost, out, filter: 'bandpass', freq: this.rand(800, 1000) * p, freqEnd: 4200 * p, q: 1.3 });
         this.noise(g, { t: t + 0.01, attack: 0.01, release: 0.1, peak: 0.05, out, filter: 'highpass', freq: 5200 });
-        this.tone(g, { freq: 540, freqEnd: 260, t, attack: 0.005, release: 0.1, peak: 0.04, out });
+        this.tone(g, { freq: 540 * p, freqEnd: 260 * p, t, attack: 0.005, release: 0.1, peak: 0.04, out });
         if (evolved) {
           this.noise(g, { t: t + 0.06, attack: 0.02, release: 0.2, peak: 0.16, out, filter: 'bandpass', freq: 1200, freqEnd: 5200, q: 1.1 });
           this.chime(g, mtof(this.pick(ORB_NOTES)), t + 0.05, 0.03, out, 0.4);
@@ -950,9 +1184,9 @@ export class SoundEngine {
       case 'rune_boomerang': {
         const ctx = g.ctx;
         const osc = ctx.createOscillator();
-        osc.frequency.setValueAtTime(1350, t);
-        osc.frequency.linearRampToValueAtTime(2100, t + 0.18);
-        osc.frequency.linearRampToValueAtTime(1500, t + 0.4);
+        osc.frequency.setValueAtTime(1350 * p, t);
+        osc.frequency.linearRampToValueAtTime(2100 * p, t + 0.18);
+        osc.frequency.linearRampToValueAtTime(1500 * p, t + 0.4);
         const lfo = ctx.createOscillator();
         lfo.frequency.value = 17;
         const lfoGain = ctx.createGain();
@@ -977,13 +1211,13 @@ export class SoundEngine {
         break;
       }
       case 'spirit_orbs': {
-        const n = this.pick(ORB_NOTES);
+        const n = this.pick(ORB_NOTES) + st;
         this.chime(g, mtof(n), t, 0.05 * boost, out, 0.7);
-        this.chime(g, mtof(n + 7), t + 0.04, 0.025, g.reverbIn, 0.9);
+        this.chime(g, mtof(n + 7), t + 0.04, 0.025 * j.vol, g.reverbIn, 0.9);
         break;
       }
       case 'ember_bombs': {
-        this.tone(g, { freq: 320, freqEnd: 170, t, attack: 0.004, release: 0.09, peak: 0.12, out });
+        this.tone(g, { freq: 320 * p, freqEnd: 170 * p, t, attack: 0.004, release: 0.09, peak: 0.12, out });
         this.noise(g, { t: t + 0.02, attack: 0.02, hold: 0.1, release: 0.18, peak: 0.05 * boost, out, filter: 'highpass', freq: 3200, freqEnd: 5200 });
         for (let i = 0; i < 3; i++) {
           this.noise(g, { t: t + 0.05 + i * this.rand(0.04, 0.07), attack: 0.001, release: 0.02, peak: 0.05, out, filter: 'highpass', freq: 4000 });
@@ -991,15 +1225,15 @@ export class SoundEngine {
         break;
       }
       case 'skyfall_arrows': {
-        this.tone(g, { type: 'triangle', freq: 230, freqEnd: 205, t, attack: 0.002, release: 0.26, peak: 0.14, out });
+        this.tone(g, { type: 'triangle', freq: 230 * p, freqEnd: 205 * p, t, attack: 0.002, release: 0.26, peak: 0.14, out });
         this.tone(g, { freq: 460, t, attack: 0.002, release: 0.12, peak: 0.04, out });
         this.noise(g, { t, attack: 0.001, release: 0.03, peak: 0.08, out, filter: 'bandpass', freq: 2400, q: 2 });
-        this.bell(g, this.pick([90, 93, 95]), t + 0.05, 0.25 * boost, g.reverbIn, 1.4);
+        this.bell(g, this.pick([90, 93, 95]) + st, t + 0.05, 0.25 * boost * j.vol, g.reverbIn, 1.4);
         break;
       }
       case 'gale_pulse': {
-        this.noise(g, { t, attack: 0.12, release: 0.45, peak: 0.2 * boost, out, filter: 'lowpass', freq: 380, freqEnd: 2600, q: 1.1 });
-        this.tone(g, { freq: 110, freqEnd: 220, t, attack: 0.08, release: 0.38, peak: 0.07, out });
+        this.noise(g, { t, attack: 0.12, release: 0.45, peak: 0.2 * boost, out, filter: 'lowpass', freq: 380 * p, freqEnd: 2600 * p, q: 1.1 });
+        this.tone(g, { freq: 110 * p, freqEnd: 220 * p, t, attack: 0.08, release: 0.38, peak: 0.07, out });
         if (evolved) this.chime(g, mtof(81), t + 0.1, 0.03, g.reverbIn, 1);
         break;
       }
@@ -1174,8 +1408,9 @@ export class SoundEngine {
     const g = this.claim(crit ? 'hit_crit' : 'hit', crit ? 0.075 : 0.035, crit ? 0.21 : 0.10);
     if (!g) return;
     const t = g.ctx.currentTime + 0.003;
-    const out = g.sfx;
-    const v = this.rand(0.9, 1.1);
+    const j = this.vary(crit ? 'hit_crit' : 'hit', 0.1, 0.12);
+    const out = this.varyBus(g, j.vol, 500);
+    const v = j.pitch;
     this.noise(g, { t, attack: 0.001, release: 0.032, peak: 0.16, out, filter: 'bandpass', freq: 2100 * v, q: 1.4 });
     this.tone(g, { freq: (crit ? 235 : 180) * v, freqEnd: (crit ? 55 : 90) * v, t, attack: 0.002, release: crit ? 0.12 : 0.065, peak: crit ? 0.27 : 0.16, out });
     if (crit) {
@@ -1188,19 +1423,21 @@ export class SoundEngine {
     const g = this.claim('kill', 0.04, 0.2);
     if (!g) return;
     const t = g.ctx.currentTime + 0.003;
-    const out = g.sfx;
-    const v = this.rand(0.92, 1.12);
+    const j = this.vary('kill', 0.1, 0.12);
+    const out = this.varyBus(g, j.vol, 500);
+    const v = 1.02 * j.pitch;
     this.tone(g, { type: 'triangle', freq: 340 * v, freqEnd: 1000 * v, t, attack: 0.002, release: 0.065, peak: 0.14, out });
-    this.noise(g, { t: t + 0.01, attack: 0.008, release: 0.16, peak: 0.06, out, filter: 'highpass', freq: 1800, freqEnd: 4200 });
+    this.noise(g, { t: t + 0.01, attack: 0.008, release: 0.16, peak: 0.06, out, filter: 'highpass', freq: 1800 * v, freqEnd: 4200 * v });
   }
 
   private sfxBigKill(isBoss: boolean): void {
     const g = this.claim(isBoss ? 'kill_boss' : 'kill_elite', 0.1, 1.2, true);
     if (!g) return;
     const t = g.ctx.currentTime + 0.004;
-    const out = g.sfx;
+    const j = this.vary(isBoss ? 'kill_boss' : 'kill_elite', 0.04, 0.08);
+    const out = this.varyBus(g, j.vol, 2500);
     const scale = isBoss ? 1.3 : 1;
-    this.tone(g, { freq: 92, freqEnd: 36, glide: 0.6, t, attack: 0.004, release: 0.9 * scale, peak: 0.42 * scale, out });
+    this.tone(g, { freq: 92 * j.pitch, freqEnd: 36 * j.pitch, glide: 0.6, t, attack: 0.004, release: 0.9 * scale, peak: 0.42 * scale, out });
     this.noise(g, { t, attack: 0.004, release: 0.7 * scale, peak: 0.28, out, filter: 'lowpass', freq: 900, freqEnd: 120 });
     this.bell(g, 50, t + 0.02, 0.6, g.reverbIn, 2.4);
     this.noise(g, { t: t + 0.02, attack: 0.02, release: 0.3, peak: 0.06, out, filter: 'highpass', freq: 2400 });
@@ -1251,9 +1488,10 @@ export class SoundEngine {
     const g = this.claim('dash', 0.08, 0.25, true);
     if (!g) return;
     const t = g.ctx.currentTime + 0.003;
-    const out = g.sfx;
-    this.noise(g, { t, attack: 0.015, release: 0.17, peak: 0.24, out, filter: 'bandpass', freq: 520, freqEnd: 3400, q: 0.9 });
-    this.tone(g, { freq: 300, freqEnd: 620, t, attack: 0.01, release: 0.08, peak: 0.04, out });
+    const j = this.vary('dash', 0.06, 0.1);
+    const out = this.varyBus(g, j.vol, 600);
+    this.noise(g, { t, attack: 0.015, release: 0.17, peak: 0.24, out, filter: 'bandpass', freq: 520 * j.pitch, freqEnd: 3400 * j.pitch, q: 0.9 });
+    this.tone(g, { freq: 300 * j.pitch, freqEnd: 620 * j.pitch, t, attack: 0.01, release: 0.08, peak: 0.04, out });
   }
 
   private sfxHurt(): void {
@@ -1283,33 +1521,39 @@ export class SoundEngine {
       if (t > now + 0.22) return;
       if (!this.claim('pickup', 0, 0.5)) return;
       this.pickupCursor = t;
+      const j = this.vary('pickup_xp', 0.025, 0.12);
+      const st = 12 * Math.log2(j.pitch);
+      const bus = this.varyBus(g, j.vol, 800);
       const idx = Math.max(0, comboIndex);
       // Long chains repeat the upper pentatonic phrase within the glass register.
       const tail = PICKUP_SCALE.length - 5;
       const note = PICKUP_SCALE[idx < PICKUP_SCALE.length ? idx : tail + (idx - tail) % 5];
       const peak = kind === 'xp_large' ? 0.085 : kind === 'xp_medium' ? 0.07 : 0.055;
-      this.chime(g, mtof(note), t, peak, g.sfx, kind === 'xp_large' ? 0.44 : 0.28);
-      if (kind === 'xp_large') this.chime(g, mtof(note + 12), t + 0.02, 0.03, g.reverbIn, 1);
+      this.chime(g, mtof(note + st), t, peak, bus, kind === 'xp_large' ? 0.44 : 0.28);
+      if (kind === 'xp_large') this.chime(g, mtof(note + 12 + st), t + 0.02, 0.03 * j.vol, g.reverbIn, 1);
       if (idx >= PICKUP_SCALE.length && idx % 3 === 0) {
-        this.chime(g, mtof(this.pick([98, 100, 102])), t + 0.03, 0.025, g.reverbIn, 0.7);
+        this.chime(g, mtof(this.pick([98, 100, 102]) + st), t + 0.03, 0.025 * j.vol, g.reverbIn, 0.7);
       }
       return;
     }
     const sg = this.claim(`pickup_${kind}`, 0.12, 1.4, true);
     if (!sg) return;
     const t = now + 0.005;
+    const j = this.vary(`pickup_${kind}`, 0.025, 0.12);
+    const st = 12 * Math.log2(j.pitch);
+    const bus = this.varyBus(sg, j.vol, 4000);
     if (kind === 'heart') {
-      for (const [i, m] of [62, 66, 69, 74].entries()) this.piano(sg, m, t + i * 0.015, 0.5, sg.sfx);
-      this.chime(sg, mtof(78), t + 0.08, 0.06, sg.reverbIn, 1.2);
+      for (const [i, m] of [62, 66, 69, 74].entries()) this.piano(sg, m + st, t + i * 0.015, 0.5, bus);
+      this.chime(sg, mtof(78 + st), t + 0.08, 0.06 * j.vol, sg.reverbIn, 1.2);
     } else if (kind === 'magnet') {
-      this.noise(sg, { t, attack: 0.25, release: 0.3, peak: 0.12, out: sg.sfx, filter: 'bandpass', freq: 300, freqEnd: 2400, q: 1.4 });
-      this.bell(sg, 74, t + 0.22, 0.5, sg.sfx, 1.6);
-      this.bell(sg, 81, t + 0.24, 0.35, sg.reverbIn, 1.6);
+      this.noise(sg, { t, attack: 0.25, release: 0.3, peak: 0.12, out: bus, filter: 'bandpass', freq: 300 * j.pitch, freqEnd: 2400 * j.pitch, q: 1.4 });
+      this.bell(sg, 74 + st, t + 0.22, 0.5, bus, 1.6);
+      this.bell(sg, 81 + st, t + 0.24, 0.35 * j.vol, sg.reverbIn, 1.6);
     } else if (kind === 'chest') {
       const arp = [74, 78, 81, 86, 90, 93];
-      arp.forEach((m, i) => this.chime(sg, mtof(m), t + i * 0.06, 0.06, sg.sfx, 0.7));
-      for (const m of [62, 66, 69]) this.piano(sg, m, t + 0.38, 0.55, sg.sfx);
-      this.bell(sg, 86, t + 0.38, 0.4, sg.reverbIn, 2.2);
+      arp.forEach((m, i) => this.chime(sg, mtof(m + st), t + i * 0.06, 0.06, bus, 0.7));
+      for (const m of [62, 66, 69]) this.piano(sg, m + st, t + 0.38, 0.55, bus);
+      this.bell(sg, 86 + st, t + 0.38, 0.4 * j.vol, sg.reverbIn, 2.2);
     }
   }
 

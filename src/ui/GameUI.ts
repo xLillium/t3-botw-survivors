@@ -200,6 +200,13 @@ export class GameUI {
   private staminaState = '';
   private staminaDash = '';
   private levelText = '';
+  private lastLevelValue = -1;
+  private levelIncreased = false;
+  private lastKillsValue = -1;
+  private lastXpRatio = -1;
+  private lastXpGainAt = 0;
+  private lastXpFlashAt = -1000;
+  private lastShrineRupees = -1;
   private timeText = '';
   private waveText = '';
   private bossVisible = false;
@@ -491,6 +498,7 @@ export class GameUI {
   <div class="ws-hud__bottom">
     <div class="ws-xp" role="progressbar" aria-label="Spirit experience" aria-valuemin="0" aria-valuemax="100">
       <div class="ws-xp__fill"></div>
+      <div class="ws-xp__flash" aria-hidden="true"></div>
       <span class="ws-xp__label"></span>
     </div>
     <div class="ws-dock">
@@ -591,6 +599,10 @@ export class GameUI {
     if (!keepBossKills) this.bossKills.clear();
     this.dashReady = '';
     this.dashFill = '';
+    this.lastLevelValue = -1;
+    this.lastKillsValue = -1;
+    this.lastXpRatio = -1;
+    this.levelIncreased = false;
   }
 
   private isArmed(ms: number): boolean {
@@ -668,10 +680,17 @@ export class GameUI {
 
     const lv = `${p.level}`;
     if (lv !== this.levelText) {
-      const leveled = this.levelText !== '';
+      const leveled = this.lastLevelValue >= 0 && p.level !== this.lastLevelValue;
+      this.levelIncreased = this.lastLevelValue >= 0 && p.level > this.lastLevelValue;
       this.levelText = lv;
+      this.lastLevelValue = p.level;
       this.levelValueEl.textContent = lv;
-      if (leveled) this.retrigger(this.levelValueEl.parentElement as HTMLElement, 'is-bump');
+      if (leveled) {
+        this.retrigger(this.levelValueEl.parentElement as HTMLElement, 'is-bump');
+        this.retrigger(this.levelValueEl, 'is-punch');
+      }
+    } else {
+      this.lastLevelValue = p.level;
     }
   }
 
@@ -753,11 +772,41 @@ export class GameUI {
   private updateCounters(s: WorldSnapshot): void {
     const kills = formatCompact(s.player.kills);
     if (kills !== this.killsText) {
+      const gained = this.lastKillsValue >= 0 && s.player.kills > this.lastKillsValue;
       this.killsText = kills;
       this.killsEl.textContent = kills;
+      if (gained) this.retrigger(this.killsEl, 'is-punch');
     }
+    this.lastKillsValue = s.player.kills;
     const ratio = Math.max(0, Math.min(1, s.player.xp / Math.max(1, s.player.xpToNext)));
     const xp = ratio.toFixed(3);
+    // Flash when the bar fills: a level_up event, a level increment, or the ratio reaching full.
+    let filled = this.levelIncreased;
+    this.levelIncreased = false;
+    if (!filled) {
+      for (const e of s.events) {
+        if (e.type === 'level_up') {
+          filled = true;
+          break;
+        }
+      }
+    }
+    if (!filled && this.lastXpRatio >= 0 && this.lastXpRatio < 0.999 && ratio >= 0.999) filled = true;
+    const gain = this.lastXpRatio >= 0 && ratio > this.lastXpRatio + 1e-4;
+    this.lastXpRatio = ratio;
+    if (filled) {
+      const flashAt = performance.now();
+      if (flashAt - this.lastXpFlashAt > 300) {
+        this.lastXpFlashAt = flashAt;
+        this.retrigger(this.xpEl, 'is-xp-flash');
+      }
+    } else if (gain) {
+      const now = performance.now();
+      if (now - this.lastXpGainAt > 140) {
+        this.lastXpGainAt = now;
+        this.retrigger(this.xpFillEl, 'is-xp-gain');
+      }
+    }
     if (xp !== this.xpText) {
       this.xpText = xp;
       this.xpFillEl.style.transform = `scaleX(${xp})`;
@@ -1217,7 +1266,7 @@ export class GameUI {
     this.titleRupeeEl.hidden = meta.rupees <= 0;
     this.titleRupeeEl.innerHTML = `${ICONS.rupee}<b>${formatNumber(meta.rupees)}</b>`;
     if (prevRupees !== '' && prevRupees !== '-' && prevRupees !== String(meta.rupees)) {
-      this.retrigger(this.titleRupeeEl, 'is-bump');
+      this.retrigger(this.titleRupeeEl, 'is-punch');
     }
     this.titleCodexEl.hidden = false;
     this.titleCodexEl.textContent = `${meta.codexUnlockedCount}/${meta.codexTotalCount}`;
@@ -1235,6 +1284,11 @@ export class GameUI {
       flashKind: flash?.kind ?? null,
     });
     if (focusedId) this.restoreFocus(`.ws-boon[data-upgrade-id="${focusedId}"] .ws-boon__buy`, this.shrineEl);
+    const rupees = this.meta?.rupees ?? -1;
+    if (this.lastShrineRupees >= 0 && rupees >= 0 && rupees !== this.lastShrineRupees) {
+      this.shrineEl.querySelector<HTMLElement>('.ws-shrine__amount strong')?.classList.add('is-punch');
+    }
+    if (rupees >= 0) this.lastShrineRupees = rupees;
   }
 
   private renderCodex(): void {

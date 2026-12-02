@@ -505,6 +505,12 @@ export function createIrisTexture(): THREE.CanvasTexture {
     ctx.clip();
     ctx.fillStyle = lidShadow;
     ctx.fillRect(-128, -128, 256, 118);
+    // Deep sapphire upper rim: a thick limbal arc under the lid line.
+    ctx.strokeStyle = 'rgba(8,34,92,.85)';
+    ctx.lineWidth = 16;
+    ctx.beginPath();
+    ctx.arc(0, 0, 104, 1.12 * Math.PI, 1.88 * Math.PI);
+    ctx.stroke();
     ctx.restore();
     // Inner limbal darkening around the pupil.
     const innerShadow = ctx.createRadialGradient(0, -8, 40, 0, -8, 86);
@@ -524,6 +530,98 @@ export function createIrisTexture(): THREE.CanvasTexture {
     disc(-10, -58, 6.5, '#FFFFFF');
     disc(38, 40, 8, '#E9FDFF');
   });
+}
+
+/**
+ * Hero Studio iris emissive map (used with a white emissive): a faint sapphire glow through the
+ * iris and crisp double white catchlights (big sun key, small sparkle) plus a cool sky bounce,
+ * so the eyes stay alive even where the face falls into its cel shadow band.
+ */
+export function createIrisCatchlightTexture(): THREE.CanvasTexture {
+  return paintedTexture(256, ctx => {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.translate(128, 128);
+    const glow = ctx.createRadialGradient(0, 30, 10, 0, 10, 112);
+    glow.addColorStop(0, 'rgba(40,150,190,0.0)');
+    glow.addColorStop(0.55, 'rgba(30,120,190,0.3)');
+    glow.addColorStop(1, 'rgba(10,60,110,0.0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 112, 0.05 * Math.PI, 0.95 * Math.PI);
+    ctx.fill();
+    const blob = (x: number, y: number, rx: number, ry: number, rot: number, color: string) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+    // Seated below the upper-lid shadow so they always read.
+    blob(-30, -16, 24, 18, -0.5, '#FFFFFF');
+    blob(14, -30, 9, 8, 0, '#FFFFFF');
+    blob(40, 46, 12, 7, -0.6, '#BFF6FF');
+  });
+}
+
+/** Hero Studio blade emissive map: dim honed steel with hot etched rune grooves (selective HDR). */
+export function createBladeRuneGlowTexture(): THREE.CanvasTexture {
+  const width = 128;
+  const height = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#2A2A2A';
+  ctx.fillRect(0, 0, width, height);
+  // A faint luminous core down the fuller channel.
+  const fuller = ctx.createLinearGradient(width * 0.38, 0, width * 0.62, 0);
+  fuller.addColorStop(0, 'rgba(120,120,120,0)');
+  fuller.addColorStop(0.5, 'rgba(150,150,150,0.9)');
+  fuller.addColorStop(1, 'rgba(120,120,120,0)');
+  ctx.fillStyle = fuller;
+  ctx.fillRect(width * 0.38, 120, width * 0.24, height - 160);
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.shadowColor = '#FFFFFF';
+  ctx.shadowBlur = 12;
+  ctx.lineWidth = 3.4;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const cx = width * 0.5;
+  const glyphs = [
+    'M0 -14 L0 14 M-7 -6 L0 0 L7 -6',
+    'M-7 -12 L7 -12 L0 0 L7 12 L-7 12',
+    'M0 -14 L-8 0 L0 14 L8 0 Z M0 -5 L0 5',
+    'M-7 -12 L-7 12 M-7 0 L7 -10 M-7 0 L7 10',
+    'M-8 -10 Q0 -16 8 -10 L0 0 L8 10 Q0 16 -8 10',
+    'M0 -14 L0 14 M-8 -8 L8 -8 M-8 8 L8 8',
+  ];
+  let k = 0;
+  for (let y = height - 96; y > 150; y -= 50) {
+    ctx.save();
+    ctx.translate(cx, y);
+    ctx.stroke(new Path2D(glyphs[k++ % glyphs.length]));
+    ctx.restore();
+  }
+  ctx.shadowBlur = 6;
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.beginPath();
+  ctx.moveTo(cx, height - 40);
+  ctx.lineTo(cx, 128);
+  ctx.stroke();
+  // Honed edges catch a thin glowing line.
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(200,200,200,0.7)';
+  ctx.fillRect(0, 0, 3, height);
+  ctx.fillRect(width - 3, 0, 3, height);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
 }
 
 export function createBladeTexture(): THREE.CanvasTexture {

@@ -390,6 +390,26 @@ function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddM
     }
     return lift;
   }
+  // Raised brass studs riveted along a strap's edges (upper chest only, where it rides spineUpper).
+  const studGeo = new THREE.SphereGeometry(1, 8, 5, 0, tau, 0, Math.PI / 2);
+  studGeo.rotateX(Math.PI / 2);
+  function studs(cut: Cut[], every: number, edge: number) {
+    for (let i = 0; i < cut.length - 1; i++) {
+      const a = cut[i], z = cut[i + 1];
+      for (let t = 0; t < 1; t += every) {
+        const y = lerp(a[0], z[0], t);
+        if (y < 0.06) continue;
+        const half = lerp(a[2], z[2], t);
+        for (const k of [-edge, edge]) {
+          const angle = lerp(a[1], z[1], t) + k * half;
+          const stud = add(b.spineUpper, 'Harness stud', studGeo, m.goldMat);
+          chestPoint(angle, y, clearance(angle, y) + 0.0075, stud.position);
+          stud.rotation.y = angle;
+          stud.scale.set(0.0052, 0.0052, 0.0034);
+        }
+      }
+    }
+  }
   function piece(name: string, cut: Cut[], mat: THREE.Material) {
     const geo = fittedPanel(6, (cut.length - 1) * 4 + 2, 0.008, (u, down, depth, p) => {
       const progress = down * (cut.length - 1), i = Math.min(Math.floor(progress), cut.length - 2);
@@ -412,9 +432,10 @@ function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddM
     [0.112, Math.PI, 1.04], [0.072, Math.PI, 0.74], [0.049, Math.PI, 0.3]], m.embossedLeatherMat);
   piece('Front cross strap', [[0.224, 1.2, 0.15], [0.155, 0.53, 0.13],
     [0.103, -0.08, 0.13], [0.046, -0.63, 0.15], [-0.017, -1.47, 0.18]], m.leatherMat);
-  piece('Main baldric', [[0.25, -1.1, 0.16], [0.202, -0.63, 0.13],
+  const baldric: Cut[] = [[0.25, -1.1, 0.16], [0.202, -0.63, 0.13],
     [0.104, -0.15, 0.13], [0.007, 0.35, 0.14], [-0.104, 0.85, 0.16],
-    [-0.19, 1.44, 0.17]], m.leatherMat);
+    [-0.19, 1.44, 0.17]];
+  piece('Main baldric', baldric, m.leatherMat);
   piece('Back cross strap', [[0.253, 2.03, 0.16], [0.143, 2.68, 0.15],
     [0.062, 3.40, 0.14], [-0.02, 4.65, 0.19]], m.leatherMat);
   piece('Back baldric', [[0.263, 4.22, 0.16], [0.196, 3.95, 0.13], [0.1, 3.46, 0.13],
@@ -426,8 +447,11 @@ function makeHarness(b: HeroClothingBoneSet, m: HeroClothingMaterials, add: AddM
       [sign * 0.124, 0.256, -0.031], [sign * end, 0.238, -0.054]],
     sign < 0 ? 0.030 : 0.044, 0.008, [0, 1, 0]), sign < 0 ? m.leatherMat : m.embossedLeatherMat);
   }
+  studs(baldric, 0.34, 0.55);
+  studs([[0.224, 1.2, 0.15], [0.155, 0.53, 0.13], [0.103, -0.08, 0.13]], 0.5, 0.55);
+  // Weathered brass hardware on the chest crossing.
   for (const [a, y, twist, mat] of [
-    [0.24, 0.132, -0.96, m.metalMat], [0.18, 0.039, 0.61, m.metalMat],
+    [0.24, 0.132, -0.96, m.goldMat], [0.18, 0.039, 0.61, m.metalMat],
     [0.29, 0.018, 0.61, m.darkLeatherMat],
   ] as const) {
     const buckle = add(b.spineUpper, 'Harness hardware', frame(0.038, 0.019, 0.0027), mat);

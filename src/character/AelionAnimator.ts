@@ -77,8 +77,19 @@ interface HeroPose {
 
 /** Bust portrait stance targets (radians, bone-local XYZ Euler). */
 const PORTRAIT = {
-  chestYaw: 0.42,
-  headYaw: -0.34,
+  /** Upper torso twisted hard into the guard so the right (sword) shoulder leads at the lens. */
+  chestYaw: 0.56,
+  /** Forward lean and side drop of the leading shoulder: a diagonal action line, not an upright chest. */
+  chestLean: 0.12,
+  chestTilt: 0.13,
+  /** Neck + head counter-turn back over the leading shoulder, tipped into the action line. */
+  neckYaw: -0.3,
+  headYaw: -0.6,
+  headTilt: 0.11,
+  headPitch: 0.04,
+  /** Both irises cut toward the camera-left focus point (eye yaw/pitch input, -0.75..0.75). */
+  gazeX: -0.62,
+  gazeY: 0.06,
   uaR: [-0.3, 0.3, -0.55] as const,
   faR: [-0.8, 0.0, 0.0] as const,
   hR: [-0.6, 0.5, -0.6] as const,
@@ -1094,10 +1105,10 @@ export class AelionAnimator {
       v.y += (y - v.y) * w;
       v.z += (z - v.z) * w;
     };
-    mix(p.spineLower, 0.04 + breath * 0.012, 0.2, -0.03);
-    mix(p.spineUpper, -0.06 + breath * 0.02, PORTRAIT.chestYaw, -0.06);
-    mix(p.neck, -0.02, -0.12, 0.0);
-    mix(p.head, 0.06 + Math.sin(t * 0.72) * 0.015, PORTRAIT.headYaw, 0.08);
+    mix(p.spineLower, 0.06 + breath * 0.012, 0.2, 0.04);
+    mix(p.spineUpper, PORTRAIT.chestLean + breath * 0.02, PORTRAIT.chestYaw, PORTRAIT.chestTilt);
+    mix(p.neck, 0.02, PORTRAIT.neckYaw, 0.02);
+    mix(p.head, PORTRAIT.headPitch + Math.sin(t * 0.72) * 0.012, PORTRAIT.headYaw, PORTRAIT.headTilt);
     mix(p.upperArmR, PORTRAIT.uaR[0] - breath * 0.015, PORTRAIT.uaR[1], PORTRAIT.uaR[2]);
     mix(p.forearmR, PORTRAIT.faR[0], PORTRAIT.faR[1], PORTRAIT.faR[2]);
     mix(p.handR, PORTRAIT.hR[0], PORTRAIT.hR[1], PORTRAIT.hR[2]);
@@ -1880,11 +1891,20 @@ export class AelionAnimator {
     }
 
     // Subtle lively gaze tracking into turns / around meadow
-    const targetGazeX = clamp(this.glanceYaw * 1.35 + turnRate * 0.25 + Math.sin(elapsed * 0.85) * 0.12, -0.75, 0.75);
-    const targetGazeY = Math.sin(elapsed * 0.6) * 0.12;
-    this.gazeX += (targetGazeX - this.gazeX) * (1 - Math.exp(-8 * dt));
-    this.gazeY += (targetGazeY - this.gazeY) * (1 - Math.exp(-8 * dt));
+    let targetGazeX = clamp(this.glanceYaw * 1.35 + turnRate * 0.25 + Math.sin(elapsed * 0.85) * 0.12, -0.75, 0.75);
+    let targetGazeY = Math.sin(elapsed * 0.6) * 0.12;
+    const pw = this.portraitWeight;
+    if (pw > 0) {
+      // Portrait: a held, focused glance toward the camera-left focus point (tiny micro-saccade).
+      targetGazeX += (PORTRAIT.gazeX + Math.sin(elapsed * 1.3) * 0.015 - targetGazeX) * pw;
+      targetGazeY += (PORTRAIT.gazeY - targetGazeY) * pw;
+    }
+    const gazeRate = pw > 0 ? 1 : 1 - Math.exp(-8 * dt);
+    this.gazeX += (targetGazeX - this.gazeX) * gazeRate;
+    this.gazeY += (targetGazeY - this.gazeY) * gazeRate;
 
+    // The held portrait glance never catches a half-blink; the lids settle into a focused squint.
+    if (pw > 0) blinkAmount = blinkAmount * (1 - pw) + 0.16 * pw;
     this.rig.setFaceExpression(expression, blinkAmount, this.gazeX, this.gazeY);
   }
 

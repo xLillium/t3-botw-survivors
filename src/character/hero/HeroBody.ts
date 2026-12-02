@@ -196,6 +196,36 @@ function buildTrunk(b: HeroBodyBoneSet, m: HeroBodyMaterials) {
   );
 }
 
+const EMBROIDERY_GOLD = new THREE.Color(0.93, 0.66, 0.24);
+const EMBROIDERY_TEAL = new THREE.Color(0.2, 0.55, 0.6);
+
+/** Weight of the sleeve drapery: free between the stitched hem and the shoulder seam. */
+function sleeveFoldWeight(y: number): number {
+  return smoothstep(-0.134, -0.104, y) * (1 - smoothstep(0.0, 0.05, y));
+}
+
+/** 0 in a fold valley, 1 on a ridge: diagonal pulls gathering toward the underarm. */
+function sleeveFold(a: number, y: number, side: number): number {
+  const twist = side * y * 24;
+  const pull = 0.5 + 0.5 * Math.sin(a * 6 + twist + 0.7);
+  const fine = 0.5 + 0.5 * Math.sin(a * 13 - twist * 1.6 + 2.1);
+  return pull * 0.75 + fine * 0.25;
+}
+
+/** Genuine 3D drapery on the tunic sleeve: outward-only ridges so nothing sinks into the arm. */
+function sleeveDrape(p: THREE.Vector3, a: number, side: number): void {
+  const w = sleeveFoldWeight(p.y);
+  if (w <= 0) return;
+  const fold = sleeveFold(a, p.y, side);
+  // Broad lift under the shoulder seam plus a little sag of loose cloth toward the hem.
+  const billow = 0.004 * Math.sin(Math.PI * smoothstep(-0.134, 0.03, p.y));
+  const push = w * (0.0085 * fold + billow);
+  const r = Math.hypot(p.x, p.z) || 1;
+  p.x += (p.x / r) * push;
+  p.z += (p.z / r) * push;
+  p.y -= w * 0.0025 * (1 - fold);
+}
+
 function buildArm(
   side: number,
   upper: THREE.Group,
@@ -229,7 +259,8 @@ function buildArm(
       [0.057, 0.041, 0.039, -side * 0.05],
       [0.06, 0.019, 0.018, -side * 0.06],
     ],
-    20,
+    44,
+    (p, a) => sleeveDrape(p, a, side),
   );
   dress(
     upper,
@@ -239,21 +270,51 @@ function buildArm(
     [chest, upper],
     shoulderWeights,
     m.outlineDarkMat,
+    (x, y, z, _u, _v, c) => {
+      // Fold valleys and the gathered underside sink into cool shade; ridges stay bright.
+      const fold = sleeveFold(Math.atan2(x, z), y, side);
+      const under = smoothstep(0.02, 0.07, -side * x) * 0.06;
+      c.setScalar(1 - 0.3 * (1 - fold) ** 1.5 * sleeveFoldWeight(y) - under);
+    },
   );
 
+  // Woven ivory band with gold diamond embroidery and a stitched hem line.
   const edging = loft(
     [
-      [-0.144, 0.0798, 0.0778],
-      [-0.142, 0.08, 0.078],
-      [-0.137, 0.0794, 0.0774],
-      [-0.135, 0.0788, 0.0768],
+      [-0.1445, 0.0796, 0.0776],
+      [-0.1435, 0.0801, 0.0781],
+      [-0.141, 0.0803, 0.0783],
+      [-0.1385, 0.0801, 0.0781],
+      [-0.136, 0.0795, 0.0775],
+      [-0.1348, 0.0788, 0.0768],
     ],
-    24,
+    96,
     (p, a, v) => {
       p.y += 0.0032 * v * Math.max(0, Math.cos(6 * a)) ** 4;
     },
   );
-  dress(upper, 'Embroidered cuff' + suffix, edging, m.whiteTrimMat, [chest, upper], shoulderWeights);
+  dress(
+    upper,
+    'Embroidered cuff' + suffix,
+    edging,
+    m.whiteTrimMat,
+    [chest, upper],
+    shoulderWeights,
+    undefined,
+    (x, y, z, _u, _v, c) => {
+      const a = Math.atan2(x, z);
+      const cell = ((a / (2 * Math.PI)) * 16 + 16) % 1;
+      const t = (y + 0.1397) / 0.0049;
+      const diamond = Math.abs(cell - 0.5) * 2 + Math.abs(t);
+      const gold = 1 - smoothstep(0.62, 0.8, diamond);
+      const core = 1 - smoothstep(0.18, 0.3, diamond);
+      const stitch = smoothstep(0.85, 1.0, Math.abs(t)) * (((a / (2 * Math.PI)) * 64 + 64) % 1 < 0.55 ? 1 : 0);
+      c.setRGB(1, 0.97, 0.9);
+      c.lerp(EMBROIDERY_GOLD, gold * 0.9);
+      c.lerp(EMBROIDERY_TEAL, core * 0.85);
+      c.multiplyScalar(1 - stitch * 0.35);
+    },
+  );
   const mail = loft(
     [
       [-0.17, 0.064, 0.065],

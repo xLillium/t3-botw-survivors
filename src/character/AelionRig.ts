@@ -6,9 +6,11 @@ import {
   createDistanceScaledOutlineMaterial,
 } from '../utils/toonMaterial';
 import {
+  createBladeRuneGlowTexture,
   createBladeTexture,
   createChainmailTexture,
   createEmbossedLeatherTexture,
+  createIrisCatchlightTexture,
   createIrisTexture,
   createLeatherTexture,
   createScarfTailTexture,
@@ -23,6 +25,7 @@ import { buildHeroHair } from './hero/HeroHair';
 import { buildHeroHand } from './hero/HeroHands';
 import { buildHeroHeadAndFace, type HeroFaceController } from './hero/HeroHeadFace';
 import { applyHairClumpHighlights } from './hero/HeroHairShading';
+import { applyHeroStudioShading, createHeroStudioUniforms } from './hero/HeroStudioShading';
 import { type OutlineSpec } from './hero/HeroSculptUtils';
 
 function normalizeForMerge(
@@ -388,6 +391,14 @@ export class AelionRig {
 
   private readonly ownedTextures: THREE.Texture[] = [];
   private readonly invRootMatrix = new THREE.Matrix4();
+  /** Hero Studio portrait shading (0 in gameplay; the showcase switches it on). */
+  private readonly studioUniforms = createHeroStudioUniforms();
+  private readonly irisMat: THREE.MeshToonMaterial;
+  private readonly irisStudioTex: THREE.CanvasTexture;
+  private readonly bladeStudioTex: THREE.CanvasTexture;
+  private readonly irisGameEmissive = new THREE.Color();
+  private irisGameEmissiveIntensity = 0;
+  private readonly studioTmp = new THREE.Vector3();
   private bodySkeleton: THREE.Skeleton | null = null;
   private swordDrawn = true;
 
@@ -480,7 +491,7 @@ export class AelionRig {
       rimStrength: 0.12,
       soft: true,
     });
-    const scleraMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.08, soft: true });
+    const scleraMat = createBotwToonMaterial({ color: '#FFFDF8', rimStrength: 0.08, soft: true, vertexColors: true });
     // Warm chestnut-umber ink (painterly, never vector-black).
     const lashMat = createBotwToonMaterial({ color: '#3D2416', rimStrength: 0.05 });
     const browMat = createBotwToonMaterial({
@@ -718,6 +729,23 @@ export class AelionRig {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
+
+    // Hero Studio portrait shading: gated by a uniform, so gameplay output and draw calls stay put.
+    const studio = this.studioUniforms;
+    for (const m of [skinMat, faceSkinMat, eyelidSkinMat]) applyHeroStudioShading(m, studio, 'skin');
+    for (const m of [hairMat, hairDarkMat]) applyHeroStudioShading(m, studio, 'hair');
+    for (const m of [this.bladeMat, metalMat, goldMat, swordGoldMat]) applyHeroStudioShading(m, studio, 'metal');
+    for (const m of [
+      browMat, hairTieMat, tunicMat, tunicSolidMat, innerSleeveMat, chainmailMat, whiteTrimMat, trousersMat,
+      scarfMat, scarfRibbonMat, leatherMat, embossedLeatherMat, cuffMat, darkLeatherMat, gloveMat,
+      swordLeatherMat, swordDarkLeatherMat, earringMat,
+    ]) {
+      applyHeroStudioShading(m, studio, 'cloth');
+    }
+    this.irisMat = irisMat;
+    this.irisStudioTex = createIrisCatchlightTexture();
+    this.bladeStudioTex = createBladeRuneGlowTexture();
+    this.ownedTextures.push(this.irisStudioTex, this.bladeStudioTex);
 
     this.hitTintMaterials.push(
       skinMat,
@@ -1184,6 +1212,46 @@ export class AelionRig {
       shinR: rightLeg.shin,
       footR: rightLeg.foot,
     };
+  }
+
+  /**
+   * Hero Studio only: switches on the authored portrait shading (anime-cel skin, angel-ring hair,
+   * golden back rim, cyan blade bounce), live iris catchlights and the HDR rune-etched blade.
+   */
+  setStudioShading(enabled: boolean): void {
+    const on = enabled ? 1 : 0;
+    if (this.studioUniforms.uHeroStudio.value === on) return;
+    this.studioUniforms.uHeroStudio.value = on;
+    const iris = this.irisMat;
+    if (enabled) {
+      this.irisGameEmissive.copy(iris.emissive);
+      this.irisGameEmissiveIntensity = iris.emissiveIntensity;
+      iris.emissive.set('#FFFFFF');
+      iris.emissiveIntensity = 1;
+    } else {
+      iris.emissive.copy(this.irisGameEmissive);
+      iris.emissiveIntensity = this.irisGameEmissiveIntensity;
+    }
+    iris.emissiveMap = enabled ? this.irisStudioTex : null;
+    iris.needsUpdate = true;
+    this.bladeMat.emissiveMap = enabled ? this.bladeStudioTex : null;
+    this.bladeMat.needsUpdate = true;
+  }
+
+  /**
+   * Hero Studio only: per-frame studio light directions (world space) and the blade bounce source,
+   * converted to view space for the portrait shading. Allocation-free.
+   */
+  updateStudioShading(camera: THREE.Camera, keyDirWorld: THREE.Vector3, rimDirWorld: THREE.Vector3): void {
+    const u = this.studioUniforms;
+    const view = camera.matrixWorldInverse;
+    u.uStudioKeyDir.value.copy(keyDirWorld).transformDirection(view);
+    u.uStudioRimDir.value.copy(rimDirWorld).transformDirection(view);
+    // Bounce source: a third of the way up the blade, just off the flat facing the hero.
+    const sword = this.bones.swordGroup;
+    sword.updateWorldMatrix(true, false);
+    this.studioTmp.set(0, 0.42, 0.03).applyMatrix4(sword.matrixWorld);
+    u.uStudioBouncePos.value.copy(this.studioTmp).applyMatrix4(view);
   }
 
   /** Drives real 3D eyelids, 3D eyeball gaze, 3D brows, and 3D expression mouth shapes. */

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { AelionAnimator, type ShowcaseClipId } from './AelionAnimator';
 import { AelionRig } from './AelionRig';
-import { HeroStudioStage, STUDIO_MIST, STUDIO_SUN_DIR } from './HeroStudioStage';
+import { HeroStudioStage, STUDIO_MIST } from './HeroStudioStage';
 
 export const SHOWCASE_CLIPS: Array<{ id: ShowcaseClipId; label: string; duration: number }> = [
   { id: 'idle', label: 'Idle & Living Fidget', duration: 2.6 },
@@ -41,7 +41,9 @@ export const HERO_CAMERA_PRESETS: Record<HeroCameraPreset, CameraLook & { label:
   face_front: { label: 'Front', yaw: 0.0, elev: 1.59, dist: 0.88, targetX: 0, targetY: 1.58, fov: 28 },
   // The hero stance turns the head ~0.3 rad toward the sword side: the side camera follows it.
   face_side: { label: 'Side', yaw: Math.PI * 0.5 - 0.3, elev: 1.59, dist: 0.94, targetX: 0, targetY: 1.58, fov: 28 },
-  bust: { label: '3/4 Bust', yaw: -0.34, elev: 1.40, dist: 1.62, targetX: 0, targetY: 1.36, fov: 32 },
+  // Low heroic angle (ref 10-combat-bow): the lens sits below the chest looking up past the guard,
+  // so the backlit sky vista and ember field fill the frame behind the head and leading shoulder.
+  bust: { label: '3/4 Bust', yaw: -0.34, elev: 1.2, dist: 1.62, targetX: 0, targetY: 1.4, fov: 32 },
   full: { label: 'Full Body', yaw: 0.28, elev: 1.08, dist: 3.35, targetX: 0, targetY: 0.90, fov: 34 },
   back: { label: 'Back', yaw: Math.PI - 0.22, elev: 1.12, dist: 3.35, targetX: 0, targetY: 0.92, fov: 34 },
   orbit: { label: 'Auto Orbit', yaw: 0.45, elev: 1.24, dist: 3.65, targetX: 0, targetY: 0.94, fov: 36 },
@@ -64,6 +66,14 @@ declare global {
     };
   }
 }
+
+/**
+ * Backlit Hyrule portrait light (world space, toward the light): the golden key rakes in from the
+ * camera-left side and slightly behind, so the near cheek, crown and leading shoulder catch the sun
+ * while one crisp cel terminator crosses the face; the back rim arrives from high behind-left.
+ */
+const STUDIO_KEY_DIR = new THREE.Vector3(-0.8, 0.56, -0.12).normalize();
+const STUDIO_RIM_DIR = new THREE.Vector3(-0.62, 0.72, -0.52).normalize();
 
 const wrapPi = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
 const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
@@ -119,6 +129,7 @@ export class HeroShowcase {
     this.canvasEl = this.renderer.domElement;
     this.renderer.toneMappingExposure = 1.08;
     this.animator = new AelionAnimator(this.rig);
+    this.rig.setStudioShading(true);
 
     this.buildStudioScene();
     this.overlayEl = this.buildOverlay();
@@ -174,8 +185,15 @@ export class HeroShowcase {
       portraitPose: this.activePreset === 'bust' ? 1 : 0,
     });
 
+    // Selective HDR: the etched rune grooves burn hot cyan over dim honed steel.
+    const blade = this.rig.bladeMat;
+    blade.emissiveIntensity = Math.max(2.1, blade.emissiveIntensity * 2.4) + Math.sin(this.elapsed * 2.3) * 0.12;
+    this.rig.bladeGlowMat.opacity = Math.max(this.rig.bladeGlowMat.opacity, 0.12);
+
     this.easeCamera(dt);
     this.updateCamera();
+    this.camera.updateMatrixWorld();
+    this.rig.updateStudioShading(this.camera, STUDIO_KEY_DIR, STUDIO_RIM_DIR);
     if (this.stage) {
       // Deterministic: the stage animates from the stepped clock.
       this.renderer.getDrawingBufferSize(this.drawSize);
@@ -344,18 +362,17 @@ export class HeroShowcase {
     this.stage = new HeroStudioStage();
     this.scene.add(this.stage.group);
 
-    // Portrait rig for BotW cel shading:
-    // - cool azure sky / warm grass hemisphere bounce;
-    // - warm side key from the viewer's upper-left so the cel terminator cuts across the face;
-    // - strong golden BACKLIGHT from the sun (upper-left, behind) rimming hair, ears, pauldron, tunic;
-    // - soft cool azure fill on the shadow side.
-    const hemi = new THREE.HemisphereLight('#CFE4F4', '#8C9A55', 0.62);
+    // Backlit portrait rig for BotW cel shading (ref 10-combat-bow):
+    // - low cool azure sky / warm grass hemisphere so shadow planes keep their shape;
+    // - golden raking KEY from the camera-left side, slightly behind: crown, ear tips, leading
+    //   shoulder and near cheek catch the sun, the rest falls into warm-tinted cel shade;
+    // - hot golden BACK RIM from the visible sun (plus the shader's sun-side silhouette rim);
+    // - soft cool azure fill from camera-right; the blade's cyan bounce lives in the hero shader.
+    const hemi = new THREE.HemisphereLight('#C4DCF0', '#8A9050', 0.5);
     this.scene.add(hemi);
 
-    // Side key: with the face's two-tone ramp the cel terminator lands as one clean warm shadow
-    // plane on the far cheek.
-    const sun = new THREE.DirectionalLight('#FFE4B0', 2.45);
-    sun.position.set(-5.8, 4.8, 3.0);
+    const sun = new THREE.DirectionalLight('#FFD59A', 2.7);
+    sun.position.copy(STUDIO_KEY_DIR).multiplyScalar(8);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 1;
@@ -370,11 +387,11 @@ export class HeroShowcase {
     this.studioSun = sun;
     this.scene.add(sun);
 
-    const backRim = new THREE.DirectionalLight('#FFBE5E', 3.4);
-    backRim.position.copy(STUDIO_SUN_DIR).multiplyScalar(8).add(new THREE.Vector3(-2.4, 1.2, 0));
+    const backRim = new THREE.DirectionalLight('#FFB04E', 2.6);
+    backRim.position.copy(STUDIO_RIM_DIR).multiplyScalar(8);
     this.scene.add(backRim);
-    const skyFill = new THREE.DirectionalLight('#9CC8F2', 0.5);
-    skyFill.position.set(5.5, 2.2, 3.8);
+    const skyFill = new THREE.DirectionalLight('#92C2EE', 0.42);
+    skyFill.position.set(5.5, 1.6, 3.8);
     this.scene.add(skyFill);
 
     this.scene.add(this.rig.root);

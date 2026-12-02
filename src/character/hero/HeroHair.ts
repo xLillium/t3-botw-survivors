@@ -125,7 +125,8 @@ export function buildHeroHair(head: THREE.Group, mats: HeroHairMaterials): HeroH
       ridgeSharpness: opts?.ridge ?? 0.74,
       twist: opts?.twist ?? 0,
       // Full root that holds its width through the middle, then a long crisp pointed tip.
-      widthProfile: (t) => (0.8 + 0.2 * smoothstep(0, 0.2, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.9)), 1.05),
+      // Finer tapered points: the last third narrows into a needle-sharp anime strand tip.
+      widthProfile: (t) => (0.8 + 0.2 * smoothstep(0, 0.2, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.75)), 1.3),
       thicknessProfile: (t) => (0.82 + 0.18 * smoothstep(0, 0.15, t)) * Math.pow(Math.max(0.001, 1 - Math.pow(t, 1.5)), 0.9),
       // Warm-ochre roots fading into sunlit honey-gold tips.
       rootColor: dark ? '#7A4E16' : '#93601E',

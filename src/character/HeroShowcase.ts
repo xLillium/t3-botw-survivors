@@ -20,16 +20,52 @@ export const SHOWCASE_CLIPS: Array<{ id: ShowcaseClipId; label: string; duration
   { id: 'defeat', label: 'Heroic Kneel', duration: 1.8 },
 ];
 
+export type HeroCameraPreset = 'face' | 'face_front' | 'face_side' | 'bust' | 'full' | 'back' | 'orbit';
+
+interface CameraLook {
+  yaw: number;
+  elev: number;
+  dist: number;
+  targetX: number;
+  targetY: number;
+  fov: number;
+}
+
+/**
+ * Portrait presets tuned from rendered frames of Aelion: eyes sit at ~1.78m, the hair crown at
+ * ~2.0m and the chibi head is ~0.42m wide, so the face centre is ~1.74m, the bust centre ~1.46m
+ * and the full-body centre ~0.98m. Narrow FOV on close-ups keeps the face free of wide-angle distortion.
+ */
+export const HERO_CAMERA_PRESETS: Record<HeroCameraPreset, CameraLook & { label: string }> = {
+  face: { label: 'Face Close-Up', yaw: 0.28, elev: 1.76, dist: 1.4, targetX: 0, targetY: 1.74, fov: 28 },
+  face_front: { label: 'Front', yaw: 0.0, elev: 1.75, dist: 1.4, targetX: 0, targetY: 1.74, fov: 28 },
+  face_side: { label: 'Side', yaw: -Math.PI * 0.5, elev: 1.75, dist: 1.5, targetX: 0, targetY: 1.74, fov: 28 },
+  bust: { label: '3/4 Bust', yaw: 0.34, elev: 1.6, dist: 2.05, targetX: 0, targetY: 1.46, fov: 32 },
+  full: { label: 'Full Body', yaw: 0.3, elev: 1.2, dist: 3.9, targetX: 0, targetY: 0.98, fov: 34 },
+  back: { label: 'Back', yaw: Math.PI - 0.22, elev: 1.22, dist: 3.9, targetX: 0, targetY: 0.98, fov: 34 },
+  orbit: { label: 'Auto Orbit', yaw: 0.45, elev: 1.36, dist: 4.15, targetX: 0, targetY: 1.0, fov: 36 },
+};
+
+const PRESET_ORDER: HeroCameraPreset[] = ['face', 'face_front', 'face_side', 'bust', 'full', 'back', 'orbit'];
+const DEFAULT_LOOK: CameraLook = { yaw: 0.42, elev: 1.42, dist: 4.35, targetX: 0, targetY: 1.02, fov: 36 };
+
 declare global {
   interface Window {
     __HERO_SHOWCASE__?: {
       setClip: (clip: ShowcaseClipId, time?: number) => void;
       setCameraAngle: (angleRad: number, elevation?: number, distance?: number) => void;
+      setCameraPreset: (preset: HeroCameraPreset) => void;
+      setCameraLook: (angleRad: number, elevation: number, distance: number, targetY?: number, fov?: number) => void;
+      setUiVisible: (visible: boolean) => void;
+      getRendererInfo: () => { calls: number; triangles: number; geometries: number; textures: number };
       step: (dt: number) => void;
       getClips: () => typeof SHOWCASE_CLIPS;
     };
   }
 }
+
+const wrapPi = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
+const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
 /**
  * Interactive Hero Character & Animation Studio (`?showcase=hero`).
@@ -52,10 +88,18 @@ export class HeroShowcase {
   private clipTime = 0;
   private currentClip: ShowcaseClipId = 'idle';
   private autoCycle = true;
-  private cameraYaw = 0.42;
-  private cameraElevation = 1.42;
-  private cameraDistance = 4.35;
+  /** Live (rendered) camera look and the goal it eases toward (UI presets, drag, wheel). */
+  private readonly look: CameraLook = { ...DEFAULT_LOOK };
+  private readonly goal: CameraLook = { ...DEFAULT_LOOK };
+  private autoOrbit = true;
+  private activePreset: HeroCameraPreset | null = 'orbit';
   private manualStepMode = false;
+  private dragPointerId: number | null = null;
+  private dragLastX = 0;
+  private dragLastY = 0;
+  private readonly presetButtons = new Map<HeroCameraPreset, HTMLButtonElement>();
+  private readonly canvasEl: HTMLCanvasElement;
+  private readonly disposers: Array<() => void> = [];
 
   private readonly overlayEl: HTMLDivElement;
   private readonly clipTitleEl: HTMLDivElement;
@@ -70,6 +114,7 @@ export class HeroShowcase {
     this.onExit = onExit;
     this.ownsRenderer = !sharedRenderer;
     this.renderer = sharedRenderer ?? createRenderer(canvas);
+    this.canvasEl = this.renderer.domElement;
     this.renderer.toneMappingExposure = 1.08;
     this.animator = new AelionAnimator(this.rig);
 
@@ -79,6 +124,8 @@ export class HeroShowcase {
 
     resizeRenderer(this.renderer, this.camera, 2);
     this.updateCamera();
+    this.installPointerControls();
+    this.refreshPresetButtons();
     this.installHooks();
   }
 
@@ -105,7 +152,9 @@ export class HeroShowcase {
         const idx = (SHOWCASE_CLIPS.findIndex((c) => c.id === this.currentClip) + 1) % SHOWCASE_CLIPS.length;
         this.selectClip(SHOWCASE_CLIPS[idx].id, false);
       }
-      this.cameraYaw = 0.45 + Math.sin(this.elapsed * 0.42) * 0.65;
+    }
+    if (this.autoOrbit) {
+      this.goal.yaw = 0.45 + Math.sin(this.elapsed * 0.42) * 0.65;
     }
 
     this.animator.update(dt, this.elapsed, {
@@ -122,18 +171,144 @@ export class HeroShowcase {
       forcedClipTime: this.clipTime,
     });
 
+    this.easeCamera(dt);
     this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   }
 
+  /** Exponential easing of the live look toward the goal (no-op when they already match). */
+  private easeCamera(dt: number): void {
+    const k = 1 - Math.exp(-dt * 12);
+    const l = this.look;
+    const g = this.goal;
+    l.yaw += (g.yaw - l.yaw) * k;
+    l.elev += (g.elev - l.elev) * k;
+    l.dist += (g.dist - l.dist) * k;
+    l.targetX += (g.targetX - l.targetX) * k;
+    l.targetY += (g.targetY - l.targetY) * k;
+    l.fov += (g.fov - l.fov) * k;
+  }
+
   private updateCamera(): void {
-    const targetY = 1.02;
+    const l = this.look;
     this.camera.position.set(
-      Math.sin(this.cameraYaw) * this.cameraDistance,
-      this.cameraElevation,
-      Math.cos(this.cameraYaw) * this.cameraDistance,
+      l.targetX + Math.sin(l.yaw) * l.dist,
+      l.elev,
+      Math.cos(l.yaw) * l.dist,
     );
-    this.camera.lookAt(0, targetY, 0);
+    this.camera.lookAt(l.targetX, l.targetY, 0);
+    if (Math.abs(this.camera.fov - l.fov) > 1e-4) {
+      this.camera.fov = l.fov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  /** Jump the camera (live + goal) to a look immediately; used by the deterministic hooks. */
+  private snapLook(next: Partial<CameraLook>): void {
+    Object.assign(this.goal, next);
+    Object.assign(this.look, next);
+    this.updateCamera();
+  }
+
+  private applyPreset(preset: HeroCameraPreset, instant: boolean): void {
+    const p = HERO_CAMERA_PRESETS[preset];
+    this.activePreset = preset;
+    this.autoOrbit = preset === 'orbit';
+    const target: CameraLook = {
+      yaw: p.yaw,
+      elev: p.elev,
+      dist: p.dist,
+      targetX: p.targetX,
+      targetY: p.targetY,
+      fov: p.fov,
+    };
+    if (instant) {
+      this.snapLook(target);
+    } else {
+      // Take the shortest way round so the camera never spins a full turn between presets.
+      target.yaw = this.look.yaw + wrapPi(target.yaw - this.look.yaw);
+      Object.assign(this.goal, target);
+    }
+    this.refreshPresetButtons();
+  }
+
+  private stopCameraPreset(): void {
+    this.autoOrbit = false;
+    this.activePreset = null;
+    this.refreshPresetButtons();
+  }
+
+  private refreshPresetButtons(): void {
+    for (const [id, btn] of this.presetButtons) {
+      const on = id === this.activePreset;
+      btn.style.borderColor = on ? '#4CE8D6' : 'rgba(232,190,82,0.55)';
+      btn.style.background = on ? 'rgba(76,232,214,0.24)' : 'rgba(14,22,28,0.72)';
+      btn.style.color = on ? '#E9FFFB' : '#F5EEDB';
+    }
+  }
+
+  private installPointerControls(): void {
+    const canvas = this.canvasEl;
+    const prevTouchAction = canvas.style.touchAction;
+    canvas.style.touchAction = 'none';
+
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      this.dragPointerId = e.pointerId;
+      this.dragLastX = e.clientX;
+      this.dragLastY = e.clientY;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // pointer already gone
+      }
+      this.stopCameraPreset();
+    };
+    const onMove = (e: PointerEvent) => {
+      if (this.dragPointerId !== e.pointerId) return;
+      const dx = e.clientX - this.dragLastX;
+      const dy = e.clientY - this.dragLastY;
+      this.dragLastX = e.clientX;
+      this.dragLastY = e.clientY;
+      const g = this.goal;
+      g.yaw -= dx * 0.008;
+      // Vertical drag raises/lowers the camera relative to the look target, scaled by distance
+      // so close-ups stay controllable.
+      const offset = g.elev - g.targetY + dy * 0.0065 * g.dist;
+      g.elev = g.targetY + clampNum(offset, -g.dist * 0.7, g.dist * 0.95);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (this.dragPointerId !== e.pointerId) return;
+      this.dragPointerId = null;
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        // already released
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      this.stopCameraPreset();
+      const g = this.goal;
+      const nextDist = clampNum(g.dist * Math.exp(e.deltaY * 0.0012), 0.55, 7.5);
+      const scale = nextDist / g.dist;
+      g.elev = g.targetY + (g.elev - g.targetY) * scale;
+      g.dist = nextDist;
+    };
+
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    this.disposers.push(() => {
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+      canvas.removeEventListener('wheel', onWheel);
+      canvas.style.touchAction = prevTouchAction;
+    });
   }
 
   private selectClip(clip: ShowcaseClipId, stopAuto = true): void {
@@ -155,12 +330,14 @@ export class HeroShowcase {
     this.scene.background = new THREE.Color('#77B9E8');
     this.scene.fog = new THREE.Fog('#A8D8F0', 12, 34);
 
-    // Warm golden sunlight + soft sky/grass hemisphere bounce
-    const hemi = new THREE.HemisphereLight('#EBF8FF', '#6EA346', 1.55);
+    // Studio portrait rig for BotW cel shading: soft cool sky/grass hemisphere fill, a warm key
+    // from Aelion's front-upper-left (+x is his left) so the cel terminator reads across the
+    // nose and cheek in 3/4 portraits, and a subtle cool rim from his back-right.
+    const hemi = new THREE.HemisphereLight('#E4F3FF', '#6EA346', 1.5);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight('#FFF1C9', 2.25);
-    sun.position.set(4.5, 8.5, 5.5);
+    const sun = new THREE.DirectionalLight('#FFF1C9', 2.3);
+    sun.position.set(3.6, 7.2, 6.4);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 1;
@@ -173,7 +350,7 @@ export class HeroShowcase {
     this.studioSun = sun;
     this.scene.add(sun);
 
-    const rimFill = new THREE.DirectionalLight('#9CEEFF', 0.65);
+    const rimFill = new THREE.DirectionalLight('#9CEEFF', 0.6);
     rimFill.position.set(-5, 3.5, -5);
     this.scene.add(rimFill);
 
@@ -248,7 +425,29 @@ export class HeroShowcase {
       bar.appendChild(btn);
     }
 
-    wrap.appendChild(topBar);
+    // Camera preset pills: compact dark translucent, gold borders, cyan when active.
+    const presetBar = document.createElement('div');
+    presetBar.id = 'showcase-camera-presets';
+    presetBar.style.cssText =
+      'display:flex;flex-wrap:wrap;gap:6px;justify-content:center;pointer-events:auto;align-self:center;padding:5px 8px;border-radius:999px;background:rgba(10,16,22,0.52);border:1px solid rgba(232,190,82,0.28);backdrop-filter:blur(4px);';
+    for (const id of PRESET_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = HERO_CAMERA_PRESETS[id].label;
+      btn.dataset.preset = id;
+      btn.style.cssText =
+        'pointer-events:auto;cursor:pointer;color:#F5EEDB;background:rgba(14,22,28,0.72);border:1px solid rgba(232,190,82,0.55);padding:4px 12px;border-radius:999px;font-size:12px;letter-spacing:0.04em;font-family:system-ui,sans-serif;transition:background 0.15s,border-color 0.15s;';
+      btn.onclick = () => this.applyPreset(id, false);
+      this.presetButtons.set(id, btn);
+      presetBar.appendChild(btn);
+    }
+
+    const topWrap = document.createElement('div');
+    topWrap.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
+    topWrap.appendChild(topBar);
+    topWrap.appendChild(presetBar);
+
+    wrap.appendChild(topWrap);
     wrap.appendChild(bar);
     document.body.appendChild(wrap);
     return wrap;
@@ -260,14 +459,47 @@ export class HeroShowcase {
         this.manualStepMode = true;
         this.autoCycle = false;
         this.selectClip(clip, true);
+        this.stopCameraPreset();
         this.clipTime = time;
         this.stepInternal(1 / 60);
       },
+      // Backwards compatible: resets targetY to 1.02 and fov to 36.
       setCameraAngle: (angleRad: number, elevation = 1.42, distance = 4.35) => {
-        this.cameraYaw = angleRad;
-        this.cameraElevation = elevation;
-        this.cameraDistance = distance;
-        this.updateCamera();
+        this.stopCameraPreset();
+        this.snapLook({
+          yaw: angleRad,
+          elev: elevation,
+          dist: distance,
+          targetX: 0,
+          targetY: DEFAULT_LOOK.targetY,
+          fov: DEFAULT_LOOK.fov,
+        });
+      },
+      setCameraPreset: (preset: HeroCameraPreset) => {
+        if (!HERO_CAMERA_PRESETS[preset]) throw new Error(`Unknown hero camera preset: ${preset}`);
+        this.applyPreset(preset, true);
+      },
+      setCameraLook: (
+        angleRad: number,
+        elevation: number,
+        distance: number,
+        targetY = DEFAULT_LOOK.targetY,
+        fov = DEFAULT_LOOK.fov,
+      ) => {
+        this.stopCameraPreset();
+        this.snapLook({ yaw: angleRad, elev: elevation, dist: distance, targetX: 0, targetY, fov });
+      },
+      setUiVisible: (visible: boolean) => {
+        this.overlayEl.style.display = visible ? 'flex' : 'none';
+      },
+      getRendererInfo: () => {
+        const info = this.renderer.info;
+        return {
+          calls: info.render.calls,
+          triangles: info.render.triangles,
+          geometries: info.memory.geometries,
+          textures: info.memory.textures,
+        };
       },
       step: (dt: number) => {
         this.manualStepMode = true;
@@ -279,6 +511,10 @@ export class HeroShowcase {
 
   dispose(): void {
     cancelAnimationFrame(this.rafId);
+    for (const off of this.disposers) off();
+    this.disposers.length = 0;
+    this.dragPointerId = null;
+    this.presetButtons.clear();
     this.overlayEl.remove();
     for (const m of this.studioMeshes) {
       m.geometry.dispose();

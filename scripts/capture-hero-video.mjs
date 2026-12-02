@@ -131,6 +131,17 @@ try {
     await page.screenshot({ path: path.resolve('artifacts', st.name) });
   }
 
+  // Portrait-preset stills (UI hidden) share the framing used by capture-hero-portraits.mjs.
+  await page.evaluate(() => window.__HERO_SHOWCASE__.setUiVisible(false));
+  for (const preset of ['face', 'bust', 'full']) {
+    await page.evaluate((p) => {
+      window.__HERO_SHOWCASE__.setCameraPreset(p);
+      window.__HERO_SHOWCASE__.step(1 / 60);
+    }, preset);
+    await page.screenshot({ path: path.resolve('artifacts', `hero-preset-${preset}.png`) });
+  }
+  await page.evaluate(() => window.__HERO_SHOWCASE__.setUiVisible(true));
+
   if (errors.length > 0) {
     console.error('CONSOLE_ERRORS:', errors);
   }
@@ -167,7 +178,11 @@ try {
 } finally {
   if (browser) await browser.close();
   if (process.platform === 'win32' && server.pid) {
-    spawn('taskkill', ['/PID', String(server.pid), '/T', '/F'], { stdio: 'ignore' });
+    await new Promise((resolve) => {
+      const k = spawn('taskkill', ['/PID', String(server.pid), '/T', '/F'], { stdio: 'ignore' });
+      k.on('exit', () => resolve());
+      k.on('error', () => resolve());
+    });
   } else {
     server.kill();
   }

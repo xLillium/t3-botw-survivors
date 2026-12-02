@@ -430,7 +430,7 @@ export class HeroShowcase {
     const presetBar = document.createElement('div');
     presetBar.id = 'showcase-camera-presets';
     presetBar.style.cssText =
-      'display:flex;flex-wrap:nowrap;overflow-x:auto;max-width:100%;gap:6px;justify-content:center;pointer-events:auto;align-self:center;padding:5px 8px;border-radius:999px;background:rgba(10,16,22,0.72);border:1px solid rgba(232,190,82,0.28);-webkit-overflow-scrolling:touch;';
+      'display:flex;flex-wrap:nowrap;overflow-x:auto;max-width:100%;gap:6px;justify-content:safe center;pointer-events:auto;align-self:center;padding:5px 8px;border-radius:999px;background:rgba(10,16,22,0.72);border:1px solid rgba(232,190,82,0.28);-webkit-overflow-scrolling:touch;';
     for (const id of PRESET_ORDER) {
       const btn = document.createElement('button');
       btn.type = 'button';

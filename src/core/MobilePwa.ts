@@ -20,15 +20,39 @@ interface InstallPrompt extends Event {
 
 const INSTALL_DISMISSED = 'wildsong.pwa.installDismissed';
 const rootElement = () => document.documentElement as HTMLElement & { webkitRequestFullscreen?(): void };
-const fullscreenDocument = () => document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?(): void };
+const fullscreenDocument = () =>
+  document as Document & {
+    webkitFullscreenElement?: Element;
+    webkitFullscreenEnabled?: boolean;
+    webkitExitFullscreen?(): void;
+  };
 const fullscreenElement = () => document.fullscreenElement ?? fullscreenDocument().webkitFullscreenElement;
+
+// Module-scoped capture ensures a Hero Studio round trip (Game.dispose -> new Game)
+// never drops the browser's one-shot beforeinstallprompt event.
+let sharedDeferredInstallPrompt: InstallPrompt | null = null;
+const installPromptSubscribers = new Set<() => void>();
+let installPromptListenerBound = false;
+
+function ensureGlobalInstallListeners(): void {
+  if (installPromptListenerBound || typeof window === 'undefined') return;
+  installPromptListenerBound = true;
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    sharedDeferredInstallPrompt = event as InstallPrompt;
+    for (const notify of installPromptSubscribers) notify();
+  });
+  window.addEventListener('appinstalled', () => {
+    sharedDeferredInstallPrompt = null;
+    for (const notify of installPromptSubscribers) notify();
+  });
+}
 
 export class MobilePwa {
   private readonly events = new AbortController();
   private readonly listeners = new Set<(state: MobileEnvState) => void>();
   private readonly fullscreen = matchMedia('(display-mode: fullscreen)');
   private readonly standalone = matchMedia('(display-mode: standalone)');
-  private deferred: InstallPrompt | null = null;
   private active = false;
   private wakeLock: WakeLockSentinel | null = null;
   private requestingLock = false;
@@ -38,9 +62,11 @@ export class MobilePwa {
   private state: MobileEnvState;
 
   constructor(onChange?: (state: MobileEnvState) => void) {
+    ensureGlobalInstallListeners();
     try { this.installDismissed = localStorage.getItem(INSTALL_DISMISSED) === '1'; } catch { /* private browsing */ }
     this.state = this.detect();
     if (onChange) this.listeners.add(onChange);
+    installPromptSubscribers.add(this.refresh);
     this.syncViewportVars();
     const options = { signal: this.events.signal };
     window.addEventListener('resize', this.onResize, options);
@@ -52,15 +78,6 @@ export class MobilePwa {
     document.addEventListener('fullscreenchange', this.refresh, options);
     document.addEventListener('webkitfullscreenchange', this.refresh, options);
     document.addEventListener('visibilitychange', this.syncWakeLock, options);
-    window.addEventListener('beforeinstallprompt', event => {
-      event.preventDefault();
-      this.deferred = event as InstallPrompt;
-      this.refresh();
-    }, options);
-    window.addEventListener('appinstalled', () => {
-      this.deferred = null;
-      this.refresh();
-    }, options);
   }
 
   registerServiceWorker(): void {
@@ -85,9 +102,9 @@ export class MobilePwa {
   }
 
   async requestInstall(): Promise<'accepted' | 'dismissed' | 'ios-guide' | 'unavailable'> {
-    const event = this.deferred;
+    const event = sharedDeferredInstallPrompt;
     if (!event) return this.state.isIosSafari ? 'ios-guide' : 'unavailable';
-    this.deferred = null;
+    sharedDeferredInstallPrompt = null;
     try {
       const prompting = event.prompt();
       this.refresh();
@@ -147,9 +164,12 @@ export class MobilePwa {
 
   dispose(): void {
     this.events.abort();
+    installPromptSubscribers.delete(this.refresh);
     this.listeners.clear();
-    this.deferred = null;
     this.active = false;
+    const style = document.documentElement.style;
+    style.removeProperty('--ws-app-height');
+    style.removeProperty('--ws-app-width');
     void this.syncWakeLock();
   }
 
@@ -162,18 +182,20 @@ export class MobilePwa {
     const touchPoints = navigator.maxTouchPoints;
     const ua = navigator.userAgent;
     const isTouch = matchMedia('(pointer: coarse)').matches ||
-      (touchPoints > 0 && matchMedia('(hover: none)').matches) || 'ontouchstart' in window;
+      (touchPoints > 0 && matchMedia('(hover: none)').matches);
     const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && touchPoints > 1);
     const isStandalone = this.fullscreen.matches || this.standalone.matches ||
       (navigator as Navigator & { standalone?: boolean }).standalone === true;
     const isIosSafari = isIos && !isStandalone;
     const isPortrait = window.innerHeight > window.innerWidth;
+    const fsDoc = fullscreenDocument();
+    const fsEnabled = document.fullscreenEnabled ?? fsDoc.webkitFullscreenEnabled ?? true;
     return {
       isMobile: isTouch && (Math.min(window.innerWidth, window.innerHeight) <= 600 || isIos || /Android|Mobi/i.test(ua)),
       isTouch, isPortrait, isLandscape: !isPortrait, isStandalone,
       isFullscreen: Boolean(fullscreenElement()) || this.fullscreen.matches,
-      canInstallPrompt: !!this.deferred, isIosSafari,
-      canFullscreen: Boolean(rootElement().requestFullscreen || rootElement().webkitRequestFullscreen) && !isIosSafari,
+      canInstallPrompt: !!sharedDeferredInstallPrompt, isIosSafari,
+      canFullscreen: Boolean(fsEnabled && (rootElement().requestFullscreen || rootElement().webkitRequestFullscreen)) && !isIosSafari,
       installDismissed: this.installDismissed, rotatePromptDismissed: this.rotatePromptDismissed,
       rotatedMidRun: this.rotatedMidRun,
     };
@@ -181,7 +203,7 @@ export class MobilePwa {
 
   private readonly refresh = () => {
     const next = this.detect();
-    if (next.isLandscape) this.rotatedMidRun = false;
+    if (next.isLandscape || !next.isMobile) this.rotatedMidRun = false;
     else if (this.active && this.state.isLandscape && !this.rotatePromptDismissed) this.rotatedMidRun = true;
     next.rotatedMidRun = this.rotatedMidRun;
     for (const key of Object.keys(next) as (keyof MobileEnvState)[]) {

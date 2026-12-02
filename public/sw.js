@@ -51,13 +51,27 @@ async function cacheFirst(request) {
   return response;
 }
 
+async function staleWhileRevalidate(request) {
+  const cache = await caches.open(CACHE);
+  const cached = await cache.match(request);
+  const networkPromise = fetch(request)
+    .then(async (response) => {
+      if (response.ok) await cache.put(request, response.clone()).catch(() => {});
+      return response;
+    })
+    .catch(() => null);
+  if (cached) return cached;
+  return (await networkPromise) ?? Response.error();
+}
+
 self.addEventListener('fetch', event => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin ||
       url.searchParams.has('no-sw') || /^\/(?:@vite|@fs|src|node_modules)(?:\/|$)/.test(url.pathname)) return;
   if (request.mode === 'navigate') event.respondWith(navigate(request));
-  else if (/^\/(?:assets|icons)\//.test(url.pathname) || url.pathname === '/manifest.webmanifest') {
-    event.respondWith(cacheFirst(request));
+  else if (url.pathname.startsWith('/assets/')) event.respondWith(cacheFirst(request));
+  else if (url.pathname.startsWith('/icons/') || url.pathname === '/manifest.webmanifest') {
+    event.respondWith(staleWhileRevalidate(request));
   }
 });

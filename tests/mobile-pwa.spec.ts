@@ -215,7 +215,7 @@ test.describe('Mobile PWA, Landscape UX & Responsive UI', () => {
       expect(endlessBox!.y + endlessBox!.height).toBeLessThanOrEqual(390);
       await page.screenshot({ path: path.join(SHOT_DIR, 'landscape-844x390-victory.png') });
 
-      // Shrine modal fits & close button reachable
+      // Shrine & Codex modals fit & close buttons are reachable
       await page.evaluate(() => {
         window.__WILDSONG_DEBUG__?.forceState('title');
         window.__WILDSONG_DEBUG__?.openModal?.('shrine');
@@ -225,6 +225,13 @@ test.describe('Mobile PWA, Landscape UX & Responsive UI', () => {
       expect(shrineClose).not.toBeNull();
       expect(shrineClose!.y).toBeGreaterThanOrEqual(0);
       await page.screenshot({ path: path.join(SHOT_DIR, 'landscape-844x390-shrine.png') });
+
+      await page.evaluate(() => window.__WILDSONG_DEBUG__?.openModal?.('codex'));
+      await page.waitForTimeout(120);
+      const codexClose = await page.locator('.ws-codex [data-action="close-modal"]').boundingBox();
+      expect(codexClose).not.toBeNull();
+      expect(codexClose!.y).toBeGreaterThanOrEqual(0);
+      expect(codexClose!.y + codexClose!.height).toBeLessThanOrEqual(390);
 
       // Compact landscape phone (667x375 - iPhone SE landscape) also keeps dock between controls!
       await page.setViewportSize({ width: 667, height: 375 });
@@ -282,9 +289,21 @@ test.describe('Mobile PWA, Landscape UX & Responsive UI', () => {
       await page.waitForTimeout(360);
       await page.screenshot({ path: path.join(SHOT_DIR, 'portrait-390x844-ios-install.png') });
 
-      // Close guide
-      await page.locator('.ws-install-modal [data-action="close-modal"]').click();
+      // Dismissing install tips hides Install CTA on portrait advisory
+      await page.locator('.ws-install-modal [data-action="dismiss-install"]').click();
       await expect(page.locator('body')).not.toHaveAttribute('data-ws-modal', 'install');
+      await expect(installBtn).toBeHidden();
+
+      // Hero Studio clears --ws-app-height on dispose so rotating updates canvas size cleanly
+      await page.locator('button[data-action="showcase"]').click();
+      await expect(page.locator('#hero-showcase-ui')).toBeVisible();
+      await page.setViewportSize({ width: 844, height: 390 });
+      await expect
+        .poll(async () => page.evaluate(() => document.getElementById('game-canvas')?.clientHeight ?? 0))
+        .toBeLessThanOrEqual(392);
+      await page.locator('#hero-showcase-ui button', { hasText: 'Return to Game' }).click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(startBtn).toBeVisible();
 
       // Start game in portrait -> non-blocking rotate pill visible & clear of touch controls
       await startBtn.click();
@@ -308,9 +327,9 @@ test.describe('Mobile PWA, Landscape UX & Responsive UI', () => {
     }
   });
 
-  test('narrow desktop window (700x800 mouse) never leaks touch controls', async ({ browser }) => {
+  test('desktop window resized from landscape (1280x720) to portrait (700x800) never leaks touch controls or rotate gate', async ({ browser }) => {
     const context = await browser.newContext({
-      viewport: { width: 700, height: 800 },
+      viewport: { width: 1280, height: 720 },
       hasTouch: false,
       isMobile: false,
     });
@@ -323,7 +342,14 @@ test.describe('Mobile PWA, Landscape UX & Responsive UI', () => {
       await page.locator('button[data-action="start"]').click();
       await page.waitForFunction(() => document.body.getAttribute('data-ws-phase') === 'playing');
 
+      // Resize mid-run to portrait desktop (e.g. tiled window / docked DevTools)
+      await page.setViewportSize({ width: 700, height: 800 });
+      await page.waitForTimeout(200);
+
       await expect(page.locator('body')).toHaveAttribute('data-ws-touch', 'false');
+      await expect(page.locator('body')).toHaveAttribute('data-ws-phase', 'playing');
+      await expect(page.locator('body')).not.toHaveAttribute('data-ws-modal', 'rotate');
+      await expect(page.locator('.ws-rotate-gate')).toBeHidden();
       await expect(page.locator('#touch-controls')).toBeHidden();
       await expect(page.locator('.ws-mobile-advisory')).toBeHidden();
       await expect(page.locator('.ws-rotate-pill')).toBeHidden();

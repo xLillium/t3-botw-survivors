@@ -136,7 +136,11 @@ export class HeroCameraRig {
   private framingDistance(): number {
     if (this.camera.aspect < 0.78) return 1.15;
     // Keep the hero legible on a short, wide phone while retaining the swarm pull-back.
-    if (this.camera.aspect > 1.95 && window.innerHeight <= 600) {
+    if (
+      this.camera.aspect > 1.95 &&
+      window.innerHeight <= 600 &&
+      window.matchMedia?.('(pointer: coarse)').matches
+    ) {
       return 1 - Math.min(0.07, (this.camera.aspect - 1.95) * 0.25);
     }
     return 1;

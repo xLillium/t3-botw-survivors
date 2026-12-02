@@ -456,7 +456,7 @@ export class Game {
 
   private handleMobileStateChange(state: MobileEnvState): void {
     this.ui.setMobileState(state);
-    if (state.rotatedMidRun && state.isPortrait) {
+    if (state.isMobile && state.rotatedMidRun && state.isPortrait) {
       if (this.snapshot.phase === 'playing' && !this.manualMode && !this.pausedForScreenshot) {
         this.pausedByRotateGate = true;
         this.input.clearInputs();
@@ -465,7 +465,7 @@ export class Game {
         this.mobilePwa.setActiveGameplay(false);
         this.ui.update(this.snapshot);
       }
-    } else if (!state.rotatedMidRun && this.pausedByRotateGate) {
+    } else if ((!state.isMobile || !state.rotatedMidRun) && this.pausedByRotateGate) {
       this.resumeIfPausedByRotateGate();
     }
   }
@@ -521,7 +521,11 @@ export class Game {
       this.inputIntent.dashPressed = this.input.isDashHeld();
     }
 
+    const prevPhase = this.snapshot.phase;
     this.snapshot = this.engine.step(delta, this.inputIntent);
+    if (prevPhase === 'playing' && this.snapshot.phase !== 'playing') {
+      this.input.clearInputs();
+    }
     this.mobilePwa.setActiveGameplay(this.snapshot.phase === 'playing');
     this.processMetaProgress(this.snapshot);
     this.syncVisuals(delta, this.snapshot);
@@ -722,14 +726,16 @@ export class Game {
     if (this.qualityLevel === 'low') return 'low';
     const width = this.canvas.clientWidth || window.innerWidth;
     const height = this.canvas.clientHeight || window.innerHeight;
-    return Math.min(width, height) <= 540 ? 'low' : 'high';
+    const isMobile = this.mobilePwa.getState().isMobile;
+    return width <= 540 || (isMobile && Math.min(width, height) <= 540) ? 'low' : 'high';
   }
 
   private computeMaxDpr(): number {
     if (this.qualityLevel === 'low') return 1.25;
     const width = this.canvas.clientWidth || window.innerWidth;
     const height = this.canvas.clientHeight || window.innerHeight;
-    return Math.min(width, height) <= 540 ? 1.5 : 2;
+    const isMobile = this.mobilePwa.getState().isMobile;
+    return width <= 540 || (isMobile && Math.min(width, height) <= 540) ? 1.5 : 2;
   }
 
   private render(): void {

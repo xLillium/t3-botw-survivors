@@ -1411,7 +1411,7 @@ export class GameUI {
 
   private isRotateGateOpen(): boolean {
     const m = this.mobile;
-    return m.rotatedMidRun && m.isPortrait && !this.hidden && this.phase !== null && HUD_PHASES.has(this.phase);
+    return m.isMobile && m.rotatedMidRun && m.isPortrait && !this.hidden && this.phase !== null && HUD_PHASES.has(this.phase);
   }
 
   /** Mirrors the topmost overlay onto `.ws-ui[data-modal]` / `body[data-ws-modal]` (hides touch controls). */
@@ -1451,9 +1451,10 @@ export class GameUI {
       // Offer only what can actually run: the native prompt and fullscreen need host
       // callbacks; the iOS "Add to Home Screen" guide is local and always works.
       const canInstall = !m.isStandalone && ((m.canInstallPrompt && !!this.callbacks.onRequestInstall) || m.isIosSafari);
+      const showInstall = canInstall && !m.installDismissed;
       const canFs = !m.isStandalone && m.canFullscreen && !!this.callbacks.onToggleFullscreen;
-      const deviceLabel = canInstall ? 'Install App' : canFs ? 'Fullscreen' : '';
-      const deviceIcon = canInstall ? ICONS.installApp : ICONS.fullscreenEnter;
+      const deviceLabel = showInstall ? 'Install App' : canFs ? 'Fullscreen' : '';
+      const deviceIcon = showInstall ? ICONS.installApp : ICONS.fullscreenEnter;
 
       // A. Title advisory (portrait phones) with an inline Install / Fullscreen button.
       this.advisoryEl.hidden = !(m.isMobile && m.isPortrait);
@@ -1462,12 +1463,12 @@ export class GameUI {
       this.advisoryActionEl.innerHTML = advisoryAction ? `${deviceIcon}<span>${advisoryAction}</span>` : '';
 
       // Title meta-bar pill (landscape phones), never on desktop.
-      const pill = m.isMobile && m.isLandscape && !m.installDismissed && !!deviceLabel;
+      const pill = m.isMobile && m.isLandscape && !!deviceLabel;
       this.titleInstallEl.hidden = !pill;
       this.titleInstallSepEl.hidden = !pill;
-      this.titleInstallEl.setAttribute('aria-label', canInstall ? 'Install WILDSONG as an app' : 'Play fullscreen');
+      this.titleInstallEl.setAttribute('aria-label', showInstall ? 'Install WILDSONG as an app' : 'Play fullscreen');
       this.titleInstallEl.innerHTML = pill
-        ? `<span class="ws-btn__glyph">${deviceIcon}</span><span class="ws-title__link-label">${canInstall ? 'Install' : 'Fullscreen'}</span>`
+        ? `<span class="ws-btn__glyph">${deviceIcon}</span><span class="ws-title__link-label">${showInstall ? 'Install' : 'Fullscreen'}</span>`
         : '';
 
       // HUD + pause fullscreen toggles (mobile only: desktop keeps F11 and its clean corner).
@@ -1480,14 +1481,14 @@ export class GameUI {
       this.hudFullscreenBtn.title = m.isFullscreen ? 'Exit fullscreen' : 'Fullscreen';
       this.pauseFullscreenBtn.hidden = !fsToggle;
       this.pauseFullscreenBtn.innerHTML = `${m.isFullscreen ? ICONS.fullscreenExit : ICONS.fullscreenEnter}<span>${m.isFullscreen ? 'Windowed' : 'Fullscreen'}</span>`;
-      this.pauseInstallBtn.hidden = !(m.isMobile && canInstall && !m.installDismissed);
+      this.pauseInstallBtn.hidden = !(m.isMobile && showInstall);
       this.pauseInstallBtn.innerHTML = `${ICONS.installApp}<span>Install App</span>`;
 
       // B. Gameplay portrait pill.
       this.rotatePillEl.hidden = !(m.isMobile && m.isPortrait && !m.rotatePromptDismissed && !m.rotatedMidRun);
 
       // C. Mid-run gate: optional install / fullscreen link.
-      const gateLink = canInstall ? 'Install for Fullscreen' : canFs ? 'Go Fullscreen' : '';
+      const gateLink = showInstall ? 'Install for Fullscreen' : canFs ? 'Go Fullscreen' : '';
       this.gateInstallEl.hidden = !gateLink;
       this.gateInstallEl.innerHTML = gateLink ? `${deviceIcon}<span>${gateLink}</span>` : '';
     }

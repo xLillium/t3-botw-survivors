@@ -208,6 +208,6 @@ Open **http://127.0.0.1:5188** to play (or **http://127.0.0.1:5188/?showcase=her
 <img src="docs/screenshots/hero-ruins.jpg" alt="Aelion poised in the sunlit ancient ruins of WILDSONG" width="100%" />
 
 <br />
-<sub>Built with Three.js, TypeScript, Vite, Web Audio, and <a href="https://t3.codes">T3 Code</a>.</sub>
+<sub>Built with Three.js, TypeScript, Vite, and Web Audio.</sub>
 
 </div>

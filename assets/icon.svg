@@ -1,4 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#4f46e5"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">TB</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>WILDSONG — Eye of the Ruins</title>
+  <defs>
+    <linearGradient id="stone" x2=".7" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#142838"/><stop offset="1" stop-color="#0d1822"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".4" y2="1">
+      <stop stop-color="#f6dc96"/><stop offset=".54" stop-color="#e5bc5e"/><stop offset="1" stop-color="#a97d3f"/>
+    </linearGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#4ce8d6" stop-opacity=".24"/><stop offset="1" stop-color="#4ce8d6" stop-opacity="0"/>
+    </radialGradient>
+    <path id="needle" d="M256 33 268 83 256 73 244 83Z"/>
+    <path id="facet" d="m256 84 7 11 -7 11 -7-11Z"/>
+    <path id="rune" d="m-9 -144 9 -9 9 9 M0 -153v-9"/>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#stone)"/>
+  <g id="emblem">
+    <circle cx="256" cy="256" r="152" fill="url(#aura)"/>
+    <g fill="none" stroke="url(#gold)" stroke-linejoin="round">
+      <path d="m256 42 214 214 -214 214L42 256Z" stroke-width="5"/>
+      <path d="m256 64 192 192 -192 192L64 256Z" stroke-width="2"/>
+      <path d="m102 230 128-128m52 0 128 128m0 52L282 410m-52 0L102 282" stroke-width="4"/>
+      <circle cx="256" cy="256" r="137" stroke-opacity=".46" stroke-width="2"/>
+    </g>
+    <g fill="url(#gold)">
+      <use href="#needle"/><use href="#needle" transform="rotate(90 256 256)"/>
+      <use href="#needle" transform="rotate(180 256 256)"/><use href="#needle" transform="rotate(270 256 256)"/>
+      <use href="#facet"/><use href="#facet" transform="rotate(90 256 256)"/>
+      <use href="#facet" transform="rotate(180 256 256)"/><use href="#facet" transform="rotate(270 256 256)"/>
+    </g>
+    <g transform="translate(256 256)" fill="none" stroke="#e5bc5e" stroke-width="4">
+      <use href="#rune" transform="rotate(45)"/><use href="#rune" transform="rotate(135)"/>
+      <use href="#rune" transform="rotate(225)"/><use href="#rune" transform="rotate(315)"/>
+    </g>
+    <g fill="#4ce8d6">
+      <path d="m256 140 10 34 -10 18 -10-18Zm-73 26 29 18 2 17 -16-7Zm146 0-15 28-16 7 2-17Z"/>
+      <path fill-rule="evenodd" d="M141 245q115-103 230 0-115 111-230 0Zm26 0q89 79 178 0-89-74-178 0Z"/>
+      <path d="M237 307q19 5 38 0l-19 64Z"/>
+      <circle cx="256" cy="245" r="26"/>
+    </g>
+    <circle cx="256" cy="245" r="13" fill="#142838"/>
+    <circle cx="261" cy="240" r="5" fill="#f6dc96"/>
+  </g>
 </svg>
